@@ -275,7 +275,8 @@ fn the_estimator_against_the_exact_solutions_with_both_rules() {
     assert_eq!(quantities.len(), 17);
     let mut table = String::from("id   group      quantity                         p(bases)         Celik %   rule %  error %   Celik  rule   product\n");
     let (mut with_estimate, mut celik_ok, mut roy_ok) = (0, Vec::new(), 0);
-    let (mut reported, mut reported_celik, mut reported_roy) = (Vec::new(), 0, 0);
+    let (mut reported, mut reported_roy) = (Vec::new(), 0);
+    let (mut celik_shown, mut celik_shown_covers, mut celik_withheld) = (Vec::new(), 0, Vec::new());
     let mut celik_misses = Vec::new();
     for q in &quantities {
         let t = exact_assessment(q);
@@ -301,8 +302,14 @@ fn the_estimator_against_the_exact_solutions_with_both_rules() {
         roy_ok += roy_covers as usize;
         if t.computed {
             reported.push(name.clone());
-            reported_celik += celik_covers as usize;
             reported_roy += roy_covers as usize;
+            // the GCI of Celik et al. is beside it only where the observed order is in 0.5 to 3
+            if t.gci_celik.is_some() {
+                celik_shown.push(name.clone());
+                celik_shown_covers += celik_covers as usize;
+            } else {
+                celik_withheld.push(name.clone());
+            }
             // the reported value is the one of the conservative rule; the Celik value is beside it
             assert!((t.gci_fine.unwrap() - c.roy).abs() <= 1e-12 * c.roy.max(1.0), "{name}");
         }
@@ -331,25 +338,29 @@ fn the_estimator_against_the_exact_solutions_with_both_rules() {
         ["cone M=2.35 wall_cp", "cone_sym_axis M=2.35 wall_cp", "plate M=0.2 theta_eta", "plate M=0.2 delta_star_eta_ue", "plate M=0.2 theta_eta_ue"],
         "{table}"
     );
-    // with the gates: what the product reports. Layer 1 is refused by the order limit on the nodes basis (p = 3.4 to 4.6) and the
-    // d'Alembert rows by p < 0.5 on the wall-size basis; the order limit also stops the cone Cp (p = 3.39), the cone Mach number
-    // and the expansion pressure.
+    // with the gates: what the product reports. G6 refuses an order below 0.1 or above 10 (none of these quantities has one), so
+    // every quantity with an estimate is reported, with the warning on the order where it is outside 0.5 to 3
+    assert_eq!(reported.len(), 16, "{table}");
+    assert_eq!(reported_roy, 16, "the reported GCI covers the actual error on all of them\n{table}");
+    // the GCI of Celik et al. is beside it for the 9 whose order is in 0.5 to 3 (it covers 5 of them) and "not computed (G6)" for 7
+    assert_eq!(celik_shown.len(), 9, "{table}");
+    assert_eq!(celik_shown_covers, 5, "{table}");
     assert_eq!(
-        reported,
+        celik_withheld,
         [
-            "wedge M=2.5 wall_p_ratio",
-            "wedge M=2.5 shock_angle_deg",
-            "cone_sym_axis M=2.35 wall_cp",
-            "cone_sym_axis M=2.35 wall_mach",
-            "plate M=0.2 cf_x0.5",
-            "plate M=0.2 delta_star_eta",
-            "plate M=0.2 theta_eta",
-            "plate M=0.2 delta_star_eta_ue",
-            "plate M=0.2 theta_eta_ue"
+            "cone M=2.35 wall_cp",
+            "cone M=2.35 wall_mach",
+            "pm15 M=2.5 wall_p_ratio",
+            "cone-cylinder M=2.35 alpha=0 cp_mean",
+            "cone-cylinder M=2.35 alpha=0 cp_mean_0.4_0.9",
+            "cone-cylinder M=2.35 alpha=0 cp_nearest_tip",
+            "M=0.3 alpha=0 ca_alpha0"
         ],
         "{table}"
     );
-    assert_eq!((reported_roy, reported_celik), (9, 5), "of the 9 reported GCIs the conservative rule covers all, the rule of Celik et al. 5\n{table}");
+    // the 7 that G6 used to refuse and the reported GCI now covers
+    let newly: Vec<&String> = reported.iter().filter(|n| celik_withheld.contains(n)).collect();
+    assert_eq!(newly.len(), 7);
 }
 
 /// The conservative rule on the cone Cp row the TR found 3.2 times above the GCI (p = 3.39, rule: Fs 3 and p = 2), and the plate
@@ -372,43 +383,61 @@ fn the_rows_the_celik_gci_failed_to_cover_and_what_the_rule_gives() {
     assert!(theta.roy / theta.err > 1.0 && theta.roy / theta.err < 1.05, "{}", theta.roy / theta.err);
 }
 
-/// Where the product gates and the research screens disagree on the 46 triplets. The research code refuses a triplet that is
-/// not monotone (the same G5), and its notes flag an order below 0.5 or above 4. G6 of the product refuses an order below 0.5
-/// or above 3.0, so it differs on 3 < p <= 4, and it only warns between 0.5 and 1.
+/// The gates and the Celik column against the research screens on the 46 triplets. The research code refuses a triplet that is
+/// not monotone (the same G5), and its notes flag an order below 0.5 or above 4. G6 of the product refuses an order below 0.1 or
+/// above 10 and warns outside 0.5 to 3, where the GCI of Celik et al. is not computed ("not computed (G6)"); the reported GCI
+/// is the conservative rule.
 #[test]
-fn the_gates_against_the_research_flags() {
+fn the_gates_and_the_celik_column_against_the_research_flags() {
     let mut disagree = Vec::new();
-    let mut warned = Vec::new();
+    let (mut warned, mut refused, mut withheld) = (Vec::new(), Vec::new(), Vec::new());
     for r in rows() {
         let t = assess(&r);
         let research_flag = r.p < 0.5 || r.p > 4.0;
-        let product_flag = t.gate(Gate::G6).verdict == Verdict::Fail;
         assert_eq!(t.gate(Gate::G5).verdict, Verdict::Pass, "row {}: the research computed an order, so the sequence is monotone", r.id);
         assert_eq!(t.gate(Gate::G1).verdict, Verdict::Pass);
-        if product_flag != research_flag {
-            disagree.push(format!(
-                "{} {} / {} / {} / {} (p {:.3}, ratios {:.4} {:.4})",
-                r.id, r.source, r.condition, r.quantity, r.printed_order, r.p, r.r21, r.r32
-            ));
+        // G6 refuses only the implausible orders
+        let implausible = r.p < 0.1 || r.p > 10.0;
+        assert_eq!(t.gate(Gate::G6).verdict == Verdict::Fail, implausible, "row {} (p {})", r.id, r.p);
+        if implausible {
+            refused.push(r.id.clone());
+            assert!(!t.computed && t.gci_fine.is_none() && t.gci_celik.is_none());
+            continue;
         }
-        if !t.warnings.iter().all(|w| w.starts_with("[IY-F541]") || w.starts_with("[IY-F540]") || w.starts_with("[IY-F543]")) {
+        assert!(t.computed, "row {}: {}", r.id, t.status());
+        let celik_withheld = !(0.5..=3.0).contains(&r.p);
+        assert_eq!(t.gci_celik.is_none(), celik_withheld, "row {} (p {})", r.id, r.p);
+        if celik_withheld {
+            withheld.push(r.id.clone());
+            if !research_flag {
+                disagree.push(format!(
+                    "{} {} / {} / {} / {} (p {:.3}, ratios {:.4} {:.4})",
+                    r.id, r.source, r.condition, r.quantity, r.printed_order, r.p, r.r21, r.r32
+                ));
+            }
+        }
+        assert_eq!(t.warnings.iter().any(|w| w.starts_with("[IY-F544]")), celik_withheld, "row {}", r.id);
+        if !t.warnings.iter().all(|w| ["[IY-F541]", "[IY-F540]", "[IY-F543]", "[IY-F544]"].iter().any(|c| w.starts_with(c))) {
             panic!("unexpected warning {:?}", t.warnings);
         }
         if t.warnings.iter().any(|w| w.starts_with("[IY-F541]")) {
             warned.push(r.id.clone());
         }
-        // a computed row carries the larger GCI of two identical bases, i.e. the research value
-        if t.computed {
-            let g = t.gci_fine.unwrap();
-            assert!(rel(t.gci_celik.unwrap(), r.gci_fine) < 1e-9, "row {}", r.id);
-            assert!(rel(g, r.gci_roy) < 1e-9, "row {}", r.id);
+        // the reported value is the rule's; the Celik value, where it is shown, is the research value (two identical bases)
+        assert!(rel(t.gci_fine.unwrap(), r.gci_roy) < 1e-9, "row {}", r.id);
+        if let Some(c) = t.gci_celik {
+            assert!(rel(c, r.gci_fine) < 1e-9, "row {}", r.id);
         }
     }
-    println!("rows on which G6 and the research flag (p < 0.5 or p > 4) differ:\n{}", disagree.join("\n"));
+    println!("rows refused by G6 (p < 0.1 or p > 10): {}", refused.join(" "));
+    println!("rows whose Celik GCI is not computed (p outside 0.5 to 3), not flagged by the research notes: {disagree:?}");
     println!("rows with the warning on the order (|p - 2| > 1, p in [0.5, 1)): {}", warned.join(" "));
-    // p in (3, 4]: refused by G6, not flagged by the research notes
-    assert!(disagree.iter().any(|d| d.contains("wall_cp") && d.contains("3.39")), "{disagree:?}");
-    assert!(disagree.iter().all(|d| d.contains("(p ")));
+    // two research rows have an order below 0.1: refused; nine have one below 0.5 and four above 4: flagged by the research and
+    // withheld here too; p in (3, 4] (the cone Cp) is withheld here and not flagged by the research notes
+    assert_eq!(refused, ["026", "042"]);
+    assert_eq!(disagree.len(), 1, "{disagree:?}");
+    assert!(disagree[0].contains("wall_cp") && disagree[0].contains("3.39"), "{disagree:?}");
+    assert_eq!(withheld.len(), 12, "{withheld:?}");
 }
 
 /// The table of the documentation (`doc/data/cfd/gci_exact_solution.csv`, written from the same rows by a script) agrees with the
@@ -422,18 +451,29 @@ fn the_documentation_table_of_the_exact_solution_rows_is_the_library_result() {
     assert_eq!(lines.len(), quantities.len());
     for (line, q) in lines.iter().zip(&quantities) {
         // the label is quoted and may hold commas: the other 7 fields are taken from the end
-        let f: Vec<&str> = line.rsplitn(8, ',').collect();
-        let (gates, rule_covers, celik_covers, err, rule, celik, p) = (f[0], f[1], f[2], f[3], f[4], f[5], f[6]);
+        let f: Vec<&str> = line.rsplitn(9, ',').collect();
+        let (gates, rule_covers, celik_covers, err, rule, celik_raw, celik, p) = (f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]);
         match coverage(q) {
             None => assert!(p.is_empty() && celik.is_empty() && gates.starts_with("no estimate"), "{line}"),
             Some(c) => {
                 let near = |s: &str, v: f64| (s.parse::<f64>().unwrap() - 100.0 * v).abs() < 6e-5 + 1e-6 * 100.0 * v.abs();
-                assert!(near(celik, c.celik) && near(rule, c.roy) && near(err, c.err), "{line}: {} {} {}", c.celik, c.roy, c.err);
+                assert!(near(celik_raw, c.celik) && near(rule, c.roy) && near(err, c.err), "{line}: {} {} {}", c.celik, c.roy, c.err);
+                // the Celik GCI is shown (and its coverage) only where the order of every basis is in 0.5 to 3
+                let in_range = c.p.iter().all(|p| (0.5..=3.0).contains(p));
+                assert_eq!(!celik.is_empty(), in_range, "{line}");
+                assert_eq!(!celik_covers.is_empty(), in_range, "{line}");
                 assert_eq!(p.split('/').count(), c.p.len(), "{line}");
-                assert_eq!(celik_covers == "yes", c.celik >= c.err, "{line}");
+                assert!(!in_range || (celik_covers == "yes") == (c.celik >= c.err), "{line}");
                 assert_eq!(rule_covers == "yes", c.roy >= c.err, "{line}");
-                let out = c.p.iter().any(|p| !(0.5..=3.0).contains(p));
-                assert_eq!(gates == "G6 fail", out, "{line}");
+                let (warn_range, warn_two) = (c.p.iter().any(|p| !(0.5..=3.0).contains(p)), c.p.iter().any(|p| (0.5..1.0).contains(p)));
+                let want = if warn_range {
+                    "reported (warning: order outside 0.5 to 3)"
+                } else if warn_two {
+                    "pass (warning: order)"
+                } else {
+                    "pass"
+                };
+                assert_eq!(gates, want, "{line}");
             }
         }
     }

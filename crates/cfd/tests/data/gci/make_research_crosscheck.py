@@ -36,7 +36,7 @@ FIELDS = [
 
 
 def conservative(p_hat, e_a, r21, p_formal=2.0):
-    """The rule of Oberkampf and Roy (2010, section 8.6) and Roy and Oberkampf (2011), written from the formula, independently of
+    """The rule of Oberkampf and Roy (2010, chapter 8, discretization error) and Roy and Oberkampf (2011), written from the formula, independently of
     the Rust code: Fs 1.25 with the observed order when it is within 10 % of the formal order, else Fs 3 with the order clamped
     to [0.5, p_formal]. Returns (Fs, p, GCI as a fraction of |f1|)."""
     if abs(p_hat - p_formal) <= 0.1 * p_formal * (1.0 + 1e-12):

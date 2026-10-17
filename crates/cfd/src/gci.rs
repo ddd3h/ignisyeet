@@ -14,7 +14,7 @@
 //!   `GCI_fine = 1.25 e_a / (r21^p - 1)`.
 //!
 //! Two GCIs are computed for every triplet and basis. **`gci_celik`** is the one above: `Fs = 1.25` with the observed order.
-//! The reported GCI (**`gci_fine`**) follows the conservative rule of Oberkampf and Roy (2010, section 8.6) and Roy and Oberkampf
+//! The reported GCI (**`gci_fine`**) follows the conservative rule of Oberkampf and Roy (2010, chapter 8, discretization error) and Roy and Oberkampf
 //! (2011): where the observed order is within 10 % of the formal order `p_f = 2`, `Fs = 1.25` and `p = p_hat`; otherwise
 //! `Fs = 3` and `p = min(max(0.5, p_hat), p_f)`, in `Fs e_a / (r21^p - 1)`. The factor of 3 covers an observed order that does not
 //! describe the error, which the 1.25 of Celik et al. does not (see the exact-solution rows of the tests).
@@ -33,7 +33,7 @@
 //! | G3 similarity | nominal and measured ratios agree; the median cell size of every band outside the prism layer follows the nominal ratio |
 //! | G4 iterative | every case used is `converged`; the iterative uncertainty is at most 0.1 of the difference it enters |
 //! | G5 monotone | `0 < R < 1`; a difference not larger than the iterative uncertainty is noise |
-//! | G6 order | `0.5 <= p <= 3.0` (a deviation from the formal order 2 of more than 1 is a warning) |
+//! | G6 order | `0.1 <= p <= 10` (outside it the sequence is noise or not asymptotic: refused); outside `0.5 <= p <= 3` a warning, the reported GCI uses the order the conservative rule chooses and the GCI of Celik et al. is not computed |
 //! | G7 asymptotic | needs 4 levels: the orders of neighbouring triplets agree and so do their GCIs |
 //!
 //! Two refinement ratios are used: the **nominal** one, from `size_factor`, and the **measured** one,
@@ -70,9 +70,13 @@ pub struct GciCriteria {
     pub similarity_tolerance: f64,
     /// G4: the iterative uncertainty of a level may be at most this fraction of the difference it enters.
     pub iterative_fraction: f64,
-    /// G6: observed order range.
+    /// G6: the range of the observed order in which the GCI of Celik et al. is computed; outside it G6 warns (the reported,
+    /// conservative GCI limits the order itself).
     pub order_min: f64,
     pub order_max: f64,
+    /// G6: an observed order outside this range indicates noise or a sequence that is not asymptotic: the triplet is refused.
+    pub order_hard_min: f64,
+    pub order_hard_max: f64,
     /// G6: the formal order of the scheme and the deviation from it that is a warning.
     pub formal_order: f64,
     pub order_warn_deviation: f64,
@@ -102,6 +106,8 @@ impl Default for GciCriteria {
             iterative_fraction: 0.1,
             order_min: 0.5,
             order_max: 3.0,
+            order_hard_min: 0.1,
+            order_hard_max: 10.0,
             formal_order: 2.0,
             order_warn_deviation: 1.0,
             conservative_tolerance: 0.1,
@@ -239,7 +245,7 @@ pub struct Conservative {
     pub gci_fine: f64,
 }
 
-/// The conservative rule (Oberkampf and Roy 2010, section 8.6; Roy and Oberkampf 2011): `Fs = 1.25` with `p = p_hat` if
+/// The conservative rule (Oberkampf and Roy 2010, chapter 8; Roy and Oberkampf 2011): `Fs = 1.25` with `p = p_hat` if
 /// `|p_hat - p_f| / p_f <= 0.1`, else `Fs = 3` with `p = min(max(0.5, p_hat), p_f)`.
 pub fn conservative_gci(p_hat: f64, e_a: f64, r21: f64, c: &GciCriteria) -> Conservative {
     let pf = c.formal_order;
@@ -758,8 +764,11 @@ pub struct TripletResult {
     pub computed: bool,
     /// The reported GCI (the conservative rule of Oberkampf and Roy): the larger of the two bases, when computed.
     pub gci_fine: Option<f64>,
-    /// The GCI of Celik et al. (`Fs = 1.25` with the observed order): the larger of the two bases, when computed.
+    /// The GCI of Celik et al. (`Fs = 1.25` with the observed order): the larger of the two bases, when the row is computed and
+    /// the observed order of every basis is in `order_min` to `order_max` (else `None`: "not computed (G6)").
     pub gci_celik: Option<f64>,
+    /// The observed order of every basis is in `order_min` to `order_max`, the range in which the GCI of Celik et al. is computed.
+    pub celik_in_range: bool,
     /// Remarks that go with a computed GCI (for example "asymptotic range not tested").
     pub flags: Vec<String>,
     /// The warnings of all gates.
@@ -896,12 +905,22 @@ fn gate_order(bases: &[&BasisResult], c: &GciCriteria) -> GateResult {
     let mut fails: Vec<String> = Vec::new();
     let mut warns: Vec<String> = Vec::new();
     let mut ps: Vec<String> = Vec::new();
+    let mut implausible = false;
     for b in bases {
         match (&b.estimate, &b.error) {
             (Some(e), _) => {
                 ps.push(format!("p = {:.3} ({})", e.p, b.basis));
-                if e.p < c.order_min || e.p > c.order_max {
-                    fails.push(format!("observed order {:.3} ({} ratios) is outside {} to {}", e.p, b.basis, c.order_min, c.order_max));
+                if e.p < c.order_hard_min || e.p > c.order_hard_max {
+                    implausible = true;
+                    fails.push(format!(
+                        "observed order {:.3} ({} ratios) is outside {} to {}: noise or a sequence that is not asymptotic",
+                        e.p, b.basis, c.order_hard_min, c.order_hard_max
+                    ));
+                } else if e.p < c.order_min || e.p > c.order_max {
+                    warns.push(format!(
+                        "[IY-F544] observed order {:.3} ({} ratios) is outside {} to {}; the conservative rule uses p = {:.3}, Fs = {}",
+                        e.p, b.basis, c.order_min, c.order_max, e.conservative.p, e.conservative.fs
+                    ));
                 } else if (e.p - c.formal_order).abs() > c.order_warn_deviation {
                     warns.push(format!(
                         "[IY-F541] observed order {:.3} ({} ratios) differs from the formal order {} by more than {}",
@@ -913,7 +932,13 @@ fn gate_order(bases: &[&BasisResult], c: &GciCriteria) -> GateResult {
         }
     }
     if !fails.is_empty() {
-        let reason = if bases.iter().any(|b| b.estimate.is_none()) { "no_order" } else { "order_out_of_range" };
+        let reason = if bases.iter().any(|b| b.estimate.is_none()) {
+            "no_order"
+        } else if implausible {
+            "order_implausible"
+        } else {
+            "order_out_of_range"
+        };
         return GateResult::fail(Gate::G6, reason, fails.join("; ")).with_warnings(warns);
     }
     GateResult::pass(Gate::G6, ps.join(", ")).with_warnings(warns)
@@ -1043,7 +1068,9 @@ pub fn assess_series(samples: &[Sample], ratios: &Ratios, family: &[FamilyGates]
                 .flatten()
         };
         let gci_fine = larger(&|e| e.conservative.gci_fine);
-        let gci_celik = larger(&|e| e.gci_fine);
+        let in_range = |b: &BasisResult| b.estimate.as_ref().is_some_and(|e| e.p >= c.order_min && e.p <= c.order_max);
+        let celik_in_range = in_range(&nominal[k]) && measured.as_ref().is_none_or(|m| in_range(&m[k]));
+        let gci_celik = if celik_in_range { larger(&|e| e.gci_fine) } else { None };
         let mut flags = Vec::new();
         if computed && gates[Gate::G7.index()].verdict == Verdict::NotTested {
             flags.push("asymptotic range not tested".to_string());
@@ -1063,6 +1090,7 @@ pub fn assess_series(samples: &[Sample], ratios: &Ratios, family: &[FamilyGates]
             computed,
             gci_fine,
             gci_celik,
+            celik_in_range,
             flags,
             warnings,
         });
@@ -1482,23 +1510,54 @@ mod tests {
     }
 
     #[test]
-    fn a_low_observed_order_fails_g6() {
-        let r = 1.4;
-        let f = sequence(5.0, 2.0, 0.3, 0.2, &[r, r]);
-        let (levels, mut q) = good_study(3);
-        for (s, x) in q[0].samples.iter_mut().zip(f) {
-            s.value = x;
+    fn an_order_outside_the_celik_range_warns_and_the_celik_gci_is_withheld() {
+        for (p, used) in [(0.3, 0.5), (3.4, 2.0), (8.0, 2.0)] {
+            let r = 1.4;
+            let f = sequence(5.0, 2.0, p, 0.2, &[r, r]);
+            let (levels, mut q) = good_study(3);
+            for (s, x) in q[0].samples.iter_mut().zip(f) {
+                s.value = x;
+            }
+            let a = assess_study(levels, q, &GciCriteria::default());
+            let row = first_row(&a);
+            assert!(row.triplet.computed, "p {p}: {}", row.triplet.status());
+            assert!(row.triplet.gate(Gate::G6).passed() && !row.triplet.celik_in_range, "p {p}");
+            let w = row.triplet.warnings.iter().find(|w| w.starts_with("[IY-F544]")).unwrap_or_else(|| panic!("p {p}: {:?}", row.triplet.warnings));
+            assert!(w.contains("outside 0.5 to 3") && w.contains(&format!("p = {used:.3}, Fs = 3")), "{w}");
+            // the reported GCI follows the rule, the GCI of Celik et al. is not computed
+            assert!(row.triplet.gci_fine.is_some() && row.triplet.gci_celik.is_none(), "p {p}");
+            let e = row.triplet.nominal.estimate.unwrap();
+            assert_eq!((e.conservative.fs, e.conservative.p), (3.0, used));
+            assert!(
+                (row.triplet.gci_fine.unwrap() - row.triplet.measured.as_ref().unwrap().estimate.unwrap().conservative.gci_fine).abs()
+                    < 1e-3 * e.conservative.gci_fine
+            );
         }
-        let a = assess_study(levels, q, &GciCriteria::default());
-        only_gate_fails(&a, Gate::G6, "order_out_of_range");
-        assert!(first_row(&a).triplet.gate(Gate::G6).detail.contains("0.300"), "{}", first_row(&a).triplet.gate(Gate::G6).detail);
-        // above the range too
-        let f = sequence(5.0, 2.0, 3.4, 0.2, &[r, r]);
-        let (levels, mut q) = good_study(3);
-        for (s, x) in q[0].samples.iter_mut().zip(f) {
-            s.value = x;
+    }
+
+    #[test]
+    fn an_order_below_0_1_or_above_10_is_refused_by_g6() {
+        for p in [0.05, 12.0] {
+            let r = 1.4;
+            let f = sequence(5.0, 2.0, p, 0.2, &[r, r]);
+            let (levels, mut q) = good_study(3);
+            for (s, x) in q[0].samples.iter_mut().zip(f) {
+                s.value = x;
+            }
+            let a = assess_study(levels, q, &GciCriteria::default());
+            only_gate_fails(&a, Gate::G6, "order_implausible");
+            assert!(first_row(&a).triplet.gate(Gate::G6).detail.contains("noise or a sequence that is not asymptotic"));
+            assert!(first_row(&a).triplet.gci_fine.is_none() && first_row(&a).triplet.gci_celik.is_none());
         }
-        only_gate_fails(&assess_study(levels, q, &GciCriteria::default()), Gate::G6, "order_out_of_range");
+        // 0.1 and 10 are inside
+        for p in [0.12, 9.0] {
+            let f = sequence(5.0, 2.0, p, 0.2, &[1.4, 1.4]);
+            let (levels, mut q) = good_study(3);
+            for (s, x) in q[0].samples.iter_mut().zip(f) {
+                s.value = x;
+            }
+            assert!(assess_study(levels, q, &GciCriteria::default()).rows[0].triplet.computed, "p {p}");
+        }
     }
 
     #[test]
@@ -1825,6 +1884,7 @@ mod tests {
         let c = GciCriteria::default();
         assert_eq!((c.safety_factor, c.min_levels, c.ratio_min, c.ratio_warn), (1.25, 3, 1.1, 1.3));
         assert_eq!((c.similarity_tolerance, c.iterative_fraction, c.order_min, c.order_max), (0.05, 0.1, 0.5, 3.0));
+        assert_eq!((c.order_hard_min, c.order_hard_max), (0.1, 10.0));
         assert_eq!((c.formal_order, c.order_warn_deviation, c.asymptotic_levels), (2.0, 1.0, 4));
         assert_eq!((c.asymptotic_order_agreement, c.asymptotic_ratio_min, c.asymptotic_ratio_max), (0.25, 0.85, 1.15));
         let ids: Vec<String> = Gate::ALL.iter().map(|g| format!("{}={}", g.id(), g.name())).collect();

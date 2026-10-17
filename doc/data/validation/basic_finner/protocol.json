@@ -1,0 +1,234 @@
+{
+  "protocol": "Basic Finner evaluation protocol (IgnisYeet v0.5.0)",
+  "version": "1.0.0",
+  "purpose": "Fixes how an IgnisYeet result for the Army-Navy Basic Finner is scored against the DREV-TM-9703 Table IX measurement. Every number the scoring uses is in this file; doc/scripts/basic_finner_evaluate.py reads it and contains no reference values. A change of any value here is a new version of the protocol.",
+  "reference_data": {
+    "report": "A. D. Dupuis and W. Hathaway, DREV-TM-9703 (August 1997), DTIC ADA636861",
+    "table": "Table IX, 6DOF multiple fit of 2 to 4 shots per group (PDF p. 48-49)",
+    "transcription": "doc/data/validation/basic_finner/measured.csv, rows with table = IX; the values of 'groups' are copies of those rows",
+    "units": "CNa, Cma, Cma3: per rad (Cma3 per rad^3); CX0: dimensionless; probable errors: percent of the coefficient"
+  },
+  "reference_quantities": {
+    "diameter_m": 0.03,
+    "area_m2": 0.00070685834706,
+    "area_definition": "pi d^2 / 4",
+    "moment_reference_cal": 5.5,
+    "moment_reference_m": 0.165,
+    "moment_axis": "x from the nose tip towards the base; Cm = -CN (x_cp - x_ref) / d, negative Cma = statically stable",
+    "sources": "moment reference: PDF p. 22 ('55 % of the length from the nose, 5.50 cal'), stated for the pitch and Magnus moments; diameter 30 mm: Table I and Fig. 2 (PDF p. 36, 53), nominal; the report does not state the reduction diameter or area",
+    "model_normalisation": "a model CN or CX0 reported on another reference area S_t is multiplied by S_t / S, and Cm is formed from the rescaled CN, so that every model value is on the area and diameter above"
+  },
+  "coefficients": {
+    "CNa": {
+      "unit": "1/rad",
+      "model": "CN(alpha_eff) / alpha_eff of the odd cubic fit",
+      "measured": "Table IX CNa (CNa3 = CNa5 = 0 held in every group, so the tabulated value is also the secant)"
+    },
+    "Cma": {
+      "unit": "1/rad",
+      "model": "Cm(alpha_eff) / alpha_eff of the odd cubic fit, Cm about 5.50 cal",
+      "measured": "Cma + Cma3 sin^2(alpha_eff); Cma3 is fitted only at Mach 3.734 and 4.300 (held at 0 below)"
+    },
+    "xcp": {
+      "unit": "cal from the nose tip",
+      "model": "5.50 - Cma_model / CNa_model",
+      "measured": "5.50 - Cma_meas / CNa_meas (the report does not tabulate xcp)"
+    },
+    "CX0": {
+      "unit": "-",
+      "model": "power-off axial-force coefficient at alpha = 0, base included, positive towards the base",
+      "measured": "Table IX CX0 as tabulated"
+    }
+  },
+  "mach": {
+    "group_machs": [1.077, 1.293, 1.832, 2.375, 2.718, 3.147, 3.734, 4.3],
+    "tolerance": 0.001,
+    "near_window": 0.05,
+    "rule": "A result is evaluated at the exact Table IX group Mach numbers and never interpolated in Mach. An input node within 'tolerance' of a group Mach is used. An input whose nearest node to a group Mach is farther than 'tolerance' but within 'near_window' (for example the rounded 1.08, 1.29, 1.83, 2.38, 2.72, 3.15, 3.73, 4.30) is refused. A group Mach with no input node within 'near_window' has no data and its rows carry the flag missing_data.",
+    "how_to_set": "CFD: aero.cfd.machs = [1.077, 1.293, 1.832, 2.375, 2.718, 3.147, 3.734, 4.3]. Barrowman and panel tables: every group Mach is a multiple of 0.001, so aero.mach_step = 0.001 (with aero.mach_min and aero.mach_max covering 1.0 to 4.4) puts a node on each of them.",
+    "reason": "Cma changes by up to 1.2 % for a Mach shift of 0.01 (CmaM of Table IX), more than the 1 % being tested"
+  },
+  "effective_yaw": {
+    "status": "interpretation, not a statement of the report",
+    "rule": "alpha_eff = sqrt(DBSQ) of the Table IX group, DBSQ being the mean squared yaw of the group in deg^2; alpha_eff is rounded to three decimals and the rounded value is used",
+    "evidence": "For the six shots above Mach 3.6 the linear-theory Cma of Table VII (PDF p. 43) agrees within 3 % with Table IX (PDF p. 48-49) Cma + CmaM (M - M_group) + Cma3 delta_rms^2, delta_rms^2 = DBSQ (pi/180)^2 (-0.6, -2.9, +0.3, +2.3, -0.7, -2.7 %), so the single-shot Cma behaves like a secant at the mean-square yaw. The report does not state at which yaw its CNa and Cma apply, nor whether DBSQ is the mean of alpha^2 or of sin^2(alpha) (below 1 % here).",
+    "limit": "If another yaw is meant, the compared CNa and Cma change; at Mach 3.734 and 4.300 by a few percent, where Cma3 is fitted"
+  },
+  "model_fit": {
+    "form": "CN(alpha) = a alpha + b alpha^3 and, separately, Cm(alpha) = a' alpha + b' alpha^3, alpha in rad; the origin is part of the form (alpha = 0 enters as the origin)",
+    "points": "the model values at the positive angles 0 < alpha <= fit_alpha_max_deg that the input contains; two angles determine a and b exactly, more angles are fitted by least squares",
+    "fit_alpha_max_deg": 4.0,
+    "fit_alpha_max_reason": "protocol choice to make 'the available positive angles' definite for tables with angles up to 90 deg: it is the largest angle of the CFD matrix (0, 2, 4 deg) and lies above the largest alpha_eff (3.194 deg)",
+    "single_angle": "with exactly one positive angle the secant CN(alpha_1)/alpha_1 is used and the rows carry one_alpha_secant",
+    "no_angle": "with no positive angle in the window the rows carry missing_data"
+  },
+  "formulas": {
+    "alpha_eff": "alpha_eff = sqrt(DBSQ) [deg]",
+    "Cm": "Cm = -CN (x_cp - 0.165 m) / 0.030 m, or -(nose moment - CN 0.165 m) / 0.030 m, about 5.50 cal",
+    "CNa_model": "CN(alpha_eff) / alpha_eff = a + b alpha_eff^2, alpha_eff in rad",
+    "Cma_model": "Cm(alpha_eff) / alpha_eff = a' + b' alpha_eff^2, alpha_eff in rad",
+    "xcp_model": "5.50 - Cma_model / CNa_model",
+    "CNa_meas": "CNa",
+    "Cma_meas": "Cma + Cma3 sin^2(alpha_eff)",
+    "xcp_meas": "5.50 - Cma_meas / CNa_meas",
+    "CX0_meas": "CX0",
+    "CX0_model": "CX0_cfd + CX0_empirical: the axial coefficient integrated by the CFD (Euler: wall pressure, base excluded; RANS: wall, plus the base marker when the base comes from CFD) plus the model terms that complete it (Euler: friction, base, fin trailing-edge base; RANS: base, fin edges, roughness)",
+    "error_pct": "100 (model - meas) / |meas|",
+    "xcp_pe_pct": "100 |Cma_meas / CNa_meas| sqrt((PE_CNa / 100)^2 + (PE_Cma / 100)^2) / |xcp_meas|, assuming independent errors of CNa and Cma"
+  },
+  "probable_error": {
+    "definition": "not defined in the report. Tables VIII and IX print it in percent as 'the probable error for that particular coefficient' (PDF p. 22-23). It is used as printed and is not converted to a standard deviation.",
+    "printed_zero": "the report prints integer percent; a printed 0 means below 0.5 % and is used as 0 (so the propagated xcp value is a lower bound)",
+    "none": "Table IX holds CX0 fixed in the groups of Mach 1.832 to 3.147 (a CX0 per shot was solved); it has no probable error there and the rows carry no_pe",
+    "xcp": "xcp has no probable error of its own; it is propagated from those of CNa and Cma (formula xcp_pe_pct), assuming independence. The Cma3 term of Cma_meas adds below 0.15 % and is not propagated.",
+    "resolution_threshold_pct": 1.0,
+    "resolution_rule": "where the probable error of the compared coefficient is greater than 1 %, the point is marked below_data_resolution_for_1pct",
+    "resolution_label": "below data resolution for 1 %"
+  },
+  "split": {
+    "dev_machs": [1.293, 2.375, 3.734],
+    "held_out_machs": [1.077, 1.832, 2.718, 3.147, 4.3],
+    "default": "only dev Mach numbers are reported; for held-out Mach numbers the evaluator prints 'sealed' and no value, even when the input contains data",
+    "unseal": {
+      "flag": "--unseal-held-out",
+      "reason_flag": "--reason",
+      "log_file": "heldout_unseal_log.csv",
+      "log_columns": ["utc_time", "reason", "input_sha256", "input_file", "protocol_version"],
+      "rule": "the flag needs a non-empty reason; before anything held-out is shown, one line is appended to the log file (committed beside this file), so every look is on record"
+    },
+    "note": "The split separates the Mach numbers used while the models are changed from those looked at once when the configuration is frozen. It is not an independent validation: all groups come from one experiment and one reconstructed CAD."
+  },
+  "inputs": {
+    "aero_table": "aero_table.csv with its .json sidecar (ref_area, moment_ref = nose_tip), axisymmetric kind; CN, xcp and ca_off at the table's angle grid; CX0 = ca_off at alpha = 0",
+    "cfd_cases": "cfd_cases.csv of a CFD run: per-case CN, nose moment and CA; CX0_cfd = ca_cfd at alpha = 0; the model terms of CX0 come from the axial_breakdown of cfd_report.json (RANS) or from the ca_off of the aero_table.csv of the run (Euler)",
+    "cfd_summary": "doc/data/validation/basic_finner/cfd_euler.csv (rows of one base_treatment): cn, xcp_cal, ca_pressure and the model terms",
+    "converged_status": ["converged"],
+    "not_converged": "a status other than converged (accepted, unconverged, failed, or a stalled or limit_cycle rans_verdict) on any case that enters a value marks the value not_converged; a failed case gives no value",
+    "table_of_a_cfd_run": "the aero_table.csv of a CFD run is interpolated between the solved Mach numbers and angles; a result is scored from cfd_cases.csv, and a table with a cfd_report.json beside it carries cfd_table_interpolated"
+  },
+  "flags": {
+    "sealed": "held-out Mach number, not evaluated",
+    "missing_data": "the input has no value for this point",
+    "one_alpha_secant": "only one positive angle available: secant instead of the cubic fit",
+    "extrapolated_alpha": "alpha_eff is larger than the largest angle of the fit",
+    "below_lowest_alpha": "alpha_eff is smaller than the smallest positive angle of the fit: the value rests on the odd form between the origin and that angle",
+    "not_converged": "a case behind the value is not converged (see detail)",
+    "below_data_resolution_for_1pct": "the probable error of the measured coefficient is greater than 1 % (a 1 % comparison is below the resolution of the measurement)",
+    "no_pe": "no probable error of the measured coefficient",
+    "cfd_table_interpolated": "aero_table.csv of a CFD run: values are interpolated between solved cases"
+  },
+  "groups": [
+    {
+      "mach": 1.077,
+      "split": "held_out",
+      "shots": ["DA95022230", "DA95022010", "DA95022219"],
+      "dbsq_deg2": 0.9,
+      "alpha_eff_deg": 0.949,
+      "measured": {
+        "CNa": {"value": 18.47, "pe_pct": 2.0},
+        "Cma": {"value": -52.648, "pe_pct": 0.0},
+        "Cma3": {"value": 0.0, "held_fixed": true, "pe_pct": null},
+        "CX0": {"value": 0.863, "pe_pct": 0.0}
+      },
+      "source_pdf_page": 48
+    },
+    {
+      "mach": 1.293,
+      "split": "dev",
+      "shots": ["DA95022009", "DA95030613"],
+      "dbsq_deg2": 1.5,
+      "alpha_eff_deg": 1.225,
+      "measured": {
+        "CNa": {"value": 18.27, "pe_pct": 3.0},
+        "Cma": {"value": -50.968, "pe_pct": 0.0},
+        "Cma3": {"value": 0.0, "held_fixed": true, "pe_pct": null},
+        "CX0": {"value": 0.731, "pe_pct": 0.0}
+      },
+      "source_pdf_page": 48
+    },
+    {
+      "mach": 1.832,
+      "split": "held_out",
+      "shots": ["DA95021318", "DA95021529", "DA95021308"],
+      "dbsq_deg2": 0.7,
+      "alpha_eff_deg": 0.837,
+      "measured": {
+        "CNa": {"value": 11.78, "pe_pct": 4.0},
+        "Cma": {"value": -27.976, "pe_pct": 0.0},
+        "Cma3": {"value": 0.0, "held_fixed": true, "pe_pct": null},
+        "CX0": {"value": 0.585, "pe_pct": null, "held_fixed": true}
+      },
+      "source_pdf_page": 48
+    },
+    {
+      "mach": 2.375,
+      "split": "dev",
+      "shots": ["DA95021328", "DA95020907", "DA95021317"],
+      "dbsq_deg2": 1.0,
+      "alpha_eff_deg": 1.0,
+      "measured": {
+        "CNa": {"value": 10.52, "pe_pct": 2.0},
+        "Cma": {"value": -18.904, "pe_pct": 0.0},
+        "Cma3": {"value": 0.0, "held_fixed": true, "pe_pct": null},
+        "CX0": {"value": 0.484, "pe_pct": null, "held_fixed": true}
+      },
+      "source_pdf_page": 48
+    },
+    {
+      "mach": 2.718,
+      "split": "held_out",
+      "shots": ["DA95020916", "DA95020906", "DA95020927"],
+      "dbsq_deg2": 1.9,
+      "alpha_eff_deg": 1.378,
+      "measured": {
+        "CNa": {"value": 9.01, "pe_pct": 2.0},
+        "Cma": {"value": -15.199, "pe_pct": 0.0},
+        "Cma3": {"value": 0.0, "held_fixed": true, "pe_pct": null},
+        "CX0": {"value": 0.435, "pe_pct": null, "held_fixed": true}
+      },
+      "source_pdf_page": 48
+    },
+    {
+      "mach": 3.147,
+      "split": "held_out",
+      "shots": ["DA95030603", "DA95022726", "DA95022205", "DA95022215"],
+      "dbsq_deg2": 1.3,
+      "alpha_eff_deg": 1.14,
+      "measured": {
+        "CNa": {"value": 8.69, "pe_pct": 1.0},
+        "Cma": {"value": -12.456, "pe_pct": 0.0},
+        "Cma3": {"value": 0.0, "held_fixed": true, "pe_pct": null},
+        "CX0": {"value": 0.373, "pe_pct": null, "held_fixed": true}
+      },
+      "source_pdf_page": 49
+    },
+    {
+      "mach": 3.734,
+      "split": "dev",
+      "shots": ["DA95022702", "DA95022712", "DA95030121"],
+      "dbsq_deg2": 10.1,
+      "alpha_eff_deg": 3.178,
+      "measured": {
+        "CNa": {"value": 8.32, "pe_pct": 1.0},
+        "Cma": {"value": -9.533, "pe_pct": 0.0},
+        "Cma3": {"value": -90.425, "pe_pct": 2.0},
+        "CX0": {"value": 0.309, "pe_pct": 0.0}
+      },
+      "source_pdf_page": 49
+    },
+    {
+      "mach": 4.3,
+      "split": "held_out",
+      "shots": ["DA95031523", "DA95030111"],
+      "dbsq_deg2": 10.2,
+      "alpha_eff_deg": 3.194,
+      "measured": {
+        "CNa": {"value": 7.74, "pe_pct": 1.0},
+        "Cma": {"value": -7.853, "pe_pct": 0.0},
+        "Cma3": {"value": -93.319, "pe_pct": 4.0},
+        "CX0": {"value": 0.271, "pe_pct": 0.0}
+      },
+      "source_pdf_page": 49
+    }
+  ]
+}

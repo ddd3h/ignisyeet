@@ -45,7 +45,7 @@
     "tolerance": 0.001,
     "near_window": 0.05,
     "rule": "A result is evaluated at the exact Table IX group Mach numbers and never interpolated in Mach. An input node within 'tolerance' of a group Mach is used. An input whose nearest node to a group Mach is farther than 'tolerance' but within 'near_window' (for example the rounded 1.08, 1.29, 1.83, 2.38, 2.72, 3.15, 3.73, 4.30) is refused. A group Mach with no input node within 'near_window' has no data and its rows carry the flag missing_data.",
-    "how_to_set": "CFD: aero.cfd.machs = [1.077, 1.293, 1.832, 2.375, 2.718, 3.147, 3.734, 4.3]. Barrowman and panel tables: every group Mach is a multiple of 0.001, so aero.mach_step = 0.001 (with aero.mach_min and aero.mach_max covering 1.0 to 4.4) puts a node on each of them.",
+    "how_to_set": "CFD: aero.cfd.machs = [1.077, 1.293, 1.832, 2.375, 2.718, 3.147, 3.734, 4.3]. Every group Mach is a multiple of 0.001, so aero.mach_step = 0.001 puts a node on each of them in an aero_table.csv: for Barrowman and panel tables (aero.mach_min and aero.mach_max covering 1.0 to 4.4 are enough), and for the table of an Euler run, whose model terms of CX0 are read from it.",
     "reason": "Cma changes by up to 1.2 % for a Mach shift of 0.01 (CmaM of Table IX), more than the 1 % being tested"
   },
   "effective_yaw": {

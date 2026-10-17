@@ -33,7 +33,7 @@
 //! | G3 similarity | nominal and measured ratios agree; the median cell size of every band outside the prism layer follows the nominal ratio |
 //! | G4 iterative | every case used is `converged`; the iterative uncertainty is at most 0.1 of the difference it enters |
 //! | G5 monotone | `0 < R < 1`; a difference not larger than the iterative uncertainty is noise |
-//! | G6 order | `0.1 <= p <= 10` (outside it the sequence is noise or not asymptotic: refused); outside `0.5 <= p <= 3` a warning, the reported GCI uses the order the conservative rule chooses and the GCI of Celik et al. is not computed |
+//! | G6 order | `0.25 <= p <= 10` (outside it the sequence is noise or not asymptotic: refused); outside `0.5 <= p <= 3` a warning, the reported GCI uses the order the conservative rule chooses and the GCI of Celik et al. is not computed |
 //! | G7 asymptotic | needs 4 levels: the orders of neighbouring triplets agree and so do their GCIs |
 //!
 //! Two refinement ratios are used: the **nominal** one, from `size_factor`, and the **measured** one,
@@ -49,6 +49,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The sentence every report of a GCI carries.
 pub const CONDITIONAL_STATEMENT: &str =
     "The GCI is a conditional estimate of the discretisation error under the gates G1-G7 listed here, not a bound on the error.";
+
+/// The flag of a row whose reported GCI exceeds the value (`GciCriteria::gci_unresolved`).
+pub const UNRESOLVED_FLAG: &str = "GCI above 100 % of f1: not resolved";
 
 /// Name of the band of the prism layer in [`LevelBand::name`] (the band `0..T` of [`crate::size_bands`]).
 pub const LAYER_BAND: &str = "0..T";
@@ -74,7 +77,9 @@ pub struct GciCriteria {
     /// conservative GCI limits the order itself).
     pub order_min: f64,
     pub order_max: f64,
-    /// G6: an observed order outside this range indicates noise or a sequence that is not asymptotic: the triplet is refused.
+    /// G6: an observed order outside this range indicates noise or a sequence that is not asymptotic: the triplet is refused. Below
+    /// about 0.19 the conservative GCI no longer covers even an exact power law (`3 (r^p - 1) / (r^0.5 - 1) < 1`); at 0.25 it covers
+    /// it by a factor of about 1.4 for refinement ratios of 1.1 to 2.
     pub order_hard_min: f64,
     pub order_hard_max: f64,
     /// G6: the formal order of the scheme and the deviation from it that is a warning.
@@ -86,6 +91,8 @@ pub struct GciCriteria {
     /// Conservative GCI: safety factor otherwise, and the lowest order used then (the highest is the formal order).
     pub conservative_safety_factor: f64,
     pub conservative_order_min: f64,
+    /// A reported GCI above this fraction of |f1| is flagged (`IY-F545`): the discretisation uncertainty exceeds the value.
+    pub gci_unresolved: f64,
     /// G7: levels needed.
     pub asymptotic_levels: usize,
     /// G7: relative difference of the orders of two neighbouring triplets, relative to the order of the finer one.
@@ -106,13 +113,14 @@ impl Default for GciCriteria {
             iterative_fraction: 0.1,
             order_min: 0.5,
             order_max: 3.0,
-            order_hard_min: 0.1,
+            order_hard_min: 0.25,
             order_hard_max: 10.0,
             formal_order: 2.0,
             order_warn_deviation: 1.0,
             conservative_tolerance: 0.1,
             conservative_safety_factor: 3.0,
             conservative_order_min: 0.5,
+            gci_unresolved: 1.0,
             asymptotic_levels: 4,
             asymptotic_order_agreement: 0.25,
             asymptotic_ratio_min: 0.85,
@@ -954,7 +962,8 @@ fn basis_of(name: &'static str, f: [f64; 3], r: [f64; 2], c: &GciCriteria) -> Ba
 /// G7 of the triplet `k`: its order and GCI against those of its neighbours (`bases[k]` are its estimates).
 fn gate_asymptotic(k: usize, nominal: &[BasisResult], measured: Option<&[BasisResult]>, c: &GciCriteria) -> GateResult {
     let n = nominal.len();
-    if n < 2 {
+    // `n` triplets are `n + 2` levels; one triplet has no neighbour to compare with
+    if n < 2 || n + 2 < c.asymptotic_levels {
         return GateResult::not_tested(
             Gate::G7,
             "too_few_levels",
@@ -1072,12 +1081,21 @@ pub fn assess_series(samples: &[Sample], ratios: &Ratios, family: &[FamilyGates]
         let celik_in_range = in_range(&nominal[k]) && measured.as_ref().is_none_or(|m| in_range(&m[k]));
         let gci_celik = if celik_in_range { larger(&|e| e.gci_fine) } else { None };
         let mut flags = Vec::new();
+        let mut warnings: Vec<String> = gates.iter().flat_map(|g| g.warnings.iter().cloned()).collect();
+        // a flag, not a gate: the row stays computed
+        if let Some(g) = gci_fine.filter(|g| *g > c.gci_unresolved) {
+            flags.push(UNRESOLVED_FLAG.to_string());
+            warnings.push(format!(
+                "[IY-F545] the reported GCI is {:.0} % of |f1|: the discretisation uncertainty exceeds the value itself, so this family does not establish even the sign of the quantity; refine further or treat the quantity as unresolved",
+                100.0 * g
+            ));
+        }
         if computed && gates[Gate::G7.index()].verdict == Verdict::NotTested {
             flags.push("asymptotic range not tested".to_string());
-        }
-        let mut warnings: Vec<String> = gates.iter().flat_map(|g| g.warnings.iter().cloned()).collect();
-        if !flags.is_empty() {
-            warnings.push("[IY-F543] asymptotic range not tested: the series has fewer than 4 levels, so the GCI rests on the assumption that the levels are in the asymptotic range".to_string());
+            warnings.push(format!(
+                "[IY-F543] asymptotic range not tested: the series has fewer than {} levels, so the GCI rests on the assumption that the levels are in the asymptotic range",
+                c.asymptotic_levels
+            ));
         }
         let iterative = [0, 1, 2].map(|i| if let Iterative::Known(x) = &s[i].iterative { Some(*x) } else { None });
         out.push(TripletResult {
@@ -1535,29 +1553,97 @@ mod tests {
         }
     }
 
+    fn set_values(q: &mut [QuantityInput], f: &[f64]) {
+        for (s, x) in q[0].samples.iter_mut().zip(f) {
+            s.value = *x;
+        }
+    }
+
     #[test]
-    fn an_order_below_0_1_or_above_10_is_refused_by_g6() {
-        for p in [0.05, 12.0] {
-            let r = 1.4;
-            let f = sequence(5.0, 2.0, p, 0.2, &[r, r]);
+    fn an_order_below_0_25_or_above_10_is_refused_by_g6() {
+        for p in [0.05, 0.2, 12.0] {
+            let f = sequence(5.0, 2.0, p, 0.2, &[1.4, 1.4]);
             let (levels, mut q) = good_study(3);
-            for (s, x) in q[0].samples.iter_mut().zip(f) {
-                s.value = x;
-            }
+            set_values(&mut q, &f);
             let a = assess_study(levels, q, &GciCriteria::default());
             only_gate_fails(&a, Gate::G6, "order_implausible");
             assert!(first_row(&a).triplet.gate(Gate::G6).detail.contains("noise or a sequence that is not asymptotic"));
             assert!(first_row(&a).triplet.gci_fine.is_none() && first_row(&a).triplet.gci_celik.is_none());
         }
-        // 0.1 and 10 are inside
-        for p in [0.12, 9.0] {
+        // 0.25 and 10 are inside
+        for p in [0.26, 9.0] {
             let f = sequence(5.0, 2.0, p, 0.2, &[1.4, 1.4]);
             let (levels, mut q) = good_study(3);
-            for (s, x) in q[0].samples.iter_mut().zip(f) {
-                s.value = x;
-            }
+            set_values(&mut q, &f);
             assert!(assess_study(levels, q, &GciCriteria::default()).rows[0].triplet.computed, "p {p}");
         }
+    }
+
+    /// The reported GCI covers the true error of an exact power law `f0 + C h^p` for every order the gate lets through and every
+    /// refinement ratio of 1.1 to 2, by at least the factor 1.25 (exactly 1.25 where the observed order is the formal one); at the
+    /// hard bound 0.25 the safety factor 3 against the lowest order 0.5 gives `3 (r^p - 1) / (r^0.5 - 1) >= 1.37`. Below about 0.19 it does not (p = 0.15, r = 2: 0.79), which is why the bound is 0.25.
+    #[test]
+    fn the_reported_gci_covers_an_exact_power_law_down_to_the_hard_bound() {
+        let c = GciCriteria::default();
+        let covers = |p: f64, r: f64| {
+            let f = sequence(5.0, 2.0, p, 0.2, &[r, r]);
+            let e = estimate([f[0], f[1], f[2]], r, r, &c).unwrap();
+            e.conservative.gci_fine * f[0].abs() / (f[0] - 5.0).abs()
+        };
+        for p in [0.25, 0.3, 0.5, 1.0, 2.0, 4.0, 9.0] {
+            for r in [1.1, 1.3, 1.5, 2.0] {
+                let margin = covers(p, r);
+                assert!(margin >= 1.2499, "p {p} r {r}: the GCI is only {margin} times the true error");
+            }
+        }
+        // the gate: p = 0.3 is reported and covered, p = 0.2 is refused
+        for (p, computed) in [(0.3, true), (0.2, false)] {
+            let f = sequence(5.0, 2.0, p, 0.2, &[1.4, 1.4]);
+            let (levels, mut q) = good_study(3);
+            set_values(&mut q, &f);
+            let a = assess_study(levels, q, &c);
+            let t = &first_row(&a).triplet;
+            assert_eq!(t.computed, computed, "p {p}: {}", t.status());
+            if computed {
+                assert!(t.gci_fine.unwrap() * f[0].abs() >= (f[0] - 5.0).abs());
+            }
+        }
+        // below the bound the rule would not cover an exact power law
+        assert!(covers(0.15, 2.0) < 1.0);
+    }
+
+    #[test]
+    fn a_reported_gci_above_100_percent_of_the_value_is_flagged_and_stays_computed() {
+        // the value is small against its change between the levels: the uncertainty exceeds the value itself
+        let (levels, mut q) = good_study(3);
+        set_values(&mut q, &[0.01, 0.30, 0.90]);
+        let a = assess_study(levels, q, &GciCriteria::default());
+        let t = &first_row(&a).triplet;
+        assert!(t.computed, "{}", t.status());
+        assert!(t.gci_fine.unwrap() > 1.0);
+        assert_eq!(t.flags[0], UNRESOLVED_FLAG);
+        let w = t.warnings.iter().find(|w| w.starts_with("[IY-F545]")).expect("IY-F545");
+        assert!(
+            w.contains("% of |f1|: the discretisation uncertainty exceeds the value itself, so this family does not establish even the sign of the quantity; refine further or treat the quantity as unresolved"),
+            "{w}"
+        );
+        // an ordinary row has neither
+        let (levels, q) = good_study(3);
+        let a = assess_study(levels, q, &GciCriteria::default());
+        let t = &first_row(&a).triplet;
+        assert!(t.gci_fine.unwrap() < 1.0 && !t.flags.iter().any(|f| f == UNRESOLVED_FLAG) && !t.warnings.iter().any(|w| w.starts_with("[IY-F545]")));
+    }
+
+    #[test]
+    fn the_levels_needed_for_the_asymptotic_range_come_from_the_criteria() {
+        let c = GciCriteria { asymptotic_levels: 5, ..Default::default() };
+        let (levels, q) = good_study(4);
+        let a = assess_study(levels, q, &c);
+        // four levels are not enough when the criteria ask for five
+        assert_eq!(first_row(&a).triplet.gate(Gate::G7).verdict, Verdict::NotTested);
+        let (levels, q) = good_study(5);
+        let a = assess_study(levels, q, &c);
+        assert_eq!(first_row(&a).triplet.gate(Gate::G7).verdict, Verdict::Pass);
     }
 
     #[test]
@@ -1884,7 +1970,7 @@ mod tests {
         let c = GciCriteria::default();
         assert_eq!((c.safety_factor, c.min_levels, c.ratio_min, c.ratio_warn), (1.25, 3, 1.1, 1.3));
         assert_eq!((c.similarity_tolerance, c.iterative_fraction, c.order_min, c.order_max), (0.05, 0.1, 0.5, 3.0));
-        assert_eq!((c.order_hard_min, c.order_hard_max), (0.1, 10.0));
+        assert_eq!((c.order_hard_min, c.order_hard_max), (0.25, 10.0));
         assert_eq!((c.formal_order, c.order_warn_deviation, c.asymptotic_levels), (2.0, 1.0, 4));
         assert_eq!((c.asymptotic_order_agreement, c.asymptotic_ratio_min, c.asymptotic_ratio_max), (0.25, 0.85, 1.15));
         let ids: Vec<String> = Gate::ALL.iter().map(|g| format!("{}={}", g.id(), g.name())).collect();

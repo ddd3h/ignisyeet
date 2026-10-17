@@ -416,7 +416,7 @@ CFD の出力ファイル
    * - ``worst_equation`` / ``worst_equation_drop``
      - 下がりが最も足りない方程式の残差の列名（``rms[Rho]``、``rms[nu]`` など）と、その残差が基準の最大値から下がった桁数。結果も履歴もないケースと、``combined`` の行では空
    * - ``coefficient_half_range_max``
-     - 直近の ``stable_window`` 反復での、力、圧力中心、モーメントの幅の半分を力の大きさなどで割った値の最大値。係数の落ち着きの目安で、0.005 以下であれば許容の範囲に収まっている。``combined`` の行では空
+     - 直近の ``stable_window`` 反復での、力、圧力中心、モーメントの幅の半分を力の大きさなどで割った値の最大値。係数がどれだけ落ち着いているかの目安である。一定と見なす許容と判定の条件は :ref:`sec-cfd-int-classification` にある。``combined`` の行では空
 
 ``cfd_report.json``
 ~~~~~~~~~~~~~~~~~~~

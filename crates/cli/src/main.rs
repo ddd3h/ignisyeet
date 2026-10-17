@@ -24,10 +24,13 @@ use std::path::{Path, PathBuf};
 use ui::ui;
 use view::Sub;
 
-/// `--version` output; doubles as the Appropriate Legal Notice (GPLv3 section 7(b)).
+/// `--version` output; doubles as the Appropriate Legal Notice (GPLv3 section 7(b)). `IGNISYEET_COMMIT` is set by
+/// `build.rs`: the commit of the sources, `-dirty` when they are modified, `unknown` when it cannot be established.
 const LONG_VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION"),
-    " \u{2014} Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke).\n",
+    " (commit ",
+    env!("IGNISYEET_COMMIT"),
+    ") \u{2014} Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke).\n",
     "License GPL-3.0-or-later: <https://www.gnu.org/licenses/>.\n",
     "This is free software; there is NO WARRANTY."
 );

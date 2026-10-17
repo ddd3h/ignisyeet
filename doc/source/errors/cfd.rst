@@ -2295,16 +2295,17 @@ IY-F514
 
 メッセージ::
 
-    warning[IY-F514]: aero.cfd: mesh quality: the smallest SICN of the tetrahedra is <value> (below 0.01; <n> cells are below 0.05): a very flat tetrahedron makes the discretisation error of that region worse than the cell size says; compare the levels of a grid study on this value
+    warning[IY-F514]: aero.cfd: mesh quality: <n> of <N> tetrahedra (<fraction>) have a SICN below 0.01 (smallest <value>; <m> are below 0.05): flat tetrahedra make the discretisation error of their neighbourhood larger than the cell size says; compare these counts between the levels of a grid study
 
 意味
-    メッシュの四面体の最小の SICN（1 が理想の形、0 に近いほど平らなつぶれた形）が 0.01 を下回る。計算は止まらない。その領域の離散化誤差は、セルの大きさから期待するよりも大きくなりうる。
+    SICN（1 が理想の形、0 に近いほど平らにつぶれた形）が 0.01 を下回る四面体の割合が、10 万分の 1 を超える。計算は止まらない。その四面体のまわりの離散化誤差は、セルの大きさから期待するよりも大きくなりうる。
+    最小の SICN は 1 個のセルの値なので、警告の判定には使わず、数だけを示す。
 
 主な原因
-    フィンの縁や根元など、形状が細かく曲がる部分で、四面体がつぶれた。メッシュを細かくすると、その部分の最小の SICN が小さくなることがある。
+    扁平な四面体が、層の上面やフィンの縁のように形状が細かく変わる場所にできた。Basic Finner の RANS では、SICN の最も小さい四面体が、層の上面にあるフィンの前縁の手前の扁平な四面体で、:ref:`IY-F515 <IY-F515>` の最大の比をつくる四面体と同じだった。
 
 対処
-    ``mesh_stats.json`` の ``quality_sicn_min`` を段ごとに比べる。格子収束を調べるときは、段の間で最小の SICN が極端に下がっていないことを確かめる。
+    ``mesh_stats.json`` の ``quality_counts``\ （``sicn_below_0_01``、``sicn_below_0_05``、``sicn_min``）を段ごとに比べる。格子収束を調べるときは、細かい段で扁平な四面体の割合が増えていないことを確かめる。
 
 関連
     :ref:`sec-cfd-size-factor`
@@ -2318,16 +2319,17 @@ IY-F515
 
 メッセージ::
 
-    warning[IY-F515]: aero.cfd: mesh quality: the size jumps by a factor of <value> at the top of the prism layer (above 100; 99 % of the layer top is within <value>): the tetrahedra above the layer are much larger than the last layer there
+    warning[IY-F515]: aero.cfd: mesh quality: at <n> of <N> faces at the top of the prism layer (<fraction>) the height of the tetrahedron on the face and the height of the last prism layer differ by a factor of more than 100 (largest <value>; 99.9 % of the faces are within <value>): the extremes are single flat tetrahedra on the layer top, observed in front of the leading edge of the fins
 
 意味
-    RANS のプリズム層の上面で、その上の四面体の高さと最後の層の高さの比（大きいほうを小さいほうで割った値）の最大が 100 を超える。計算は止まらない。その場所では、セルの大きさが急に変わる。
+    RANS のプリズム層の上面の面で、その上の四面体の高さと最後の層の高さが 100 倍を超えて違う面の割合が、1 万分の 1 を超える。比は大きいほうを小さいほうで割った値で、どちらが大きい場合も含む。計算は止まらない。
+    最大の比は 1 個のセルの値なので、警告の判定には使わず、値だけを示す。
 
 主な原因
-    フィンの縁や先端のように、層の柱が開く場所で、最後の層が薄くなった。
+    層の上面の三角形に、扁平な四面体が付いた。Basic Finner では、フィンの前縁の手前で、高さが最後の層の高さよりずっと低い（数百分の一）四面体が、最大の比をつくっていた。層の上面の大部分では比は 2 前後で、99.9 % の面は約 10 以内である。
 
 対処
-    ``mesh_stats.json`` の ``bl_top_ratio_max`` と ``bl_top_ratio_p99`` を段ごとに比べる。99 % の位置の値が小さければ、大きいのは一部の場所だけである。
+    ``mesh_stats.json`` の ``quality_counts``\ （``bl_top_faces_above_100``、``bl_top_ratio_p99_9``、``bl_top_ratio_max``）を段ごとに比べる。扁平な四面体は :ref:`IY-F514 <IY-F514>` にも数えられる。
 
 関連
     :ref:`sec-cfd-size-factor`

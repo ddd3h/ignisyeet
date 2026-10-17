@@ -56,6 +56,14 @@ fn sub(a: P3, b: P3) -> P3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+fn norm(a: P3) -> f64 {
+    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
+}
+
+fn cross(a: P3, b: P3) -> P3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
 fn tet_volume(a: P3, b: P3, c: P3, d: P3) -> f64 {
     let (u, v, w) = (sub(b, a), sub(c, a), sub(d, a));
     ((u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0]) + u[2] * (v[0] * w[1] - v[1] * w[0])) / 6.0).abs()
@@ -304,9 +312,84 @@ fn band_edges(length: f64, layer: Option<f64>) -> Vec<(String, f64)> {
     edges
 }
 
-/// The size bands of the SU2 mesh `su2` of a body of length `length` \[m\]; `layer`: the thickness of the prism layer
-/// (`None` without one).
-pub fn size_bands(su2: &Path, length: f64, layer: Option<f64>) -> Result<Vec<SizeBand>> {
+type M3 = [[f64; 3]; 3];
+
+fn mul3(a: &M3, b: &M3) -> M3 {
+    let mut c = [[0.0; 3]; 3];
+    for (i, row) in c.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+        }
+    }
+    c
+}
+
+fn frobenius2(a: &M3) -> f64 {
+    a.iter().flatten().map(|v| v * v).sum()
+}
+
+/// Inverse of `a` and its determinant (`None` when singular).
+fn inv3(a: &M3) -> Option<(M3, f64)> {
+    let c = |i: usize, j: usize| {
+        let (r0, r1) = ((i + 1) % 3, (i + 2) % 3);
+        let (c0, c1) = ((j + 1) % 3, (j + 2) % 3);
+        a[r0][c0] * a[r1][c1] - a[r0][c1] * a[r1][c0]
+    };
+    let det = a[0][0] * c(0, 0) + a[0][1] * c(0, 1) + a[0][2] * c(0, 2);
+    if det == 0.0 || !det.is_finite() {
+        return None;
+    }
+    let mut inv = [[0.0; 3]; 3];
+    for (i, row) in inv.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = c(j, i) / det;
+        }
+    }
+    Some((inv, det))
+}
+
+/// Inverse of the matrix of the edges (columns `p1 - p0`, `p2 - p0`, `p3 - p0`) of the equilateral tetrahedron.
+fn ideal_tet_inverse() -> M3 {
+    let (s3, s23) = (3f64.sqrt(), (2.0f64 / 3.0).sqrt());
+    inv3(&[[1.0, 0.5, 0.5], [0.0, s3 / 2.0, s3 / 6.0], [0.0, 0.0, s23]]).expect("the ideal tetrahedron is not flat").0
+}
+
+/// Inverse condition number of the tetrahedron `p` relative to the equilateral one, `3 / (|A| |A^-1|)` with the Frobenius
+/// norm of `A = E W^-1` (`E`: edge matrix, `W`: that of the equilateral tetrahedron): 1 for the ideal shape, 0 for a flat
+/// one. This is the SICN of gmsh (`minSICN`) of a tetrahedron, with the sign dropped (the writers give every cell a
+/// positive orientation).
+fn tet_sicn(p: &[P3], w_inv: &M3) -> f64 {
+    let e: [P3; 3] = [sub(p[1], p[0]), sub(p[2], p[0]), sub(p[3], p[0])];
+    let edges: M3 = [[e[0][0], e[1][0], e[2][0]], [e[0][1], e[1][1], e[2][1]], [e[0][2], e[1][2], e[2][2]]];
+    let a = mul3(&edges, w_inv);
+    match inv3(&a) {
+        Some((ai, _)) => 3.0 / (frobenius2(&a) * frobenius2(&ai)).sqrt(),
+        None => 0.0,
+    }
+}
+
+/// Quality of the tetrahedra and of the layer top of a finished mesh, counted on the written SU2 file (not on the part
+/// that was meshed before mirroring): the smallest SICN and how many tetrahedra are below 0.05 and 0.01 (the smallest
+/// value alone is one cell), and for a prism layer the size jump on the faces at its top: the height of the tetrahedron on
+/// a top face over the height of the last prism layer there, or the inverse, whichever is larger.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct QualityCounts {
+    pub tets: usize,
+    pub sicn_min: f64,
+    pub sicn_below_0_05: usize,
+    pub sicn_below_0_01: usize,
+    /// Faces at the layer top that carry a tetrahedron (0 without a prism layer).
+    pub bl_top_faces: usize,
+    pub bl_top_ratio_max: f64,
+    /// 99.9th percentile of the size jump.
+    pub bl_top_ratio_p99_9: f64,
+    pub bl_top_faces_above_10: usize,
+    pub bl_top_faces_above_100: usize,
+}
+
+/// Cell sizes by distance from the wall and the quality counts of the SU2 mesh `su2` of a body of length `length` \[m\];
+/// `layer`: the thickness of the prism layer (`None` without one).
+pub fn analyse(su2: &Path, length: f64, layer: Option<f64>) -> Result<(Vec<SizeBand>, QualityCounts)> {
     if !(length.is_finite() && length > 0.0) {
         bail!("the body length must be positive");
     }
@@ -315,7 +398,12 @@ pub fn size_bands(su2: &Path, length: f64, layer: Option<f64>) -> Result<Vec<Siz
     let wall = (!m.wall.is_empty()).then(|| WallIndex::new(&m.nodes, &m.wall, length));
     let reach2 = edges.last().map_or(f64::INFINITY, |(_, e)| e * e);
     let layered = layer.is_some_and(|t| t > 0.0);
+    let w_inv = ideal_tet_inverse();
     let mut sizes: Vec<Vec<f32>> = vec![Vec::new(); edges.len() + 1];
+    let mut q = QualityCounts { sicn_min: f64::INFINITY, ..Default::default() };
+    // Top faces of the prisms (sorted node triple) with the height of the prism there, and the nodes of any prism.
+    let mut tops: Vec<([u32; 3], f32)> = Vec::new();
+    let mut prism_node = vec![false; m.nodes.len()];
     let mut at = 0usize;
     for &kind in &m.kind {
         let k = nodes_per_cell(kind).unwrap_or(0);
@@ -324,7 +412,23 @@ pub fn size_bands(su2: &Path, length: f64, layer: Option<f64>) -> Result<Vec<Siz
             *b = m.nodes[i as usize];
         }
         let p = &buf[..k];
+        let ids = &m.corner[at..at + k];
         at += k;
+        if kind == TET {
+            let s = tet_sicn(p, &w_inv);
+            q.tets += 1;
+            q.sicn_min = q.sicn_min.min(s);
+            q.sicn_below_0_05 += usize::from(s < 0.05);
+            q.sicn_below_0_01 += usize::from(s < 0.01);
+        } else if kind == PRISM {
+            let height = (0..3).map(|i| norm(sub(p[3 + i], p[i]))).sum::<f64>() / 3.0;
+            let mut top = [ids[3], ids[4], ids[5]];
+            top.sort_unstable();
+            tops.push((top, height as f32));
+            for &i in ids {
+                prism_node[i as usize] = true;
+            }
+        }
         let Some(vol) = cell_volume(kind, p) else { continue };
         let band = if kind == PRISM && layered {
             0
@@ -335,6 +439,48 @@ pub fn size_bands(su2: &Path, length: f64, layer: Option<f64>) -> Result<Vec<Siz
             edges.iter().position(|(_, e)| d2 <= e * e).unwrap_or(edges.len())
         };
         sizes[band].push(vol.cbrt() as f32);
+    }
+    if q.tets == 0 {
+        q.sicn_min = 0.0;
+    }
+    // The tetrahedron on each top face of the prisms.
+    if !tops.is_empty() {
+        tops.sort_unstable_by_key(|t| t.0);
+        let mut jumps: Vec<f32> = Vec::new();
+        let mut at = 0usize;
+        for &kind in &m.kind {
+            let k = nodes_per_cell(kind).unwrap_or(0);
+            let ids = &m.corner[at..at + k];
+            at += k;
+            if kind != TET {
+                continue;
+            }
+            let p = [m.nodes[ids[0] as usize], m.nodes[ids[1] as usize], m.nodes[ids[2] as usize], m.nodes[ids[3] as usize]];
+            for face in [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]] {
+                if !face.iter().all(|&i| prism_node[ids[i] as usize]) {
+                    continue;
+                }
+                let mut key = [ids[face[0]], ids[face[1]], ids[face[2]]];
+                key.sort_unstable();
+                let Ok(hit) = tops.binary_search_by_key(&key, |t| t.0) else { continue };
+                let (a, b, c) = (p[face[0]], p[face[1]], p[face[2]]);
+                let cr = cross(sub(b, a), sub(c, a));
+                let area = 0.5 * norm(cr);
+                let h_tet = 3.0 * tet_volume(p[0], p[1], p[2], p[3]) / area;
+                let h_last = tops[hit].1 as f64;
+                if area > 0.0 && h_last > 0.0 && h_tet > 0.0 {
+                    jumps.push((h_tet / h_last).max(h_last / h_tet) as f32);
+                }
+            }
+        }
+        jumps.sort_unstable_by(f32::total_cmp);
+        q.bl_top_faces = jumps.len();
+        if let Some(&max) = jumps.last() {
+            q.bl_top_ratio_max = max as f64;
+            q.bl_top_ratio_p99_9 = percentile(&jumps, 0.999) as f64;
+            q.bl_top_faces_above_10 = jumps.len() - jumps.partition_point(|&v| v <= 10.0);
+            q.bl_top_faces_above_100 = jumps.len() - jumps.partition_point(|&v| v <= 100.0);
+        }
     }
     let mut out = Vec::with_capacity(sizes.len());
     for (i, mut v) in sizes.into_iter().enumerate() {
@@ -350,7 +496,12 @@ pub fn size_bands(su2: &Path, length: f64, layer: Option<f64>) -> Result<Vec<Siz
             p90_m: (!v.is_empty()).then(|| percentile(&v, 0.9) as f64),
         });
     }
-    Ok(out)
+    Ok((out, q))
+}
+
+/// The size bands alone (see [`analyse`]).
+pub fn size_bands(su2: &Path, length: f64, layer: Option<f64>) -> Result<Vec<SizeBand>> {
+    Ok(analyse(su2, length, layer)?.0)
 }
 
 #[cfg(test)]
@@ -428,6 +579,46 @@ mod tests {
         let hex = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 3.0], [2.0, 0.0, 3.0], [2.0, 1.0, 3.0], [0.0, 1.0, 3.0]];
         assert!((cell_volume(HEX, &hex).unwrap() - 6.0).abs() < 1e-12);
         assert!(cell_volume(9, &tet).is_none());
+    }
+
+    #[test]
+    fn sicn_is_one_for_the_equilateral_tetrahedron_and_small_for_a_sliver() {
+        let w = ideal_tet_inverse();
+        let (s3, s23) = (3f64.sqrt(), (2.0f64 / 3.0).sqrt());
+        let ideal = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, s3 / 2.0, 0.0], [0.5, s3 / 6.0, s23]];
+        assert!((tet_sicn(&ideal, &w) - 1.0).abs() < 1e-12);
+        // Scaling, rotation (swapping axes) and the vertex order do not change it.
+        let moved: Vec<P3> = ideal.iter().map(|p| [3.0 * p[2] + 1.0, 3.0 * p[0], 3.0 * p[1]]).collect();
+        assert!((tet_sicn(&moved, &w) - 1.0).abs() < 1e-12);
+        let swapped = [ideal[1], ideal[0], ideal[2], ideal[3]];
+        assert!((tet_sicn(&swapped, &w) - 1.0).abs() < 1e-12);
+        // A tetrahedron whose apex is nearly in the plane of the base (a sliver) and a flat one.
+        let sliver = [ideal[0], ideal[1], ideal[2], [0.5, s3 / 6.0, 0.001]];
+        assert!(tet_sicn(&sliver, &w) < 0.01 && tet_sicn(&sliver, &w) > 0.0);
+        let flat = [ideal[0], ideal[1], ideal[2], [0.5, 0.2, 0.0]];
+        assert_eq!(tet_sicn(&flat, &w), 0.0);
+        // The tetrahedra of a cube cut along its diagonal (the six of the test meshes) have a SICN of about 0.72.
+        let kuhn = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0]];
+        let q = tet_sicn(&kuhn, &w);
+        assert!(q > 0.6 && q < 0.8, "{q}");
+    }
+
+    #[test]
+    fn quality_counts_follow_the_cells_and_the_layer_top() {
+        let dir = TempDir::new("size_bands_quality");
+        // The tetrahedra of the cut cubes are all alike: no cell below 0.05 or 0.01. The layer top (z = 0.05) is covered by
+        // 800 triangles, each carrying a tetrahedron of the height of the prism below: the jump is 1 everywhere.
+        let p = write(&dir, &box_mesh(0.05, 0.5, true));
+        let (_, q) = analyse(&p, 1.0, Some(0.05)).unwrap();
+        assert_eq!(q.tets, 20 * 20 * 9 * 6);
+        assert!(q.sicn_min > 0.6 && q.sicn_below_0_05 == 0 && q.sicn_below_0_01 == 0, "{q:?}");
+        assert_eq!(q.bl_top_faces, 800);
+        assert!((q.bl_top_ratio_max - 1.0).abs() < 1e-3 && (q.bl_top_ratio_p99_9 - 1.0).abs() < 1e-3, "{q:?}");
+        assert_eq!((q.bl_top_faces_above_10, q.bl_top_faces_above_100), (0, 0));
+        // Without a prism layer there are no top faces.
+        let p = write(&dir, &box_mesh(0.05, 0.5, false));
+        let (_, q) = analyse(&p, 1.0, None).unwrap();
+        assert_eq!((q.tets, q.bl_top_faces, q.bl_top_ratio_max), (20 * 20 * 10 * 6, 0, 0.0));
     }
 
     #[test]

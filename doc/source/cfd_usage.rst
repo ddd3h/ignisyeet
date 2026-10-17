@@ -73,8 +73,11 @@ manifold3d の行は ``surface = "stl"`` のときだけ検査される。
 :math:`T` が 0.01 :math:`L` より厚いときは、0.01 :math:`L` の境はなくなる。
 壁からの距離は、セルの中心から壁面（``wall`` と ``base``）までの距離で測る。プリズムのセルは層の帯に入る。
 同じ設定で ``size_factor`` だけを変えた複数の段では、帯ごとの大きさの比が倍率の比になる（:ref:`sec-cfd-size-series`）。
-四面体の SICN の最小値が 0.01 を下回ると :ref:`warning[IY-F514] <IY-F514>`、RANS で層の上面の大きさの比の最大が 100 を超えると :ref:`warning[IY-F515] <IY-F515>` が出る。
-どちらも計算は止めない。二つの値と帯ごとの大きさは、``mesh_stats.json`` と ``cfd_report.json`` に段ごとに記録される。
+メッシュの品質は、最小値ではなく数で示す。最小の SICN と最大の大きさの比は 1 個のセルの値だからである。
+``--mesh`` は、SICN が 0.05 未満と 0.01 未満の四面体の数と、RANS では層の上面の面の数、面の大きさの比の 99.9 パーセンタイル、比が 10 を超える面と 100 を超える面の数を表示する。
+大きさの比は、層の上面の面に付いた四面体の高さと、その下の最後の層の高さの、大きいほうを小さいほうで割った値である。
+SICN が 0.01 未満の四面体が 10 万分の 1 を超えると :ref:`warning[IY-F514] <IY-F514>`、比が 100 を超える面が層の上面の 1 万分の 1 を超えると :ref:`warning[IY-F515] <IY-F515>` が出る。
+どちらも計算は止めない。最小の SICN、最大の比、これらの数と帯ごとの大きさは、``mesh_stats.json`` と ``cfd_report.json`` に段ごとに記録される。
 
 .. _sec-cfd-native:
 
@@ -606,7 +609,7 @@ CFD の実行の要約である。項目は次のとおりである。
    * - ``mesh_nodes`` / ``mesh_cells``
      - メッシュの節点数とセル数
    * - ``mesh_stats``
-     - メッシュの統計（``mesh_stats.json`` と同じ内容）。倍率 ``size_factor``、品質（SICN の最小値、層の上面の大きさの比）、壁からの距離の帯ごとのセル数と大きさ。格子の段を比べるときの記録になる
+     - メッシュの統計（``mesh_stats.json`` と同じ内容）。倍率 ``size_factor``、品質（SICN の最小値、層の上面の大きさの比、扁平な四面体と大きな比の面の数）、壁からの距離の帯ごとのセル数と大きさ。格子の段を比べるときの記録になる
    * - ``alpha_mode``
      - ``mirror``、``offset``、``single``
    * - ``asymmetry``
@@ -678,7 +681,7 @@ CFD の実行の要約である。項目は次のとおりである。
    * - ``mesh/mesh.su2``
      - 体積メッシュ
    * - ``mesh/mesh_stats.json``
-     - メッシュの節点数、セル数、セルの種類ごとの数、品質（SICN）の統計、壁面の三角形数。RANS のメッシュはプリズム層の数、最初の層の高さ、厚さ、層の上面の大きさの比（``bl_top_ratio_p99`` と ``bl_top_ratio_max``）も持つ。``size_factor``（メッシュの細かさの倍率）と、壁からの距離の帯ごとのセル数と大きさ（``size_bands``）も入る
+     - メッシュの節点数、セル数、セルの種類ごとの数、品質（SICN）の統計、壁面の三角形数。RANS のメッシュはプリズム層の数、最初の層の高さ、厚さ、層の上面の大きさの比（``bl_top_ratio_p99`` と ``bl_top_ratio_max``）も持つ。``size_factor``（メッシュの細かさの倍率）、壁からの距離の帯ごとのセル数と大きさ（``size_bands``）、扁平な四面体と大きな比の面の数（``quality_counts``）も入る
    * - ``mesh/stl_fidelity.json`` ``mesh/union_report.json`` ``mesh/repair_report.json``
      - ``surface = "stl"`` のとき。形状の忠実度、重なった殻の和、STL の修復の報告。内容は ``cfd_report.json`` の ``fidelity`` に入る
    * - ``mesh/step_report.json``

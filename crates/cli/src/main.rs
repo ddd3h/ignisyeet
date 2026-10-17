@@ -1613,6 +1613,15 @@ fn cfd_check(cfg: &Config, config_path: &Path, mesh: bool) -> Result<()> {
         if s.bl_layers > 0 {
             println!("  size jump at the layer top: 99 % within {:.1}, largest {:.1}", s.bl_top_ratio_p99, s.bl_top_ratio_max);
         }
+        if let Some(q) = &s.quality_counts {
+            println!("  tetrahedra below SICN 0.05 / 0.01: {} / {} of {}", q.sicn_below_0_05, q.sicn_below_0_01, q.tets);
+            if q.bl_top_faces > 0 {
+                println!(
+                    "  layer top: {} faces, size jump 99.9 % within {:.1}, {} faces above 10, {} above 100",
+                    q.bl_top_faces, q.bl_top_ratio_p99_9, q.bl_top_faces_above_10, q.bl_top_faces_above_100
+                );
+            }
+        }
         for w in cfd::mesh::quality_warnings(s) {
             println!("  {}", ui::warning_line(&w));
         }

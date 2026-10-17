@@ -103,7 +103,7 @@
 
 use crate::case::hash_parts;
 use crate::config::{y_symmetric_layout, CfdOptions, FlowModel};
-use crate::size_bands::SizeBand;
+use crate::size_bands::{QualityCounts, SizeBand};
 use crate::tools;
 use aero::atmosphere::Atmosphere;
 use anyhow::{bail, Context, Result};
@@ -533,8 +533,8 @@ impl MeshParams {
     }
 }
 
-/// Mesh statistics (`mesh_stats.json` written by the script).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Mesh statistics (`mesh_stats.json` written by the script, completed by [`record_level`]).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeshStats {
     pub nodes: usize,
     pub cells: usize,
@@ -576,62 +576,121 @@ pub struct MeshStats {
     /// computed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub size_bands: Vec<SizeBand>,
+    /// Counts of poor tetrahedra and of large size jumps at the layer top of the written mesh, which unlike the smallest
+    /// SICN and the largest jump do not depend on one cell (`None` when they could not be computed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_counts: Option<QualityCounts>,
+    /// Why the size bands and the quality counts could not be computed; recorded once, they are not computed again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis_error: Option<String>,
+}
+
+impl Default for MeshStats {
+    fn default() -> Self {
+        Self {
+            nodes: 0,
+            cells: 0,
+            by_type: Default::default(),
+            quality_sicn_min: 0.0,
+            quality_sicn_mean: 0.0,
+            cells_bad: 0,
+            wall_triangles: 0,
+            seconds_setup: 0.0,
+            seconds_mesh: 0.0,
+            bl_layers: 0,
+            bl_first_height: 0.0,
+            bl_thickness: 0.0,
+            bl_invalid: 0,
+            bl_attempt: 0,
+            bl_top_ratio_p99: 0.0,
+            bl_top_ratio_max: 0.0,
+            size_factor: unit_size_factor(),
+            size_bands: Vec::new(),
+            quality_counts: None,
+            analysis_error: None,
+        }
+    }
 }
 
 fn unit_size_factor() -> f64 {
     1.0
 }
 
-/// Smallest minimum SICN (quality of the tetrahedra, 1 = ideal) that raises no warning: the meshes of the Basic Finner
-/// RANS levels that SU2 solved had 0.014, 0.006 and 0.003.
-pub const SICN_MIN_WARN: f64 = 0.01;
-/// Largest size ratio at the top of the prism layer (tetrahedron height over the last layer height, or its inverse)
-/// that raises no warning: the same meshes had 57, 128 and 299.
-pub const BL_TOP_RATIO_WARN: f64 = 100.0;
+/// SICN below which a tetrahedron counts as very flat.
+pub const SICN_FLAT: f64 = 0.01;
+/// Share of the tetrahedra with a SICN below [`SICN_FLAT`] above which [`quality_warnings`] warns (1 in 100 000). The Basic
+/// Finner RANS levels at `size_factor` 1, 0.794 and 0.63 had 2.6e-6, 2.6e-6 and 2.2e-5.
+pub const SICN_FLAT_FRACTION_WARN: f64 = 1e-5;
+/// Size jump at the layer top (tetrahedron height over last layer height, or the inverse) that counts as large.
+pub const BL_TOP_JUMP: f64 = 100.0;
+/// Share of the faces at the layer top with a jump above [`BL_TOP_JUMP`] above which [`quality_warnings`] warns (1 in
+/// 10 000). The same levels had 4.7e-5, 3.1e-5 and 3.0e-4.
+pub const BL_TOP_JUMP_FRACTION_WARN: f64 = 1e-4;
 
-/// Warnings about the quality of the mesh (they do not stop a run): the smallest SICN, and for a mesh with a prism layer the
-/// size jump at its top. Both values are in `mesh_stats.json` for every level.
+/// Warnings about the quality of the mesh (they do not stop a run), from the counts of [`QualityCounts`]: the share of
+/// very flat tetrahedra, and for a mesh with a prism layer the share of layer-top faces with a large size jump. The smallest
+/// SICN and the largest jump are one cell each and only reported; the counts are in `mesh_stats.json` for every level.
 pub fn quality_warnings(stats: &MeshStats) -> Vec<String> {
     let mut w = Vec::new();
-    if stats.quality_sicn_min < SICN_MIN_WARN {
+    let Some(q) = &stats.quality_counts else { return w };
+    if q.tets > 0 && q.sicn_below_0_01 as f64 > SICN_FLAT_FRACTION_WARN * q.tets as f64 {
         w.push(format!(
-            "[IY-F514] mesh quality: the smallest SICN of the tetrahedra is {:.4} (below {SICN_MIN_WARN}; {} cells are below 0.05): a very flat tetrahedron \
-             makes the discretisation error of that region worse than the cell size says; compare the levels of a grid study on this value",
-            stats.quality_sicn_min, stats.cells_bad
+            "[IY-F514] mesh quality: {} of {} tetrahedra ({:.1e}) have a SICN below {SICN_FLAT} (smallest {:.4}; {} are below 0.05): flat tetrahedra make the \
+             discretisation error of their neighbourhood larger than the cell size says; compare these counts between the levels of a grid study",
+            q.sicn_below_0_01,
+            q.tets,
+            q.sicn_below_0_01 as f64 / q.tets as f64,
+            q.sicn_min,
+            q.sicn_below_0_05
         ));
     }
-    if stats.bl_layers > 0 && stats.bl_top_ratio_max > BL_TOP_RATIO_WARN {
+    if q.bl_top_faces > 0 && q.bl_top_faces_above_100 as f64 > BL_TOP_JUMP_FRACTION_WARN * q.bl_top_faces as f64 {
         w.push(format!(
-            "[IY-F515] mesh quality: the size jumps by a factor of {:.0} at the top of the prism layer (above {BL_TOP_RATIO_WARN}; 99 % of the \
-             layer top is within {:.1}): the tetrahedra above the layer are much larger than the last layer there",
-            stats.bl_top_ratio_max, stats.bl_top_ratio_p99
+            "[IY-F515] mesh quality: at {} of {} faces at the top of the prism layer ({:.1e}) the height of the tetrahedron on the face and the height of \
+             the last prism layer differ by a factor of more than {BL_TOP_JUMP} (largest {:.0}; 99.9 % of the faces are within {:.1}): the extremes are \
+             single flat tetrahedra on the layer top, observed in front of the leading edge of the fins",
+            q.bl_top_faces_above_100,
+            q.bl_top_faces,
+            q.bl_top_faces_above_100 as f64 / q.bl_top_faces as f64,
+            q.bl_top_ratio_max,
+            q.bl_top_ratio_p99_9
         ));
     }
     w
 }
 
-/// Records the refinement level and the size bands of the finished mesh `su2` in `stats`, and in `stats_json` when they
-/// changed (the bands are computed from the mesh file unless `stats` already has them: a mesh of an older stamp has none).
-/// The bands are a diagnostic: when they cannot be computed the mesh is still used. Returns whether `stats` changed.
+/// Records the refinement level, the size bands and the quality counts of the finished mesh `su2` in `stats`, and in
+/// `stats_json` when they changed. They are computed from the mesh file unless `stats` has them (a mesh of an older stamp
+/// has not) or an earlier attempt failed: that failure is recorded once and not tried again. They are a diagnostic, so
+/// when they cannot be computed the mesh is still used. Returns whether `stats` changed.
 pub(crate) fn record_level(stats: &mut MeshStats, su2: &Path, stats_json: &Path, size_factor: f64, length: f64) -> bool {
     let mut changed = stats.size_factor != size_factor;
     stats.size_factor = size_factor;
-    if stats.size_bands.is_empty() {
+    if (stats.size_bands.is_empty() || stats.quality_counts.is_none()) && stats.analysis_error.is_none() {
         let layer = (stats.bl_layers > 0).then_some(stats.bl_thickness);
-        match crate::size_bands::size_bands(su2, length, layer) {
-            Ok(bands) => {
+        match crate::size_bands::analyse(su2, length, layer) {
+            Ok((bands, counts)) => {
                 stats.size_bands = bands;
-                changed = true;
+                stats.quality_counts = Some(counts);
             }
-            Err(e) => eprintln!("note: aero.cfd: the cell sizes by wall distance could not be computed: {e:#}"),
+            Err(e) => {
+                eprintln!("note: aero.cfd: the cell sizes by wall distance and the quality counts could not be computed (not tried again): {e:#}");
+                stats.analysis_error = Some(format!("{e:#}"));
+            }
         }
+        changed = true;
     }
     if changed {
-        // Keep the keys the mesher wrote; add the level and the bands.
+        // Keep the keys the mesher wrote; add the level, the bands and the counts.
         let merged = std::fs::read_to_string(stats_json).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|mut v| {
             let o = v.as_object_mut()?;
-            o.insert("size_factor".into(), serde_json::json!(stats.size_factor));
-            o.insert("size_bands".into(), serde_json::to_value(&stats.size_bands).ok()?);
+            let ours = serde_json::to_value(&*stats).ok()?;
+            for key in ["size_factor", "size_bands", "quality_counts", "analysis_error"] {
+                match ours.get(key) {
+                    Some(value) => o.insert(key.into(), value.clone()),
+                    None => o.remove(key),
+                };
+            }
             serde_json::to_string_pretty(&v).ok()
         });
         if let Some(text) = merged {
@@ -1201,28 +1260,41 @@ mod tests {
     }
 
     #[test]
-    fn quality_warnings_follow_the_measured_levels() {
-        // The three Basic Finner RANS levels that SU2 solved: SICN 0.0143 / 0.0062 / 0.0027, size jump 57 / 128 / 299.
-        let level = |sicn: f64, jump: f64, layers: usize| MeshStats {
-            quality_sicn_min: sicn,
-            cells_bad: 3,
-            bl_layers: layers,
-            bl_top_ratio_max: jump,
-            bl_top_ratio_p99: 2.5,
+    fn quality_warnings_follow_the_counts_not_the_single_worst_cell() {
+        // The three Basic Finner RANS levels (size_factor 1, 0.794, 0.63): tetrahedra, those below SICN 0.05 / 0.01, smallest SICN,
+        // layer-top faces, those above a jump of 100, largest jump.
+        let level = |tets, below_05, below_01, sicn, faces, above_100, max| MeshStats {
+            bl_layers: 42,
+            quality_counts: Some(QualityCounts {
+                tets,
+                sicn_min: sicn,
+                sicn_below_0_05: below_05,
+                sicn_below_0_01: below_01,
+                bl_top_faces: faces,
+                bl_top_ratio_max: max,
+                bl_top_ratio_p99_9: 11.0,
+                bl_top_faces_above_10: 30,
+                bl_top_faces_above_100: above_100,
+            }),
             ..Default::default()
         };
-        assert!(quality_warnings(&level(0.0143, 57.0, 42)).is_empty());
-        let m = quality_warnings(&level(0.0062, 128.0, 42));
-        assert!(m.len() == 2 && m[0].starts_with("[IY-F514]") && m[0].contains("0.0062") && m[1].starts_with("[IY-F515]") && m[1].contains("128"), "{m:?}");
-        assert_eq!(quality_warnings(&level(0.0027, 299.0, 42)).len(), 2);
-        // Euler has no layer: only the SICN is checked, and a good mesh has no warning.
-        let e = quality_warnings(&level(0.004, 0.0, 0));
-        assert!(e.len() == 1 && e[0].starts_with("[IY-F514]"), "{e:?}");
-        assert!(quality_warnings(&level(0.2, 0.0, 0)).is_empty());
+        // One sliver in 380 000 tetrahedra and one face in 21 000 do not warn, however small the SICN and large the jump.
+        assert!(quality_warnings(&level(380_392, 2, 1, 0.0062, 20_859, 1, 128.0)).is_empty());
+        assert!(quality_warnings(&level(768_446, 10, 2, 0.0011, 31_933, 1, 578.0)).is_empty());
+        // 33 of 1.5 million and 15 of 50 000 do.
+        let m = quality_warnings(&level(1_515_515, 52, 33, 0.0011, 50_277, 15, 465.0));
+        assert!(m.len() == 2 && m[0].starts_with("[IY-F514]") && m[0].contains("33 of 1515515") && m[0].contains("0.0011"), "{m:?}");
+        assert!(m[1].starts_with("[IY-F515]") && m[1].contains("15 of 50277") && m[1].contains("465"), "{m:?}");
+        // Without a prism layer only the tetrahedra are checked; counts that could not be computed raise nothing.
+        let mut e = level(1_000_000, 50, 20, 0.004, 0, 0, 0.0);
+        e.bl_layers = 0;
+        let w = quality_warnings(&e);
+        assert!(w.len() == 1 && w[0].starts_with("[IY-F514]"), "{w:?}");
+        assert!(quality_warnings(&MeshStats::default()).is_empty());
     }
 
     #[test]
-    fn stats_of_an_older_stamp_load_and_gain_the_level_and_the_bands() {
+    fn stats_of_an_older_stamp_load_and_gain_the_level_the_bands_and_the_counts() {
         // A stamp written before the refinement level existed has neither key.
         let old = r#"{"nodes":4,"cells":1,"by_type":{"Tetrahedron 4":1},"quality_sicn_min":0.5,"quality_sicn_mean":0.5,
             "cells_sicn_below_0.05":0,"wall_triangles":1}"#;
@@ -1240,14 +1312,38 @@ mod tests {
         assert!(record_level(&mut stats, &su2, &json, 0.5, 1.0));
         assert_eq!((stats.size_factor, stats.size_bands.len()), (0.5, 4));
         assert_eq!(stats.size_bands.iter().map(|b| b.cells).sum::<usize>(), 1);
+        assert_eq!(stats.quality_counts.as_ref().map(|q| q.tets), Some(1));
         // The statistics file keeps the keys of the mesher and gains the new ones.
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
         assert!(v["seconds_mesh"] == 1.5 && v["size_factor"] == 0.5 && v["size_bands"].as_array().unwrap().len() == 4, "{v}");
+        assert!(v["quality_counts"]["tets"] == 1 && v.get("analysis_error").is_none(), "{v}");
         // The record is complete: nothing changes the second time.
         assert!(!record_level(&mut stats, &su2, &json, 0.5, 1.0));
-        // A mesh that cannot be read keeps the statistics it has.
+        // A stamp with the bands of the first version but no quality counts gets the counts.
+        let mut half = stats.clone();
+        half.quality_counts = None;
+        assert!(record_level(&mut half, &su2, &json, 0.5, 1.0) && half.quality_counts.is_some());
+    }
+
+    #[test]
+    fn a_failed_analysis_is_recorded_once_and_not_repeated() {
+        let dir = TempDir::new("record_level_failure");
+        let json = dir.join("mesh_stats.json");
+        std::fs::write(&json, r#"{"nodes":4,"cells":1}"#).unwrap();
         let mut broken = MeshStats::default();
-        assert!(record_level(&mut broken, &dir.join("missing.su2"), &json, 0.794, 1.0) && broken.size_factor == 0.794 && broken.size_bands.is_empty());
+        assert_eq!(broken.size_factor, 1.0);
+        assert!(record_level(&mut broken, &dir.join("missing.su2"), &json, 0.794, 1.0));
+        assert!(broken.size_factor == 0.794 && broken.size_bands.is_empty() && broken.quality_counts.is_none());
+        assert!(broken.analysis_error.as_deref().is_some_and(|e| e.contains("missing.su2")), "{:?}", broken.analysis_error);
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
+        assert!(v["analysis_error"].is_string() && v["size_factor"] == 0.794, "{v}");
+        // Another use does not try again, even with a readable mesh, and reports no change.
+        std::fs::write(
+            dir.join("mesh.su2"),
+            "NDIME= 3\nNELEM= 1\n10 0 1 2 3 0\nNPOIN= 4\n0 0 0 0\n1 0 0 1\n0 1 0 2\n0 0 1 3\nNMARK= 1\nMARKER_TAG= wall\nMARKER_ELEMS= 1\n5 0 1 2\n",
+        )
+        .unwrap();
+        assert!(!record_level(&mut broken, &dir.join("mesh.su2"), &json, 0.794, 1.0) && broken.size_bands.is_empty());
     }
 
     /// A stamp of the mesh of `opt` with a mesh file that is not a mesh, as the mesher leaves them.

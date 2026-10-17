@@ -42,6 +42,15 @@ def read_symmetry(path: Path):
     return pts, faces
 
 
+def mesh_file(cdir: Path, mach: float) -> Path:
+    """mesh.su2 of a run directory: ``mesh/`` (Euler) or ``mesh-M<mach>/`` (RANS: one mesh per Mach number)."""
+    slot = f"mesh-M{mach:g}"
+    for d in (cdir / "mesh", cdir / slot):
+        if (d / "mesh.su2").exists():
+            return d / "mesh.su2"
+    raise FileNotFoundError(f"no mesh.su2 in {cdir}/mesh or {cdir}/{slot}")
+
+
 def main() -> None:
     dirs = {"euler": Path(sys.argv[1]), "rans": Path(sys.argv[2])}
     case, out = sys.argv[3], Path(sys.argv[4])
@@ -49,7 +58,7 @@ def main() -> None:
     for model, cdir in dirs.items():
         cfg = read_cfg(cdir / case / "case.cfg")
         minf, alpha = float(cfg["MACH_NUMBER"]), float(cfg["AOA"])
-        pts, faces = read_symmetry(cdir / "mesh" / "mesh.su2")
+        pts, faces = read_symmetry(mesh_file(cdir, minf))
         sol = read_restart(cdir / case / "restart.dat")
         mach, _ = mach_cp(sol, cfg)
         g, p_inf, t_inf = float(cfg["GAMMA_VALUE"]), float(cfg["FREESTREAM_PRESSURE"]), float(cfg["FREESTREAM_TEMPERATURE"])

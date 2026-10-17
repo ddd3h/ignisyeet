@@ -25,6 +25,8 @@ struct Spec {
     mach_cfg: &'static str,
     /// RANS: per-marker axial coefficients, wall part in the table, and the slope and centre of pressure per Mach number.
     rans: bool,
+    /// RANS: the cases left no `history.csv` (a work directory cleaned up).
+    no_history: bool,
     /// One mesh per Mach number (`cfd/mesh-M2.000`, `mach_meshes` in the report); the top-level `mesh_stats` of the report then
     /// describes a mesh that is not similar to the others on purpose.
     per_mach: bool,
@@ -42,13 +44,19 @@ fn spec(i: i32) -> Spec {
         with_size_factor: true,
         mach_cfg: "MACH_NUMBER= 2.000000",
         rans: false,
+        no_history: false,
         per_mach: false,
     }
 }
 
-/// Quantity f = f0 + c h^2 with h the size factor.
+thread_local! {
+    /// The order of the power laws of the quantities of the thread's test.
+    static ORDER: std::cell::Cell<f64> = const { std::cell::Cell::new(2.0) };
+}
+
+/// Quantity f = f0 + c h^p with h the size factor (p = 2 unless the test sets another order).
 fn law(f0: f64, c: f64, h: f64) -> f64 {
-    f0 + c * h * h
+    f0 + c * h.powf(ORDER.get())
 }
 
 fn classification(cfz: f64, cfx: f64, xcp: f64, rel: f64) -> Value {
@@ -135,6 +143,16 @@ fn level_dir(root: &Path, name: &str, s: &Spec) -> PathBuf {
             "iterations": 300, "converged": true, "residual_first": -1.0, "residual_last": -8.0, "wall_seconds": 10.0,
             "convergence": cls
         });
+        if s.rans && !s.no_history {
+            // the history of the case: the force on each marker (the monitored total is their sum), constant to 1e-9
+            let (wall, base) = if alpha == 0.0 { (law(0.27, 0.010, h), law(0.37, 0.020, h)) } else { (law(0.28, 0.010, h), law(0.38, 0.020, h)) };
+            let mut hist = String::from("\"Inner_Iter\",\"CFx\",\"CFx(wall)\",\"CFx(base)\"\n");
+            for i in 0..300 {
+                let n = 1e-9 * (i as f64 * 0.7).sin();
+                hist += &format!("\"{i}\",{:e},{:e},{:e}\n", wall + base + 2.0 * n, wall + n, base + n);
+            }
+            write(&work.join(case).join("history.csv"), hist);
+        }
         if s.rans {
             done["axial"] = json!({"wall_cfx": ca, "base_cfx": 0.37, "base_in_cfx": false, "markers_missing": false});
         }
@@ -381,24 +399,24 @@ fn rans_axial_parts_the_total_and_the_table_quantities_per_mach() {
     let td = TempDir::new("gci_rans");
     let dirs = family(&td, |_, s| s.rans = true);
     let js = td.join("gci.json");
-    let o = run_with(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>(), &["--json", js.to_str().unwrap()]);
+    let paths: Vec<&Path> = dirs.iter().map(|d| d.as_path()).collect();
+    let o = run_with(&paths, &["--json", js.to_str().unwrap()]);
     let (out, err) = text(&o);
-    // the wall and base parts and the wall-only axial force of the table have no iterative uncertainty: not tested, so no GCI
-    assert_eq!(o.status.code(), Some(3), "{out}\n{err}");
+    // the wall and base parts have the iterative uncertainty of their own force histories: every quantity is computed
+    assert_eq!(o.status.code(), Some(0), "{out}\n{err}");
     let j: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
-    for q in ["ca_wall", "ca_base"] {
+    for (q, f0) in [("ca_wall", 0.28), ("ca_base", 0.38), ("ca_total", 0.28 + 0.38)] {
         let r = find(&j, q, "alpha 4");
-        assert_eq!(r["computed"], false, "{r}");
-        assert_eq!(r["gates"][3]["verdict"], "not_tested", "{r}");
-        assert!(r["gates"][3]["detail"].as_str().unwrap().contains("marker is not recorded"), "{r}");
+        assert_eq!(r["computed"], true, "{r}");
+        assert!((r["nominal"]["f_ext"].as_f64().unwrap() - f0).abs() < 1e-9, "{q}: {}", r["nominal"]);
+        assert!(r["iterative_uncertainty"][0].as_f64().unwrap() > 0.0, "{q}: the uncertainty is known");
     }
+    // the axial force the table takes is the wall part; its uncertainty is that of the wall marker, not of the total
     let table_ca = find(&j, "ca_cfd", "alpha 4");
-    assert_eq!(table_ca["gates"][3]["verdict"], "not_tested");
-    assert!(table_ca["gates"][3]["detail"].as_str().unwrap().contains("wall part of a RANS case"), "{table_ca}");
-    // the monitored total (wall plus base) has CFx's uncertainty and is computed; so are the slope and the centre of pressure per Mach number
-    let total = find(&j, "ca_total", "alpha 4");
-    assert_eq!(total["computed"], true, "{total}");
-    assert!((total["nominal"]["f_ext"].as_f64().unwrap() - (0.28 + 0.38)).abs() < 1e-9, "{}", total["nominal"]);
+    assert_eq!(table_ca["computed"], true, "{table_ca}");
+    let wall = find(&j, "ca_wall", "alpha 4");
+    let (u_table, u_wall) = (table_ca["iterative_uncertainty"][0].as_f64().unwrap(), wall["iterative_uncertainty"][0].as_f64().unwrap());
+    assert!(u_table > 0.0 && u_wall > 0.0);
     let cna = find(&j, "cna", "M 2");
     assert_eq!(cna["computed"], true, "{cna}");
     assert!((cna["nominal"]["f_ext"].as_f64().unwrap() - 11.4).abs() < 1e-8);
@@ -406,6 +424,21 @@ fn rans_axial_parts_the_total_and_the_table_quantities_per_mach() {
     let xcp0 = find(&j, "xcp_alpha0", "M 2");
     assert_eq!(xcp0["computed"], true, "{xcp0}");
     assert!((xcp0["nominal"]["f_ext"].as_f64().unwrap() - 0.23).abs() < 1e-9);
+    // a work directory without the histories: the parts cannot be assessed (not tested, no GCI); the total has its own
+    let td3 = TempDir::new("gci_rans_nohistory");
+    let dirs = family(&td3, |_, s| {
+        s.rans = true;
+        s.no_history = true;
+    });
+    let o = run_with(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>(), &["--json", js.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(3));
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
+    for q in ["ca_wall", "ca_base", "ca_cfd"] {
+        let r = find(&j, q, "alpha 4");
+        assert_eq!((r["computed"].clone(), r["gates"][3]["verdict"].clone()), (Value::Bool(false), Value::from("not_tested")), "{r}");
+        assert!(r["gates"][3]["detail"].as_str().unwrap().contains("history of the case cannot be read"), "{r}");
+    }
+    assert_eq!(find(&j, "ca_total", "alpha 4")["computed"], true);
     // the quantities that need the pitch cases are not computed when one of them is not converged
     let td2 = TempDir::new("gci_rans_stalled");
     let dirs = family(&td2, |i, s| {
@@ -481,4 +514,37 @@ fn a_mesh_of_one_mach_number_that_is_not_similar_fails_g3_for_that_mach_number()
     let g3 = &find(&j, "cn", "alpha 4")["gates"][2];
     assert_eq!(g3["verdict"], "fail");
     assert!(g3["detail"].as_str().unwrap().starts_with("M 2: "), "{g3}");
+}
+
+#[test]
+fn the_reported_gci_follows_the_conservative_rule_and_the_gci_of_celik_is_beside_it() {
+    let td = TempDir::new("gci_rule");
+    // first order: the observed order is far from the formal order 2, so the safety factor is 3 and the order the observed one
+    ORDER.set(1.0);
+    let dirs = family(&td, |_, _| {});
+    ORDER.set(2.0);
+    let (csv, js) = (td.join("gci.csv"), td.join("gci.json"));
+    let o = run_with(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>(), &["--out", csv.to_str().unwrap(), "--json", js.to_str().unwrap()]);
+    let (out, err) = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{out}\n{err}");
+    assert!(out.contains("GCI_fine %") && out.contains("GCI_Celik %") && out.contains("Oberkampf and Roy"), "{out}");
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
+    let r = find(&j, "cn", "alpha 4");
+    assert_eq!(r["computed"], true, "{r}");
+    let e_a = (0.5 + 0.04 * 0.7 - (0.5 + 0.04 * 0.5)) / (0.5 + 0.04 * 0.5);
+    let (celik, roy) = (1.25 * e_a / (1.4 - 1.0), 3.0 * e_a / (1.4 - 1.0));
+    assert!((r["nominal"]["p"].as_f64().unwrap() - 1.0).abs() < 1e-9);
+    assert_eq!((r["nominal"]["fs"].as_f64().unwrap(), r["nominal"]["p_gci"].as_f64().unwrap()), (3.0, r["nominal"]["p"].as_f64().unwrap()));
+    assert!((r["nominal"]["gci_celik"].as_f64().unwrap() - celik).abs() < 1e-9 * celik);
+    assert!((r["gci_celik"].as_f64().unwrap() - celik).abs() < 2e-3 * celik, "{} against {celik}", r["gci_celik"]);
+    assert!((r["gci_fine"].as_f64().unwrap() - roy).abs() < 2e-3 * roy, "{} against {roy}", r["gci_fine"]);
+    assert!(r["gci_fine_percent"].as_f64().unwrap() > 2.0 * r["gci_celik_percent"].as_f64().unwrap());
+    let rows = std::fs::read_to_string(&csv).unwrap();
+    let head: Vec<&str> = rows.lines().next().unwrap().split(',').collect();
+    for col in ["gci_celik_pct_nominal", "fs_nominal", "p_gci_nominal", "gci_fine_pct_nominal", "gci_fine_pct", "gci_celik_pct"] {
+        assert!(head.contains(&col), "{col} in {head:?}");
+    }
+    let cn = rows.lines().find(|l| l.starts_with("cn,")).unwrap().split(',').collect::<Vec<_>>();
+    let at = |c: &str| cn[head.iter().position(|h| *h == c).unwrap()].parse::<f64>().unwrap();
+    assert!((at("gci_fine_pct") / at("gci_celik_pct") - 3.0 / 1.25).abs() < 1e-6);
 }

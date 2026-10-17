@@ -1,17 +1,22 @@
-# Grid convergence index on problems with a known exact solution: three nested grids (65x49, 129x97, 257x193 cells; 85x49, 169x97, 337x193 for the plate), refinement ratio 2, SU2 Euler (the plate: Navier-Stokes without a turbulence model).
-# p: observed order. gci_fine_pct, true_error_pct: GCI of the finest grid and its actual error against the exact solution, in percent of the exact value. gci_bounds_error: whether the GCI is at least the actual error.
-# gates: what the applicability gates of cfd-gci say about the triplet (G1, G5 and G6 can be decided from three values; G2 to G4 need the mesh data and the convergence record of a product run, G7 needs four levels): G6 fail = the observed order is outside 0.5 to 3 and no GCI is reported.
-# Values: research/IY-TR-2026-01/nasa_vv/results/layer0_gci.csv; the gates: crates/cfd/tests/gci_crosscheck.rs.
-quantity,p,gci_fine_pct,true_error_pct,gci_bounds_error,gates
-"wedge M 2.5, wall pressure ratio",0.816,0.0114,0.0059,yes,pass (warning: order)
-"wedge M 2.5, shock angle",0.675,0.0991,0.0373,yes,pass (warning: order)
-"cone M 2.35, wall pressure coefficient",3.394,0.0594,0.1877,no,G6 fail
-"cone M 2.35, wall Mach number",0.391,2.4823,0.7960,yes,G6 fail
-"cone M 2.35 with the axis as a boundary, wall pressure coefficient",1.492,0.7084,0.7484,no,pass
-"cone M 2.35 with the axis as a boundary, wall Mach number",0.772,4.5027,2.9815,yes,pass (warning: order)
-"expansion M 2.5, wall pressure ratio",0.465,0.0773,0.0097,yes,G6 fail
-"laminar plate M 0.2, skin friction at x = 0.5",0.801,1.2019,0.0077,yes,pass (warning: order)
-"laminar plate, displacement thickness",1.070,0.8941,0.4176,yes,pass
-"laminar plate, momentum thickness",1.114,0.8048,1.8658,no,pass
-"laminar plate, displacement thickness scaled by u_e",1.054,0.9159,1.0658,no,pass
-"laminar plate, momentum thickness scaled by u_e",1.081,0.8363,0.9798,no,pass
+# The grid convergence index against problems with a known exact solution (research/IY-TR-2026-01/nasa_vv/results: layer0_gci.csv, layer1_gci.csv, gci_sample_euler.csv; crates/cfd/tests/data/gci/exact_solution_rows.csv).
+# Rows 1-13 (layer 0): Euler wedge, cone and Prandtl-Meyer expansion and laminar plate (Navier-Stokes without a turbulence model) on three nested structured grids, refinement ratio 2. Rows 14-16: the 10 degree cone-cylinder through the product (3-D unstructured, Euler, three wall sizes; the finest level did not converge, 2.44 orders), Taylor-Maccoll Cp; two bases (nodes, wall size). Row 17: the sample rocket at M 0.3, exact CA = 0 (d'Alembert).
+# p: observed order (two values: the two bases). gci_celik_pct: Celik et al. (2008), safety factor 1.25 with the observed order. gci_fine_pct: the reported GCI, the conservative rule of Oberkampf and Roy (Fs 1.25 and the observed order within 10 % of the formal order 2, else Fs 3 and the order min(max(0.5, p), 2)). Both are the larger of the bases, in percent of the finest-level value; true_error_pct is the actual error of the finest level against the exact solution, in percent of the same value.
+# celik_covers, rule_covers: whether the GCI is at least the actual error. gates: G6 of cfd-gci (observed order in 0.5 to 3, on every basis); no estimate = the sequence does not converge monotonically (G5). A GCI is reported only where the gates pass.
+quantity,p,gci_celik_pct,gci_fine_pct,true_error_pct,celik_covers,rule_covers,gates
+"wedge M 2.5, wall pressure ratio",0.816,0.0114,0.0273,0.0059,yes,yes,pass (warning: order)
+"wedge M 2.5, shock angle",0.675,0.0991,0.2378,0.0372,yes,yes,pass (warning: order)
+"cone M 2.35, wall pressure coefficient",3.394,0.0594,0.4517,0.1881,no,yes,G6 fail
+"cone M 2.35, wall Mach number",0.391,2.4823,4.4742,0.8024,yes,yes,G6 fail
+"cone M 2.35 with the axis as a boundary, wall pressure coefficient",1.492,0.7084,1.7002,0.7540,no,yes,pass
+"cone M 2.35 with the axis as a boundary, wall Mach number",0.772,4.5027,10.8064,3.0731,yes,yes,pass (warning: order)
+"expansion M 2.5, wall pressure ratio",0.465,0.0773,0.1703,0.0097,yes,yes,G6 fail
+"expansion M 2.5, wall Mach number",,,,3.6854,,,no estimate (G5)
+"laminar plate M 0.2, skin friction at x = 0.5",0.801,1.2019,2.8847,0.0077,yes,yes,pass (warning: order)
+"laminar plate, displacement thickness",1.070,0.8941,2.1459,0.4194,yes,yes,pass
+"laminar plate, momentum thickness",1.114,0.8048,1.9315,1.9013,no,yes,pass
+"laminar plate, displacement thickness scaled by u_e",1.054,0.9159,2.1981,1.0545,no,yes,pass
+"laminar plate, momentum thickness scaled by u_e",1.081,0.8363,2.0070,0.9703,no,yes,pass
+"cone-cylinder through the product, Cp over x/L 0.2 to 0.9",4.596/1.766,1.5891,7.5458,0.8688,yes,yes,G6 fail
+"cone-cylinder through the product, Cp over x/L 0.4 to 0.9",3.488/1.245,1.9889,6.0510,0.4370,yes,yes,G6 fail
+"cone-cylinder through the product, Cp nearest the tip",3.369/1.188,6.4204,18.4584,4.3480,yes,yes,G6 fail
+"sample rocket M 0.3 alpha 0, axial force (exactly 0)",0.950/0.432,393.0764,804.8269,100.0000,yes,yes,G6 fail

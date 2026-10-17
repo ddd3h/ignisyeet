@@ -27,10 +27,12 @@
 //!
 //! The iterative uncertainty is that of the convergence classification of the case (`done.json`, [`cfd::convergence`]) in
 //! relative terms (uncertainty over mean of the series `CFz`, `CFx`, `xcp`) times the value, so no unit conversion enters:
-//! `cn` from `CFz`, `ca_cfd` and `ca_total` from `CFx`, `xcp` from `xcp`, `nose_moment` from both. It is not known for the wall
-//! and base parts of a RANS case, for `ca_cfd` of a RANS case that takes the wall part only (the monitored `CFx` is the sum),
-//! and not at all for a run without `done.json`; G4 is then `not_tested`. For `cna` and `xcp_alpha0` the largest relative
-//! uncertainty of the cases they derive from is used.
+//! `cn` from `CFz`, `ca_cfd` and `ca_total` from `CFx`, `xcp` from `xcp`, `nose_moment` from both. The wall and the base part of
+//! a RANS case (`ca_wall`, `ca_base`, and `ca_cfd` of a case that takes the wall part only) are not judged by the
+//! classification; their uncertainty comes from the force histories of the markers in the `history.csv` of the case
+//! (`CFx(wall)`, `CFx(base)`, written with `AERO_COEFF_SURF`), by the same estimator over the same rows, window and horizon
+//! ([`cfd::convergence::column_evidence`]). It is not known for a run without `done.json` or without that history; G4 is then
+//! `not_tested`. For `cna` and `xcp_alpha0` the largest relative uncertainty of the cases they derive from is used.
 
 use anyhow::{bail, Context, Result};
 use cfd::case::{CaseResult, CaseSpec};
@@ -373,6 +375,19 @@ fn relative(c: &Classification, names: &[&str]) -> Result<f64, String> {
     }
 }
 
+/// Uncertainty over |mean| of a column of the case's `history.csv` that the classification does not judge (the force on one
+/// marker), by the estimator of the classification ([`cfd::convergence::column_evidence`]: the same rows, window and horizon).
+fn column_relative(level: &Level, row: &CaseRow, class: &Classification, column: &str) -> Result<f64, String> {
+    let dir = level.workdir.as_ref().ok_or("the work directory of the run is not there")?.join(row.dir_name());
+    let h = cfd::history::History::read(&dir.join("history.csv")).map_err(|e| format!("the history of the case cannot be read ({e:#})"))?;
+    let k = cfd::convergence::column_evidence(&h, column, class, &cfd::convergence::Criteria::default())
+        .ok_or_else(|| format!("the history of the case has no usable {column} column"))?;
+    match (k.uncertainty, k.mean) {
+        (Some(u), Some(m)) if u.is_finite() && m.is_finite() && m != 0.0 => Ok(u / m.abs()),
+        _ => Err(format!("the uncertainty of {column} is not defined")),
+    }
+}
+
 fn state_of(row: &CaseRow) -> CaseState {
     if row.status == "failed" {
         return CaseState::NoResult(format!("the case failed, classified {}", if row.convergence.is_empty() { "unknown" } else { &row.convergence }));
@@ -441,13 +456,14 @@ fn level_samples(level: &Level) -> BTreeMap<String, (QuantityKey, Sample)> {
         };
         let k = |q: &str| key(q, &row.spec);
         // the axial force of the table: its uncertainty is that of CFx where CFx is what the table takes
-        let ca_rel = || {
-            match done.as_ref().and_then(|d| d.axial) {
-            Some(a) if !a.base_in_cfx && !a.markers_missing => {
-                Err("the axial coefficient of the table is the wall part of a RANS case; the iterative uncertainty is known for the monitored total (wall and base)".to_string())
-            }
+        // (a RANS case takes the wall part when the base is the model's: the force on the wall marker, from the history of the case)
+        let part = |column: &str| match &done {
+            Some(d) => column_relative(level, row, &d.convergence, column),
+            None => Err("the done.json of the case is missing".to_string()),
+        };
+        let ca_rel = || match done.as_ref().and_then(|d| d.axial) {
+            Some(a) if !a.base_in_cfx && !a.markers_missing => part("CFx(wall)"),
             _ => rel(&["CFx", "CD"]),
-        }
         };
         put(k("ca_cfd"), sample(row.ca_cfd, state.clone(), ca_rel()));
         if row.spec.alpha_deg != 0.0 {
@@ -461,9 +477,8 @@ fn level_samples(level: &Level) -> BTreeMap<String, (QuantityKey, Sample)> {
         }
         if let Some(&(wall, base)) = axial.get(&(mach_key(row.spec.mach), (row.spec.alpha_deg * 1e6).round() as i64)) {
             if row.spec.beta_deg == 0.0 && row.spec.roll_hat == 0.0 {
-                let none = |what: &str| Err(format!("the iterative uncertainty of the {what} marker is not recorded"));
-                put(k("ca_wall"), sample(wall, state.clone(), none("wall")));
-                put(k("ca_base"), sample(base, state.clone(), none("base")));
+                put(k("ca_wall"), sample(wall, state.clone(), part("CFx(wall)")));
+                put(k("ca_base"), sample(base, state.clone(), part("CFx(base)")));
                 put(k("ca_total"), sample(wall.zip(base).map(|(w, b)| w + b), state.clone(), rel(&["CFx", "CD"])));
             }
         }
@@ -640,9 +655,9 @@ fn table_text(a: &Assessment) -> String {
     if a.rows.is_empty() {
         s += "\nno quantity to assess\n";
     } else {
-        s += "\nQuantities (p: observed order, nominal/measured ratios; GCI_fine: the larger of the two, in percent of the finest-level value)\n";
-        let mut lines: Vec<[String; 7]> =
-            vec![["quantity".into(), "case".into(), "f1".into(), "p".into(), "f_ext".into(), "GCI_fine %".into(), "result".into()]];
+        s += "\nQuantities (p: observed order, nominal/measured ratios; GCI_fine: the reported GCI, the conservative rule of Oberkampf and Roy; GCI_Celik: the rule of Celik et al.; both the larger of the two ratios, in percent of the finest-level value)\n";
+        let mut lines: Vec<[String; 8]> =
+            vec![["quantity".into(), "case".into(), "f1".into(), "p".into(), "f_ext".into(), "GCI_fine %".into(), "GCI_Celik %".into(), "result".into()]];
         for r in &a.rows {
             let t = &r.triplet;
             let p = |b: &cfd::gci::BasisResult| b.estimate.map_or("-".into(), |e| sig(e.p, 3));
@@ -662,12 +677,12 @@ fn table_text(a: &Assessment) -> String {
                     format!("not computed: {} {}{}", g.gate.id(), g.gate.name(), if g.reason.is_empty() { String::new() } else { format!(" ({})", g.reason) })
                 }
             };
-            lines.push([r.key.quantity.clone(), case, sig(t.values[0], 5), p_text, f_ext, pct_text(t.gci_fine), result]);
+            lines.push([r.key.quantity.clone(), case, sig(t.values[0], 5), p_text, f_ext, pct_text(t.gci_fine), pct_text(t.gci_celik), result]);
         }
-        let w: Vec<usize> = (0..7).map(|c| lines.iter().map(|l| l[c].chars().count()).max().unwrap_or(0)).collect();
+        let w: Vec<usize> = (0..8).map(|c| lines.iter().map(|l| l[c].chars().count()).max().unwrap_or(0)).collect();
         for l in &lines {
             let cells: Vec<String> =
-                (0..7).map(|c| if c == 0 || c == 1 || c == 6 { format!("{:<w$}", l[c], w = w[c]) } else { format!("{:>w$}", l[c], w = w[c]) }).collect();
+                (0..8).map(|c| if c == 0 || c == 1 || c == 7 { format!("{:<w$}", l[c], w = w[c]) } else { format!("{:>w$}", l[c], w = w[c]) }).collect();
             s += &format!("  {}\n", cells.join("  ").trim_end());
         }
         let notes: Vec<&Row> = a.rows.iter().filter(|r| !r.triplet.computed).collect();
@@ -742,14 +757,14 @@ fn csv_text(a: &Assessment) -> String {
     .map(|h| h.to_string())
     .collect();
     for b in ["nominal", "measured"] {
-        for c in ["r21", "r32", "p", "f_ext", "e_a_pct", "e_ext_pct", "gci_fine_pct", "gci_coarse_pct"] {
+        for c in ["r21", "r32", "p", "f_ext", "e_a_pct", "e_ext_pct", "gci_celik_pct", "gci_celik_coarse_pct", "fs", "p_gci", "gci_fine_pct"] {
             head.push(format!("{c}_{b}"));
         }
     }
     for g in Gate::ALL {
         head.push(format!("{}_{}", g.id().to_lowercase(), g.name()));
     }
-    head.extend(["computed", "gci_fine_pct", "result", "flags", "gate_details", "warnings"].iter().map(|h| h.to_string()));
+    head.extend(["computed", "gci_fine_pct", "gci_celik_pct", "result", "flags", "gate_details", "warnings"].iter().map(|h| h.to_string()));
     s += &head.join(",");
     s += "\n";
     for r in &a.rows {
@@ -780,19 +795,21 @@ fn csv_text(a: &Assessment) -> String {
                     match &b.estimate {
                         Some(e) => {
                             f.push(e10(e.p));
-                            for v in [e.extrapolated, 100.0 * e.e_a, 100.0 * e.e_ext, 100.0 * e.gci_fine, 100.0 * e.gci_coarse] {
+                            let c = &e.conservative;
+                            for v in [e.extrapolated, 100.0 * e.e_a, 100.0 * e.e_ext, 100.0 * e.gci_fine, 100.0 * e.gci_coarse, c.fs, c.p, 100.0 * c.gci_fine] {
                                 f.push(if t.computed { e10(v) } else { String::new() });
                             }
                         }
-                        None => f.extend(std::iter::repeat_n(String::new(), 6)),
+                        None => f.extend(std::iter::repeat_n(String::new(), 8)),
                     }
                 }
-                None => f.extend(std::iter::repeat_n(String::new(), 8)),
+                None => f.extend(std::iter::repeat_n(String::new(), 11)),
             }
         }
         f.extend(t.gates.iter().map(|g| g.verdict.name().to_string()));
         f.push(t.computed.to_string());
         f.push(t.gci_fine.map_or(String::new(), |g| e10(100.0 * g)));
+        f.push(t.gci_celik.map_or(String::new(), |g| e10(100.0 * g)));
         f.push(csv_field(&t.status()));
         f.push(csv_field(&t.flags.join("; ")));
         f.push(csv_field(&t.gates.iter().map(|g| format!("{} {}: {}", g.gate.id(), g.verdict.name(), g.detail)).collect::<Vec<_>>().join(" | ")));
@@ -819,8 +836,11 @@ fn basis_json(b: &cfd::gci::BasisResult, computed: bool) -> Value {
             v["f_ext"] = json!(e.extrapolated);
             v["e_a"] = json!(e.e_a);
             v["e_ext"] = json!(e.e_ext);
-            v["gci_fine"] = json!(e.gci_fine);
-            v["gci_coarse"] = json!(e.gci_coarse);
+            v["gci_celik"] = json!(e.gci_fine);
+            v["gci_celik_coarse"] = json!(e.gci_coarse);
+            v["fs"] = json!(e.conservative.fs);
+            v["p_gci"] = json!(e.conservative.p);
+            v["gci_fine"] = json!(e.conservative.gci_fine);
         }
     }
     v
@@ -851,6 +871,8 @@ fn json_value(a: &Assessment) -> Value {
                 "computed": t.computed,
                 "gci_fine": t.gci_fine,
                 "gci_fine_percent": t.gci_fine.map(|g| 100.0 * g),
+                "gci_celik": t.gci_celik,
+                "gci_celik_percent": t.gci_celik.map(|g| 100.0 * g),
                 "result": t.status(),
                 "flags": t.flags,
                 "warnings": t.warnings,
@@ -861,7 +883,7 @@ fn json_value(a: &Assessment) -> Value {
         "tool": "ignisyeet cfd-gci",
         "version": env!("CARGO_PKG_VERSION"),
         "statement": CONDITIONAL_STATEMENT,
-        "method": "Celik, Ghia, Roache, Freitas, Coleman and Raad, J. Fluids Eng. 130 (2008) 078001; safety factor 1.25",
+        "method": "observed order and extrapolation of Celik, Ghia, Roache, Freitas, Coleman and Raad, J. Fluids Eng. 130 (2008) 078001 (gci_celik: safety factor 1.25 with the observed order); the reported gci_fine follows the conservative rule of Oberkampf and Roy (2010, section 8.6) and Roy and Oberkampf (2011): safety factor 1.25 and the observed order within 10 % of the formal order 2, else 3 and min(max(0.5, p), 2)",
         "criteria": a.criteria,
         "levels": a.levels,
         "gates": {"levels": gate_json(&a.levels_gate)},

@@ -1,0 +1,9 @@
+# Mesh levels of aero.cfd.size_factor, from `ignisyeet cfd-check --mesh` (gmsh 4.15.2, one meshing thread). euler_sample_rocket: examples/sample_cfd.toml (rebuilt geometry, half model with the quarter mirrored), model euler, wall_size 6 mm, fin_size auto (a quarter of the 4 mm fin thickness). rans_basic_finner: examples/basic_finner/basic_finner.toml (STEP surface, half model), model rans, machs [1.832], wall_size 1.5 mm, yplus 1.
+# size_factor 1.0, 0.794 = 2^(-1/3), 0.63 = 2^(-2/3): the ideal cell count grows by 2 per level. wall_size_mm is the scaled wall size. cells_per_previous, nodes_per_previous: ratio to the previous level. bl_*: prism layer (RANS); bl_thickness_mm is the same on every level. sicn_min, cells_sicn_below_0_05: minimum SICN of the tetrahedra and the number of tetrahedra below 0.05; bl_top_ratio_max, bl_top_ratio_p99: size jump at the layer top. seconds_mesh: gmsh setup + mesh time [s] (without the cell size statistics). The finest RANS level was meshed but not solved: one SU2 case needs about 24 GB (estimate), more than the 23.7 GB available to the process.
+case,size_factor,nodes,cells,cells_per_previous,nodes_per_previous,wall_triangles,wall_size_mm,bl_layers,bl_first_height_m,bl_thickness_mm,sicn_min,cells_sicn_below_0_05,bl_top_ratio_max,bl_top_ratio_p99,seconds_mesh
+euler_sample_rocket,1.0,176557,823074,,,142550,6.0,0,0,0.0,0.0442,1,0,0,12.2
+euler_sample_rocket,0.794,327668,1612220,1.959,1.856,224652,4.764,0,0,0.0,0.0656,0,0,0,18.1
+euler_sample_rocket,0.63,616161,3170466,1.967,1.88,356626,3.78,0,0,0.0,0.046,1,0,0,30.0
+rans_basic_finner,1.0,533993,1265542,,,20457,1.5,42,5.256794586381081e-07,5.5603,0.0062,2,128.4,4.07,25.1
+rans_basic_finner,0.794,1025159,2478279,1.958,1.92,31441,1.191,53,4.173894901586578e-07,5.5603,0.0011,10,577.7,4.15,64.9
+rans_basic_finner,0.63,1981922,4846733,1.956,1.933,49096,0.945,66,3.311780589420081e-07,5.5603,0.0011,52,465.1,4.03,86.9

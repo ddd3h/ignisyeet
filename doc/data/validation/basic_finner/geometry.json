@@ -39,7 +39,7 @@
     "iyy_kg_m2": 9.785e-3,
     "length_cm": 30.00,
     "cg_cm_from_nose": 16.50,
-    "per_model": "Table II (PDF p. 37): d 29.746-29.979 mm, mass 1.58-1.59 kg, Ix 0.191e-3-0.193e-3 kg m^2, Iy 0.962e-2-0.984e-2 kg m^2, length 299.364-300.127 mm, CG 5.485-5.541 cal"
+    "per_model": "Table II (PDF p. 37): d 29.746-29.979 mm, mass 1.58-1.59 kg, Ix 0.191e-3-0.193e-3 kg m^2, Iy 0.974e-2-0.984e-2 kg m^2, length 299.364-300.127 mm, CG 5.485-5.541 cal"
   },
   "test_conditions": {
     "facility": "DREV Aeroballistic Range (free flight, spark shadowgraph stations, 6DOF maximum likelihood reduction with BARDAS)",

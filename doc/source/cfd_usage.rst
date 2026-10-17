@@ -222,7 +222,7 @@ RANS で解く
 1 ケースのメモリと時間は Euler よりずっと大きい（:ref:`sec-cost-cfd`）。4 mm より細かくすると、メモリの目安を示す警告が出る。
 
 ``sample_rans.toml`` の 20 ケース（:math:`M=0.3, 0.8, 1.2, 2`、:math:`\alpha=0, \pm4, \pm8^\circ`）を 4 ランク、2 ケースずつ同時に解くと、15 ケースが ``converged``、5 ケースが ``unconverged`` だった（``doc/data/cfd/rans_table_run.json``。測定の条件は同ファイルの ``machine`` 欄）。
-``unconverged`` が出たら、実行の最後の警告 ``warning[IY-F508]`` と、``cfd_cases.csv`` の ``rans_verdict`` と ``residual_drop`` を読む。
+``unconverged`` が出たら、実行の最後の警告 ``warning[IY-F508]`` と ``warning[IY-F528]``、``cfd_cases.csv`` の ``rans_verdict``、``residual_drop``、``convergence``、``worst_equation`` を読む。
 係数表に使う前に、RANS の検証の範囲を確かめる（:ref:`page-vv-rans-verification`）。
 
 .. _sec-cfd-size-series:
@@ -535,7 +535,7 @@ CFD の出力ファイル
 
 .. code-block:: text
 
-   mach,alpha_deg,status,iterations,residual_first,residual_last,cn_raw,ca_cfd,nose_moment_raw,xcp_raw_m,cn,nose_moment,xcp_m,wall_seconds,warm_start,beta_deg,roll_hat,cx,cy,cz,cl,cm,cn_yaw,residual_reference,residual_drop,rans_verdict
+   mach,alpha_deg,status,iterations,residual_first,residual_last,cn_raw,ca_cfd,nose_moment_raw,xcp_raw_m,cn,nose_moment,xcp_m,wall_seconds,warm_start,beta_deg,roll_hat,cx,cy,cz,cl,cm,cn_yaw,residual_reference,residual_drop,rans_verdict,convergence,worst_equation,worst_equation_drop,coefficient_half_range_max
 
 .. list-table::
    :header-rows: 1
@@ -568,6 +568,12 @@ CFD の出力ファイル
      - 機体軸の 6 成分 :math:`C_X,C_Y,C_Z,C_l,C_m,C_n`\ （``cn_yaw`` が :math:`C_n`。法線力係数の ``cn`` と区別する）。結果のないケースは空
    * - ``residual_reference`` / ``residual_drop`` / ``rans_verdict``
      - RANS の受け入れの記録（:ref:`sec-cfd-int-rans-accept`）。``residual_reference`` は基準の最大値（密度の残差。対数）、``residual_drop`` は判定の根拠にした密度の残差の下がり [桁]、``rans_verdict`` は ``converged``、``limit_cycle``、``stalled`` のいずれか。Euler のケース、失敗したケース、``combined`` の行では空
+   * - ``convergence``
+     - 収束の分類（:ref:`sec-cfd-int-classification`）。``converged``、``unfinished``、``stalled``、``limit_cycle``、``diverged``、``unknown`` のいずれか。失敗したケースも、残された履歴だけから分類される。そのため ``status`` が ``failed`` のケースで ``convergence`` が ``converged`` になることがある。履歴は収束を示していても、SU2 が異常終了した、係数を作れなかったなど、収束以外の理由で失敗したケースである。このケースの係数は使われない。``combined`` の行では空
+   * - ``worst_equation`` / ``worst_equation_drop``
+     - 下がりが最も足りない方程式の残差の列名（``rms[Rho]``、``rms[nu]`` など）と、その残差が基準の最大値から下がった桁数。結果も履歴もないケースと、``combined`` の行では空
+   * - ``coefficient_half_range_max``
+     - 直近の ``stable_window`` 反復での、力、圧力中心、モーメントの幅の半分を力の大きさなどで割った値の最大値。係数がどれだけ落ち着いているかの目安である。一定と見なす許容と判定の条件は :ref:`sec-cfd-int-classification` にある。``combined`` の行では空
 
 ``cfd_report.json``
 ~~~~~~~~~~~~~~~~~~~
@@ -589,6 +595,8 @@ CFD の実行の要約である。項目は次のとおりである。
      - それぞれのケースのディレクトリ
    * - ``stalled_cases``
      - RANS で残差が停滞したまま受け入れたケース。``case``\ （ディレクトリ名）と ``residual_drop``\ （密度の残差の下がり [桁]）の組の一覧
+   * - ``convergence``
+     - 収束の分類（:ref:`sec-cfd-int-classification`）。``counts`` に状態ごとのケース数（``converged``、``unfinished``、``stalled``、``limit_cycle``、``diverged``、``unknown``）、``cases`` にケースごとの ``case``\ （ディレクトリ名）、``status``、下がりが最も足りない方程式 ``worst_equation`` とその下がり ``worst_drop`` [桁]、係数の幅の半分の最大値 ``half_range_max``、判断の理由 ``reason``。失敗したケースも含む
    * - ``filled``
      - 失敗して補間で埋めたケースの一覧
    * - ``zero_angle``

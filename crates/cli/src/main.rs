@@ -1490,7 +1490,9 @@ fn cfd_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std::t
         );
     }
     u.done_line("CFD", &format!("{} cases, {} failed, {} cells", report.cases, report.failed.len(), report.mesh_cells), start.elapsed());
+    u.info_line("CFD convergence", &report.convergence.counts.line());
     print_warnings(&cfd::stalled_warning(&report.stalled_cases).into_iter().collect::<Vec<_>>());
+    print_warnings(&cfd::convergence::not_converged_warning(&report.convergence).into_iter().collect::<Vec<_>>());
     show_table(&table, Some(start.elapsed()), sub);
     Ok(table)
 }

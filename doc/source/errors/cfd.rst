@@ -2515,3 +2515,26 @@ IY-F527
 
 関連
     :ref:`sec-cfd-int-rans-stages`
+
+.. _IY-F528:
+
+IY-F528
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F528]: <n> of <total> cases are not converged: <k> unfinished (<cases>); <k> stalled (<cases>); <k> limit_cycle (<cases>); <k> diverged (<cases>); their coefficients carry an iterative error, see convergence, worst_equation and worst_equation_drop in cfd_cases.csv and convergence in cfd_report.json
+
+意味
+    収束していないケースがある。残差がまだ下がっていた（unfinished）、収束の手前で残差が止まった（stalled）、残差が止まって係数が周期的に振動している（limit_cycle）、解が発散した（diverged）のいずれかである。括弧の中はケースのディレクトリ名で、6 件を超えると残りは件数で示す。
+
+主な原因
+    反復の上限か時間の上限に達した。残差が下がりきらないまま止まった。底面の後流などの非定常な流れで係数が振動している。メッシュの品質や条件が厳しく、解が発散した。
+
+対処
+    cfd_cases.csv の ``convergence`` と ``worst_equation`` で、ケースごとの状態と、下がりの足りない方程式を確かめる。``iterations`` を増やす、``cfl`` を下げる、メッシュを見直して再実行する。収束していないケースの係数は、反復の誤差を含むものとして扱う。
+
+関連
+    :ref:`sec-cfd-int-classification`

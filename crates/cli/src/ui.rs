@@ -439,6 +439,15 @@ impl Ui {
         }
     }
 
+    /// "✔ label  detail" line (rich mode) or "label: detail" (plain mode) without a time; nothing in quiet mode.
+    pub fn info_line(&self, label: &str, detail: &str) {
+        if self.rich() {
+            println!("  {} {}  {}", style(self.g().ok).green().bold(), pad(label, 22), detail);
+        } else if self.plain() {
+            println!("{label}: {detail}");
+        }
+    }
+
     pub fn warn(&self, s: impl AsRef<str>) {
         if self.mode != Mode::Quiet {
             let s = s.as_ref();

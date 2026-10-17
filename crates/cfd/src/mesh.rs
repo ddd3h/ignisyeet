@@ -619,12 +619,13 @@ fn unit_size_factor() -> f64 {
 /// SICN below which a tetrahedron counts as very flat.
 pub const SICN_FLAT: f64 = 0.01;
 /// Share of the tetrahedra with a SICN below [`SICN_FLAT`] above which [`quality_warnings`] warns (1 in 100 000). The Basic
-/// Finner RANS levels at `size_factor` 1, 0.794 and 0.63 had 2.6e-6, 2.6e-6 and 2.2e-5.
+/// Finner RANS levels at `size_factor` 1, 0.794 and 0.63 have 2.6e-6, 2.6e-6 and 6.4e-6 (an earlier mesh of the finest level,
+/// with the tetrahedra above the layer 4 % larger, had 2.2e-5: counts of single cells vary from mesh to mesh).
 pub const SICN_FLAT_FRACTION_WARN: f64 = 1e-5;
 /// Size jump at the layer top (tetrahedron height over last layer height, or the inverse) that counts as large.
 pub const BL_TOP_JUMP: f64 = 100.0;
 /// Share of the faces at the layer top with a jump above [`BL_TOP_JUMP`] above which [`quality_warnings`] warns (1 in
-/// 10 000). The same levels had 4.7e-5, 3.1e-5 and 3.0e-4.
+/// 10 000). The same levels have 4.7e-5, 3.1e-5 and 9.9e-5 (the earlier mesh of the finest level had 3.0e-4).
 pub const BL_TOP_JUMP_FRACTION_WARN: f64 = 1e-4;
 
 /// Warnings about the quality of the mesh (they do not stop a run), from the counts of [`QualityCounts`]: the share of
@@ -1261,8 +1262,8 @@ mod tests {
 
     #[test]
     fn quality_warnings_follow_the_counts_not_the_single_worst_cell() {
-        // The three Basic Finner RANS levels (size_factor 1, 0.794, 0.63): tetrahedra, those below SICN 0.05 / 0.01, smallest SICN,
-        // layer-top faces, those above a jump of 100, largest jump.
+        // Counts of Basic Finner RANS meshes (size_factor 1, 0.794 and an earlier mesh of 0.63 that had more flat cells than the
+        // current one): tetrahedra, those below SICN 0.05 / 0.01, smallest SICN, layer-top faces, those above a jump of 100, largest jump.
         let level = |tets, below_05, below_01, sicn, faces, above_100, max| MeshStats {
             bl_layers: 42,
             quality_counts: Some(QualityCounts {

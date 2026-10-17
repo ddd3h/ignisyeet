@@ -141,6 +141,14 @@ impl Convergence {
 /// sample flight) does not warn, one used near the maximum does. For a dispersion study the maxima are those over all runs.
 pub const Q_SIGNIFICANCE: f64 = 0.05;
 
+/// A table node depends on a CFD case only when the case changes the node noticeably: when a relative error of the case
+/// changes the node's values by at least this fraction of it. The coefficients of a case can each be off in their own
+/// direction, so the influence of a case on a node adds up the influences of its coefficients (the worst case). A node's
+/// error is its influence times the case's error, so a case that is wrong by 10 % (an unconverged case) moves a node of
+/// influence 0.01 by 0.1 %, which is the iterative error that a converged case has anyway; below that the case does not
+/// matter for the node. The status of a node is the worst status among the cases it depends on in this sense.
+pub const INFLUENCE_THRESHOLD: f64 = 0.01;
+
 /// Origin and convergence status of one table node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeQuality {

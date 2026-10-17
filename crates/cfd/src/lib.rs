@@ -858,8 +858,9 @@ pub fn build_table_with_progress(
         let usable: Vec<f64> = fill.slopes.iter().map(|s| s.mach).collect();
         let cols = quality::general_columns(&results_raw, &usable, shape);
         // The cases a node depends on, measured through the builder.
-        let build = |p: &[general::SolvedPoint6]| general::build_general(&inp.with_points(p)).ok().map(|r| r.0);
-        let status = quality::dependence(&tab, &points, &ranks, &quality::perturb_point6, &build);
+        let mt = general::model_table(&inp);
+        let build = |p: &[general::SolvedPoint6]| general::build_general_with(&inp.with_points(p), Some(&mt)).ok().map(|r| r.0);
+        let status = quality::dependence(&tab, &points, &ranks, quality::POINT6_COMPONENTS, &quality::perturb_point6, &build);
         records = quality::general_map(&tab.meta.machs, &tab.meta.alphas_deg, &tab.meta.betas_deg, &cols, &status);
         report.axial = fill.axial.clone();
         report.table_kind = "general".into();
@@ -890,7 +891,7 @@ pub fn build_table_with_progress(
                 .ok()
                 .map(|r| r.0)
         };
-        let status = quality::dependence(&tab, &raw_points, &ranks, &quality::perturb_point, &build);
+        let status = quality::dependence(&tab, &raw_points, &ranks, quality::POINT_COMPONENTS, &quality::perturb_point, &build);
         records = quality::axisym_map(&tab.meta.machs, &tab.meta.alphas_deg, &cols, &status);
         report.axial = std::mem::take(&mut fill.axial);
         report.table_kind = "axisymmetric".into();

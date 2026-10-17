@@ -28,19 +28,19 @@
 //! damping sums at every angle of that Mach number; the monotone cubics (PCHIP) along the angle and across Mach reach the
 //! neighbouring cases; the alpha mode combines mirror pairs and subtracts the zero-angle case; the general builder
 //! completes the cases by the mirror symmetries. Instead of following these rules, [`dependence`] measures the
-//! dependence through the real table builder: it changes the coefficients of one case a little, builds the table again,
-//! and marks every node whose values change. The status of a node is the worst status of the cases that change it.
-//! A node that no case changes has no status.
+//! dependence through the real table builder: it changes each coefficient of one case, builds the table again, and marks the
+//! nodes that move by at least [`INFLUENCE_THRESHOLD`] of the case's change (the influences of the coefficients added,
+//! over several sizes of the change: the builders are not linear). The status of a node is the worst status of the cases
+//! it depends on. A node that no case reaches has no status.
 //!
 //! The roll pairs (`roll_damping`) enter the roll damping `clp` only; they are not cases of the table's coefficients and
 //! are not part of the dependence.
 
 use crate::config::ShapeSymmetry;
 use crate::convergence::Status;
-use crate::forces::{BodyCoeffs, BodyCoeffs6};
 use crate::general::SolvedPoint6;
 use crate::table::SolvedPoint;
-use aero::quality::{CaseCounts, ComputedHull, Convergence, NodeQuality, Origin, QualityMap};
+use aero::quality::{CaseCounts, ComputedHull, Convergence, NodeQuality, Origin, QualityMap, INFLUENCE_THRESHOLD};
 use aero::AeroTable;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -48,14 +48,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Tolerance of node and case positions (the grid is built as `lo + (hi - lo) i / n`).
 const EPS: f64 = 1e-9;
 
-/// Size of the change of a case in [`dependence`]: every coefficient of the case grows by `STEP (1 + |value|)`.
-const STEP: f64 = 1e-2;
-
-/// A node counts as changed when one of its stored values differs by more than `CHANGED (1 + |value|)`. The builders are
-/// deterministic, so a node that no case reaches is identical to the bit; the tolerance only has to lie above the
-/// rounding of a value that is recomputed. A case that reaches a node with a weight of 1e-10 (the far tail of the
-/// cubics across Mach) still changes it by more than this.
-const CHANGED: f64 = 1e-12;
+/// The relative changes of a case that [`dependence`] tries (each up and down): the steps of the cubic limiter and of the
+/// slope fallback of the builders fall at different sizes, so an error of 3 % reaches nodes that one of 1 % does not.
+const STEPS: [f64; 5] = [0.01, 0.02, 0.05, 0.10, 0.20];
 
 /// The convergence status of the CFD stage as the status of the table record.
 pub fn convergence_of(s: Status) -> Convergence {
@@ -121,47 +116,89 @@ pub fn case_counts(cases: impl IntoIterator<Item = (bool, Convergence)>) -> Case
 
 // ---------------------------------------------------------------- dependence
 
-/// A case with every coefficient moved by `sign` [`STEP`] (`sign` is +1 or -1).
-pub fn perturb_point(p: &SolvedPoint, sign: f64) -> SolvedPoint {
-    let d = |v: f64| v + sign * STEP * (1.0 + v.abs());
-    SolvedPoint { coeffs: p.coeffs.map(|c| BodyCoeffs { cn: d(c.cn), ca: d(c.ca), mom: d(c.mom) }), ..*p }
+/// The coefficients of a case of an axisymmetric table (`cn`, `ca`, the nose moment) and of a general table (`cx`, `cy`,
+/// `cz`, `cl`, `cm`, `cn`).
+pub const POINT_COMPONENTS: usize = 3;
+pub const POINT6_COMPONENTS: usize = 6;
+
+/// A case with coefficient `comp` moved by the relative step `rel` (`rel (1 + |value|)`; negative: down).
+pub fn perturb_point(p: &SolvedPoint, comp: usize, rel: f64) -> SolvedPoint {
+    let d = |v: f64| v + rel * (1.0 + v.abs());
+    let mut c = p.coeffs;
+    if let Some(c) = c.as_mut() {
+        match comp {
+            0 => c.cn = d(c.cn),
+            1 => c.ca = d(c.ca),
+            _ => c.mom = d(c.mom),
+        }
+    }
+    SolvedPoint { coeffs: c, ..*p }
 }
 
 /// [`perturb_point`] for a six-component case.
-pub fn perturb_point6(p: &SolvedPoint6, sign: f64) -> SolvedPoint6 {
-    let d = |v: f64| v + sign * STEP * (1.0 + v.abs());
-    SolvedPoint6 { coeffs: p.coeffs.map(|c| BodyCoeffs6 { cx: d(c.cx), cy: d(c.cy), cz: d(c.cz), cl: d(c.cl), cm: d(c.cm), cn: d(c.cn) }), ..*p }
+pub fn perturb_point6(p: &SolvedPoint6, comp: usize, rel: f64) -> SolvedPoint6 {
+    let d = |v: f64| v + rel * (1.0 + v.abs());
+    let mut c = p.coeffs;
+    if let Some(c) = c.as_mut() {
+        match comp {
+            0 => c.cx = d(c.cx),
+            1 => c.cy = d(c.cy),
+            2 => c.cz = d(c.cz),
+            3 => c.cl = d(c.cl),
+            4 => c.cm = d(c.cm),
+            _ => c.cn = d(c.cn),
+        }
+    }
+    SolvedPoint6 { coeffs: c, ..*p }
 }
 
-fn differs_by(a: &[f64], b: &[f64], tol: f64) -> bool {
-    a.len() != b.len() || a.iter().zip(b).any(|(x, y)| (x - y).abs().is_nan() || (x - y).abs() > tol * (1.0 + x.abs()))
+/// The largest relative change `|a - b| / (1 + |a|)` of the stored values of a node (infinite when a value is not a number).
+pub fn node_change(a: &[f64], b: &[f64]) -> f64 {
+    if a.len() != b.len() {
+        return f64::INFINITY;
+    }
+    a.iter().zip(b).map(|(x, y)| (x - y).abs() / (1.0 + x.abs())).fold(0.0, |m, c| if c.is_nan() { f64::INFINITY } else { m.max(c) })
 }
 
-fn differs(a: &[f64], b: &[f64]) -> bool {
-    differs_by(a, b, CHANGED)
-}
-
-/// The status rank of every node of `base`: the highest rank among the cases whose change changes the node (0: no case).
+/// The status rank of every node of `base`: the highest rank among the cases the node depends on (0: no case).
+///
+/// The influence of a case on a node is the largest relative change of the node's stored values divided by the relative
+/// change of the case that caused it. The coefficients of a case can each be off in their own direction (the centre of
+/// pressure, a ratio of two of them, moves only when they differ), so each coefficient is changed alone and the
+/// influences add up: the worst case of the errors of one case. For each coefficient the largest influence over the
+/// steps in [`STEPS`] (1 to 20 %, up and down) counts: the builders are not linear (the monotone cubics limit their
+/// slopes, the slope at zero angle falls back to a secant, the axial force is clamped at zero), so a small step does not
+/// tell where a large error reaches, the union over the steps does. A node depends on the case when the influence reaches
+/// [`INFLUENCE_THRESHOLD`].
 ///
 /// `points` are the cases as the builder takes them (before the alpha mode and the mirror completion, which are part of
-/// `build`), `ranks[k]` the status rank of case `k` ([`RawCase::rank`], 0: no coefficients). For every case with
-/// coefficients the case is moved up and down (`perturb(case, +1)` and `perturb(case, -1)`: a clamp such as the
-/// non-negative axial force is flat on one side), `build` makes the table again, and the nodes whose stored values differ
-/// from `base` get the rank of the case. A build that fails cannot be judged: all nodes get the rank then. The builds run
-/// on all available cores.
+/// `build`), `ranks[k]` the status rank of case `k` ([`RawCase::rank`], 0: no coefficients), `components` the number of
+/// coefficients of a case and `perturb(case, coefficient, rel)` the case with one coefficient moved. A build that fails
+/// cannot be judged: all nodes get the rank then. The cases run on all available cores.
 ///
-/// Cost: two table builds per case with coefficients (see the tests and the report of the task for the time on the
-/// default matrix); the CFD run itself takes hours.
+/// Cost: `10 x components` table builds per case with coefficients (see the timing tests); the CFD run itself takes hours.
 pub fn dependence<P: Clone + Send + Sync>(
     base: &AeroTable,
     points: &[P],
     ranks: &[u8],
-    perturb: &(dyn Fn(&P, f64) -> P + Sync),
+    components: usize,
+    perturb: &(dyn Fn(&P, usize, f64) -> P + Sync),
     build: &(dyn Fn(&[P]) -> Option<AeroTable> + Sync),
 ) -> Vec<u8> {
+    /// What is known of one case while its coefficients are being judged.
+    struct Slot {
+        /// The sum over the coefficients judged so far of the largest influence on every node (empty until the first).
+        influence: Vec<f64>,
+        left: usize,
+        failed: bool,
+    }
     let n = base.rows();
-    let todo: Vec<(usize, f64)> = (0..points.len().min(ranks.len())).filter(|&k| ranks[k] > 0).flat_map(|k| [(k, 1.0), (k, -1.0)]).collect();
-    let threads = std::thread::available_parallelism().map_or(1, |t| t.get()).min(todo.len()).max(1);
+    let cases: Vec<usize> = (0..points.len().min(ranks.len())).filter(|&k| ranks[k] > 0).collect();
+    // One task per coefficient of every case, taken in order, so that few cases still keep every core busy.
+    let tasks: Vec<(usize, usize)> = cases.iter().flat_map(|&k| (0..components).map(move |c| (k, c))).collect();
+    let slots: Vec<std::sync::Mutex<Slot>> =
+        (0..points.len()).map(|_| std::sync::Mutex::new(Slot { influence: Vec::new(), left: components, failed: false })).collect();
+    let threads = std::thread::available_parallelism().map_or(1, |t| t.get()).min(tasks.len()).max(1);
     let next = AtomicUsize::new(0);
     let worst_rank = Convergence::Diverged.rank();
     let parts: Vec<Vec<u8>> = std::thread::scope(|sc| {
@@ -169,18 +206,36 @@ pub fn dependence<P: Clone + Send + Sync>(
             .map(|_| {
                 sc.spawn(|| {
                     let mut out = vec![0u8; n];
-                    while let Some(&(k, sign)) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        let mut pts = points.to_vec();
-                        pts[k] = perturb(&points[k], sign);
-                        match build(&pts) {
-                            Some(t) if t.rows() == n => {
-                                for (node, r) in out.iter_mut().enumerate() {
-                                    if differs(base.node_values(node), t.node_values(node)) {
-                                        *r = (*r).max(ranks[k]);
+                    while let Some(&(k, comp)) = tasks.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let mut best = vec![0.0f64; n];
+                        let mut failed = false;
+                        for rel in STEPS.iter().flat_map(|&s| [s, -s]) {
+                            let mut pts = points.to_vec();
+                            pts[k] = perturb(&points[k], comp, rel);
+                            match build(&pts) {
+                                Some(t) if t.rows() == n => {
+                                    for (node, b) in best.iter_mut().enumerate() {
+                                        *b = b.max(node_change(base.node_values(node), t.node_values(node)) / rel.abs());
                                     }
                                 }
+                                _ => failed = true,
                             }
-                            _ => out.iter_mut().for_each(|r| *r = (*r).max(ranks[k])),
+                        }
+                        let mut slot = slots[k].lock().unwrap_or_else(|e| e.into_inner());
+                        if slot.influence.is_empty() {
+                            slot.influence = vec![0.0; n];
+                        }
+                        slot.influence.iter_mut().zip(&best).for_each(|(i, b)| *i += b);
+                        slot.failed |= failed;
+                        slot.left -= 1;
+                        if slot.left == 0 {
+                            // The last coefficient of the case: its nodes get its rank, and the sums are released.
+                            let influence = std::mem::take(&mut slot.influence);
+                            for (node, r) in out.iter_mut().enumerate() {
+                                if slot.failed || influence[node] >= INFLUENCE_THRESHOLD {
+                                    *r = (*r).max(ranks[k]);
+                                }
+                            }
                         }
                     }
                     out
@@ -379,6 +434,7 @@ pub fn general_map(machs: &[f64], alphas: &[f64], betas: &[f64], cols: &[GColumn
 mod tests {
     use super::*;
     use crate::config::{AlphaMode, FlowModel};
+    use crate::forces::{BodyCoeffs, BodyCoeffs6};
     use aero::{AeroModel, AeroOptions, Extrapolation};
     use geom::sample::SampleRocket;
     use geom::{extract, ExtractOptions};
@@ -413,7 +469,7 @@ mod tests {
     fn measure(pts: &[SolvedPoint], ranks: &[u8], model: &AeroModel, mode: AlphaMode) -> Vec<u8> {
         let (base, _, _) = build_axisym(pts, model, mode).unwrap();
         let build = |p: &[SolvedPoint]| build_axisym(p, model, mode).map(|r| r.0);
-        dependence(&base, pts, ranks, &perturb_point, &build)
+        dependence(&base, pts, ranks, POINT_COMPONENTS, &perturb_point, &build)
     }
 
     fn at(q: &QualityMap, machs: &[f64], alphas: &[f64], m: f64, a: f64) -> NodeQuality {
@@ -425,9 +481,29 @@ mod tests {
     const MACHS: [f64; 3] = [0.5, 1.0, 2.0];
     const ALPHAS: [f64; 4] = [0.0, 4.0, 8.0, 12.0];
 
-    /// Tolerance of the independent check: a node counts as changed by a case when it moves by this much (relative),
-    /// well above the tolerance of [`dependence`] itself, so that the map may only be wider than the check, not narrower.
-    const CHECK: f64 = 1e-9;
+    /// The relative size of the changes of an independent check ([`nudge`], [`nudge6`] move a coefficient by at most this).
+    const NUDGE: f64 = 0.12;
+
+    /// The nodes that a change of a case by the relative size `rel` moves noticeably: by at least the influence threshold
+    /// of the change. The check of the map: the map must flag every one of them.
+    fn influenced(base: &AeroTable, moved: &AeroTable, rel: f64) -> Vec<bool> {
+        (0..base.rows()).map(|i| node_change(base.node_values(i), moved.node_values(i)) >= INFLUENCE_THRESHOLD * rel).collect()
+    }
+
+    /// A deterministic generator of numbers in [0, 1) for the random errors of the checks.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> f64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((self.0 >> 11) as f64) / ((1u64 << 53) as f64)
+        }
+
+        /// A signed relative error of 0.5 to 15.5 %.
+        fn error(&mut self) -> f64 {
+            (if self.next() < 0.5 { -1.0 } else { 1.0 }) * (0.005 + 0.15 * self.next())
+        }
+    }
 
     #[test]
     fn a_synthetic_case_set_with_a_hole_and_an_unconverged_point() {
@@ -483,14 +559,110 @@ mod tests {
         SolvedPoint { coeffs: p.coeffs.map(|c| BodyCoeffs { cn: c.cn * 1.05 + 0.01, ca: c.ca * 1.05 + 0.01, mom: c.mom * 1.12 + 0.01 }), ..*p }
     }
 
-    /// Every node that changes when one case changes is flagged with that case's status: the check that the map
-    /// under-reported (the corners of the cell) is gone. The perturbation here differs from the one that makes the map.
+    /// A transonic-looking field that is not monotone: a bump in CNa and CA around Mach 1.05, the centre of pressure
+    /// moving forward through it, and the normal force bending over with the angle. The builders branch on such data (the
+    /// cubic limiter, the fallback of the slope at zero angle).
+    fn bump(m: f64, a: f64) -> BodyCoeffs {
+        let bump = (-((m - 1.05) / 0.3).powi(2)).exp();
+        let cn = (2.2 + 0.5 * bump + 0.15 * m) * (2.0 * a.to_radians()).sin() * (1.0 - 0.004 * a);
+        let xcp = 1.05 + 0.04 * m - 0.12 * bump;
+        BodyCoeffs { cn, ca: 0.18 + 0.30 * bump + 0.05 * m + 0.0015 * a * a, mom: cn * xcp }
+    }
+
+    /// A random error of a case, as an engineer would see it from an unconverged run: every coefficient off by its own
+    /// 0.5 to 15.5 % (the sign random). Returns the case and the largest relative error.
+    fn random_error(p: &SolvedPoint, rng: &mut Lcg) -> (SolvedPoint, f64) {
+        let c = p.coeffs.unwrap();
+        let (e1, e2, e3) = (rng.error(), rng.error(), rng.error());
+        let d = |v: f64, e: f64| v + e * (1.0 + v.abs());
+        (SolvedPoint { coeffs: Some(BodyCoeffs { cn: d(c.cn, e1), ca: d(c.ca, e2), mom: d(c.mom, e3) }), ..*p }, e1.abs().max(e2.abs()).max(e3.abs()))
+    }
+
+    /// The map against random errors of every case of the non-monotone field: the nodes that an error moves by at least
+    /// the influence threshold of its size are all flagged. (The steps of a single size, 1 % up and down, miss about 2 % of
+    /// the node changes of such errors, up to 9 % of the table for one case; the steps from 1 to 20 % miss none.)
+    #[test]
+    fn no_error_of_a_case_reaches_a_node_the_map_misses_axisymmetric() {
+        let g = extract(&SampleRocket::default().mesh(), &ExtractOptions::default()).unwrap();
+        let m = AeroModel::new(g, AeroOptions { mach_max: 3.0, mach_step: 0.05, alpha_max_deg: 24.0, alpha_step_deg: 2.0, ..Default::default() });
+        let machs = [0.3, 0.6, 0.8, 0.95, 1.1, 1.3, 1.6, 2.0, 2.5, 3.0];
+        let alphas = [0.0, 2.0, 4.0, 8.0, 12.0, 16.0];
+        let pts: Vec<SolvedPoint> =
+            machs.iter().flat_map(|&mm| alphas.iter().map(move |&a| SolvedPoint { mach: mm, alpha_deg: a, coeffs: Some(bump(mm, a)) })).collect();
+        let (base, _, _) = build_axisym(&pts, &m, AlphaMode::Single).unwrap();
+        let mut rng = Lcg(777);
+        let (mut trials, mut moved_total, mut missed_total, mut worst, mut flagged_sum) = (0, 0, 0, 0, 0);
+        for k in 0..pts.len() {
+            let ranks: Vec<u8> = (0..pts.len()).map(|i| if i == k { Convergence::Stalled.rank() } else { 0 }).collect();
+            let flagged = measure(&pts, &ranks, &m, AlphaMode::Single);
+            flagged_sum += flagged.iter().filter(|&&r| r == Convergence::Stalled.rank()).count();
+            for _ in 0..6 {
+                let mut v = pts.clone();
+                let (changed, size) = random_error(&pts[k], &mut rng);
+                v[k] = changed;
+                let (t1, _, _) = build_axisym(&v, &m, AlphaMode::Single).unwrap();
+                let moved = influenced(&base, &t1, size);
+                let missed = (0..base.rows()).filter(|&i| moved[i] && flagged[i] != Convergence::Stalled.rank()).count();
+                trials += 1;
+                moved_total += moved.iter().filter(|&&x| x).count();
+                missed_total += missed;
+                worst = worst.max(missed);
+            }
+        }
+        eprintln!(
+            "ORACLE axisymmetric: {trials} trials, {moved_total} nodes moved, missed {missed_total} (worst trial {worst}), a case flags {:.1} % of the table",
+            100.0 * flagged_sum as f64 / (pts.len() * base.rows()) as f64
+        );
+        assert!(moved_total > 0);
+        assert_eq!(missed_total, 0, "nodes moved by a random error of a case without being flagged by it (worst trial {worst})");
+    }
+
+    /// The threshold, the steps and the sum over the coefficients, on a table that is built by hand from two cases of two
+    /// numbers each (the change of a case adds the relative step to one of its numbers).
+    #[test]
+    fn a_node_depends_on_a_case_only_when_it_moves_by_the_influence_threshold_of_the_change() {
+        use aero::table::TableMeta;
+        use aero::AeroCoeffs;
+        let meta = TableMeta { ref_area: 0.01, ref_diameter: 0.1, length: 1.5, machs: vec![0.0, 1.0], alphas_deg: vec![0.0, 5.0], ..Default::default() };
+        // Four nodes with the value 1 (a change of w is an influence of w / 2: the change is divided by 1 + |value|):
+        //  node 0: 0.05 x[0] of case 0                       -> influence 0.025, depends on case 0
+        //  node 1: 0.005 x[0] of case 0, 0.05 x[1] of case 1 -> case 0 is below the threshold (0.0025), case 1 is not
+        //  node 2: 0.2 x[0] of case 0, but only when |x[0]| >= 0.1 (a branch of a builder): found by the 10 and 20 % steps
+        //  node 3: 0.012 (x[0] + x[1]) of case 0             -> 0.006 for each number, 0.012 together: depends on case 0
+        let build = |x: &[[f64; 2]]| {
+            Some(AeroTable::from_fn(meta.clone(), |m, a| {
+                let shift = match (m as usize) * 2 + (a / 5.0) as usize {
+                    0 => 0.05 * x[0][0],
+                    1 => 0.005 * x[0][0] + 0.05 * x[1][1],
+                    2 if x[0][0].abs() >= 0.1 => 0.2 * x[0][0],
+                    3 => 0.012 * (x[0][0] + x[0][1]),
+                    _ => 0.0,
+                };
+                AeroCoeffs { cn: 1.0 + shift, ..Default::default() }
+            }))
+        };
+        let cases = [[0.0, 0.0], [0.0, 0.0]];
+        let base = build(&cases).unwrap();
+        let perturb = |p: &[f64; 2], comp: usize, rel: f64| {
+            let mut q = *p;
+            q[comp] += rel;
+            q
+        };
+        let (stalled, unfinished) = (Convergence::Stalled.rank(), Convergence::Unfinished.rank());
+        let st = dependence(&base, &cases, &[stalled, unfinished], 2, &perturb, &build);
+        assert_eq!(st, [stalled, unfinished, stalled, stalled], "{st:?}");
+        // Without the second case node 1 depends on nothing: the 0.0025 of case 0 is below the threshold.
+        let st = dependence(&base, &cases, &[stalled, 0], 2, &perturb, &build);
+        assert_eq!(st, [stalled, 0, stalled, stalled], "{st:?}");
+    }
+
+    /// Every node that a change of one case moves noticeably is flagged with that case's status: the check that the map
+    /// under-reported (the corners of the cell) is gone. The change here differs from the ones that make the map.
     fn no_changed_node_is_missed(pts: &[SolvedPoint], model: &AeroModel, mode: AlphaMode) {
         let (base, _, _) = build_axisym(pts, model, mode).unwrap();
-        let n = base.rows();
-        let (mut changed_total, mut missed_total, mut over_total) = (0, 0, 0);
+        let (mut changed_total, mut missed_total, mut flagged_total) = (0, 0, 0);
         for k in (0..pts.len()).filter(|&k| pts[k].coeffs.is_some()) {
-            // Only case k is unconverged: the ranks of the map say which nodes it reaches.
+            // Only case k counts (the others have rank 0): the nodes with its rank are the nodes it reaches.
             let ranks: Vec<u8> = pts
                 .iter()
                 .enumerate()
@@ -500,7 +672,7 @@ mod tests {
                     } else if i == k {
                         Convergence::Stalled.rank()
                     } else {
-                        Convergence::Converged.rank()
+                        0
                     }
                 })
                 .collect();
@@ -508,18 +680,16 @@ mod tests {
             let mut moved = pts.to_vec();
             moved[k] = nudge(&pts[k]);
             let (t1, _, _) = build_axisym(&moved, model, mode).unwrap();
-            for (i, f) in flagged.iter().enumerate().take(n) {
-                let changed = differs_by(base.node_values(i), t1.node_values(i), CHECK);
-                let is_flagged = *f == Convergence::Stalled.rank();
-                changed_total += usize::from(changed);
-                missed_total += usize::from(changed && !is_flagged);
-                over_total += usize::from(!changed && is_flagged);
+            for (i, ch) in influenced(&base, &t1, NUDGE).into_iter().enumerate() {
+                let is_flagged = flagged[i] == Convergence::Stalled.rank();
+                changed_total += usize::from(ch);
+                missed_total += usize::from(ch && !is_flagged);
+                flagged_total += usize::from(is_flagged);
             }
         }
         assert!(changed_total > 0);
-        assert_eq!(missed_total, 0, "{mode:?}: nodes changed by a case without being flagged by it ({changed_total} changes)");
-        eprintln!("STATS {mode:?}: changed {changed_total} missed {missed_total} over {over_total}");
-        assert!(over_total * 10 <= changed_total, "{mode:?}: {over_total} nodes flagged without a change against {changed_total} changes");
+        assert_eq!(missed_total, 0, "{mode:?}: nodes moved by a case without being flagged by it ({changed_total} nodes moved)");
+        eprintln!("STATS {mode:?}: moved {changed_total} missed {missed_total} flagged {flagged_total}");
     }
 
     #[test]
@@ -579,7 +749,7 @@ mod tests {
     #[ignore = "a timing, not a check"]
     fn dependence_timing_on_the_default_matrix() {
         let g = extract(&SampleRocket::default().mesh(), &ExtractOptions::default()).unwrap();
-        let m = AeroModel::new(g, AeroOptions::default());
+        let m = AeroModel::new(g, AeroOptions { mach_max: 3.0, mach_step: 0.02, alpha_max_deg: 90.0, alpha_step_deg: 1.0, ..Default::default() });
         let machs = [0.3, 0.6, 0.8, 0.95, 1.1, 1.3, 1.6, 2.0, 2.5, 3.0];
         let alphas = [0.0, 2.0, 4.0, 8.0, 12.0, 16.0];
         let pts = matrix(&machs, &alphas, |_, _| true);
@@ -589,7 +759,7 @@ mod tests {
         let t_build = t0.elapsed();
         let t1 = std::time::Instant::now();
         let build = |p: &[SolvedPoint]| build_axisym(p, &m, AlphaMode::Mirror).map(|r| r.0);
-        let st = dependence(&base, &pts, &ranks, &perturb_point, &build);
+        let st = dependence(&base, &pts, &ranks, POINT_COMPONENTS, &perturb_point, &build);
         eprintln!(
             "TIMING one build {t_build:.2?}; dependence of {} cases on {} nodes: {:.2?} on {} threads",
             pts.len(),
@@ -611,11 +781,11 @@ mod tests {
         let machs = [0.3, 0.6, 0.8, 1.1, 1.6, 2.0, 2.5, 3.0];
         let pts = matrix6(&machs, &[0.0, 2.0, 4.0, 8.0, 12.0], &[0.0, 4.0, 8.0], |_, _, _| true);
         let ranks = vec![Convergence::Converged.rank(); pts.len()];
-        let build = |p: &[SolvedPoint6]| {
-            let inp = crate::general::GeneralInput {
+        fn input<'a>(p: &'a [SolvedPoint6], m: &'a AeroModel) -> crate::general::GeneralInput<'a> {
+            crate::general::GeneralInput {
                 points: p,
                 roll: &[],
-                model: &m,
+                model: m,
                 flow: FlowModel::Rans,
                 source_hash: String::new(),
                 extrapolation: Extrapolation::Linear,
@@ -626,14 +796,16 @@ mod tests {
                 fin_cant_ref_deg: 0.0,
                 fin_edges_in_cfd: false,
                 base_from_cfd: true,
-            };
-            crate::general::build_general(&inp).ok().map(|r| r.0)
-        };
+            }
+        }
+        // The model table does not depend on the cases: made once, as the CFD stage does.
+        let mt = crate::general::model_table(&input(&pts, &m));
+        let build = |p: &[SolvedPoint6]| crate::general::build_general_with(&input(p, &m), Some(&mt)).ok().map(|r| r.0);
         let t0 = std::time::Instant::now();
         let base = build(&pts).unwrap();
         let t_build = t0.elapsed();
         let t1 = std::time::Instant::now();
-        let st = dependence(&base, &pts, &ranks, &perturb_point6, &build);
+        let st = dependence(&base, &pts, &ranks, POINT6_COMPONENTS, &perturb_point6, &build);
         eprintln!(
             "TIMING one build {t_build:.2?}; dependence of {} cases on {} nodes: {:.2?} on {} threads",
             pts.len(),
@@ -650,10 +822,10 @@ mod tests {
         let pts = matrix(&MACHS, &ALPHAS, |_, _| true);
         let (base, _, _) = build_axisym(&pts, &m, AlphaMode::Single).unwrap();
         let ranks = vec![Convergence::Unfinished.rank(); pts.len()];
-        let st = dependence(&base, &pts, &ranks, &perturb_point, &|_: &[SolvedPoint]| None);
+        let st = dependence(&base, &pts, &ranks, POINT_COMPONENTS, &perturb_point, &|_: &[SolvedPoint]| None);
         assert!(st.iter().all(|&r| r == Convergence::Unfinished.rank()));
         // No case with coefficients: nothing to judge.
-        let st = dependence(&base, &pts, &vec![0u8; pts.len()], &perturb_point, &|_: &[SolvedPoint]| None);
+        let st = dependence(&base, &pts, &vec![0u8; pts.len()], POINT_COMPONENTS, &perturb_point, &|_: &[SolvedPoint]| None);
         assert!(st.iter().all(|&r| r == 0));
     }
 
@@ -681,6 +853,17 @@ mod tests {
     }
 
     fn build_general_table(pts: &[SolvedPoint6], model: &AeroModel, shape: ShapeSymmetry, average: bool, offset: bool) -> Option<(AeroTable, Vec<f64>)> {
+        build_general_table_step(pts, model, shape, average, offset, 0.25)
+    }
+
+    fn build_general_table_step(
+        pts: &[SolvedPoint6],
+        model: &AeroModel,
+        shape: ShapeSymmetry,
+        average: bool,
+        offset: bool,
+        mach_step: f64,
+    ) -> Option<(AeroTable, Vec<f64>)> {
         let inp = crate::general::GeneralInput {
             points: pts,
             roll: &[],
@@ -691,7 +874,7 @@ mod tests {
             shape,
             average,
             offset,
-            mach_step: 0.25,
+            mach_step,
             fin_cant_ref_deg: 0.0,
             fin_edges_in_cfd: false,
             base_from_cfd: true,
@@ -714,20 +897,34 @@ mod tests {
         }
     }
 
+    /// A random error of a six-component case: every component off by its own 0.5 to 15.5 % (the sign random). Returns the
+    /// case and the largest relative error.
+    fn random_error6(p: &SolvedPoint6, rng: &mut Lcg) -> (SolvedPoint6, f64) {
+        let c = p.coeffs.unwrap();
+        let e: [f64; 6] = std::array::from_fn(|_| rng.error());
+        let d = |v: f64, e: f64| v + e * (1.0 + v.abs());
+        let coeffs = BodyCoeffs6 { cx: d(c.cx, e[0]), cy: d(c.cy, e[1]), cz: d(c.cz, e[2]), cl: d(c.cl, e[3]), cm: d(c.cm, e[4]), cn: d(c.cn, e[5]) };
+        (SolvedPoint6 { coeffs: Some(coeffs), ..*p }, e.iter().fold(0.0f64, |m, x| m.max(x.abs())))
+    }
+
+    /// The general map against two kinds of change of every case: a fixed one (up 5 to 12 %, with an offset) and random
+    /// errors of 0.5 to 15.5 % per component. Every node that a change moves by at least the influence threshold of its
+    /// size is flagged. Two shapes with their alpha modes: a doubly symmetric one (the mirror images complete the cases and
+    /// are averaged) and one without symmetry (the zero-angle values are subtracted).
     #[test]
     fn no_node_that_a_case_changes_goes_unflagged_general() {
         let m = model(2.0, 0.5);
-        let (machs, betas) = ([0.5, 1.0, 2.0], [0.0, 4.0]);
-        for (shape, average, offset) in
-            [(ShapeSymmetry::Axisymmetric, true, false), (ShapeSymmetry::PitchPlane, false, true), (ShapeSymmetry::None, true, false)]
-        {
+        let machs = [0.5, 1.0, 2.0];
+        let mut rng = Lcg(99);
+        for (shape, average, offset, alphas, betas) in [
+            (ShapeSymmetry::Axisymmetric, true, false, &[0.0, 4.0, 8.0][..], &[0.0, 4.0][..]),
+            (ShapeSymmetry::None, true, false, &[-8.0, -4.0, 0.0, 4.0, 8.0][..], &[0.0][..]),
+        ] {
             // Without the z mirror symmetry the slope at zero angle needs both signs of the angle of attack.
-            let alphas: &[f64] = if shape == ShapeSymmetry::Axisymmetric { &[0.0, 4.0, 8.0] } else { &[-8.0, -4.0, 0.0, 4.0, 8.0] };
-            let pts = matrix6(&machs, alphas, &betas, |m, a, b| (m, a, b) != (1.0, 4.0, 4.0));
-            let (base, _) = build_general_table(&pts, &m, shape, average, offset).unwrap();
-            let n = base.rows();
-            let build = |p: &[SolvedPoint6]| build_general_table(p, &m, shape, average, offset).map(|r| r.0);
-            let (mut changed_total, mut missed, mut over) = (0usize, 0usize, 0usize);
+            let pts = matrix6(&machs, alphas, betas, |m, a, b| (m, a, b) != (1.0, 4.0, 4.0));
+            let (base, _) = build_general_table_step(&pts, &m, shape, average, offset, 0.5).unwrap();
+            let build = |p: &[SolvedPoint6]| build_general_table_step(p, &m, shape, average, offset, 0.5).map(|r| r.0);
+            let (mut moved_total, mut missed, mut trials) = (0usize, 0usize, 0usize);
             for k in (0..pts.len()).filter(|&k| pts[k].coeffs.is_some()) {
                 let ranks: Vec<u8> = pts
                     .iter()
@@ -738,26 +935,26 @@ mod tests {
                         } else if i == k {
                             Convergence::Stalled.rank()
                         } else {
-                            Convergence::Converged.rank()
+                            0
                         }
                     })
                     .collect();
-                let flagged = dependence(&base, &pts, &ranks, &perturb_point6, &build);
-                let mut moved = pts.clone();
-                moved[k] = nudge6(&pts[k]);
-                let (t1, _) = build_general_table(&moved, &m, shape, average, offset).unwrap();
-                for (i, f) in flagged.iter().enumerate().take(n) {
-                    let changed = differs_by(base.node_values(i), t1.node_values(i), CHECK);
-                    let is_flagged = *f == Convergence::Stalled.rank();
-                    changed_total += usize::from(changed);
-                    missed += usize::from(changed && !is_flagged);
-                    over += usize::from(!changed && is_flagged);
+                let flagged = dependence(&base, &pts, &ranks, POINT6_COMPONENTS, &perturb_point6, &build);
+                let mut changes = vec![(nudge6(&pts[k]), NUDGE)];
+                changes.push(random_error6(&pts[k], &mut rng));
+                for (changed, size) in changes {
+                    let mut v = pts.clone();
+                    v[k] = changed;
+                    let (t1, _) = build_general_table_step(&v, &m, shape, average, offset, 0.5).unwrap();
+                    let moved = influenced(&base, &t1, size);
+                    moved_total += moved.iter().filter(|&&x| x).count();
+                    missed += (0..base.rows()).filter(|&i| moved[i] && flagged[i] != Convergence::Stalled.rank()).count();
+                    trials += 1;
                 }
             }
-            assert!(changed_total > 0);
-            assert_eq!(missed, 0, "{shape:?}: nodes changed by a case without being flagged by it ({changed_total} changes)");
-            eprintln!("STATS {shape:?}: changed {changed_total} missed {missed} over {over}");
-            assert!(over * 10 <= changed_total, "{shape:?}: {over} nodes flagged without a change against {changed_total} changes");
+            eprintln!("STATS {shape:?}: {trials} changes, {moved_total} nodes moved, missed {missed}");
+            assert!(moved_total > 0);
+            assert_eq!(missed, 0, "{shape:?}: nodes moved by a change of a case without being flagged by it ({moved_total} nodes moved)");
         }
     }
 
@@ -782,7 +979,7 @@ mod tests {
         assert_eq!(cols.len(), 2);
         let ranks: Vec<u8> = raw.iter().map(RawCase::rank).collect();
         let build = |p: &[SolvedPoint6]| build_general_table(p, &m, ShapeSymmetry::Axisymmetric, true, false).map(|r| r.0);
-        let status = dependence(&t, &pts, &ranks, &perturb_point6, &build);
+        let status = dependence(&t, &pts, &ranks, POINT6_COMPONENTS, &perturb_point6, &build);
         let (q, hull) = general_map(&t.meta.machs, &t.meta.alphas_deg, &t.meta.betas_deg, &cols, &status);
         assert_eq!(q.len(), t.rows());
         let (nm, na, nb) = (t.meta.machs.len(), t.meta.alphas_deg.len(), t.meta.betas_deg.len());

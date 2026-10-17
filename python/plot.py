@@ -517,6 +517,40 @@ def _angle_range_line(j):
     return "aero table angle range exceeded" + (f" ({detail})" if detail else "")
 
 
+def _mach_range_line(j):
+    r = j.get("aero_table_range") or {}
+    if r.get("machs_in_range") is not False:
+        return None
+    n = sum(r[k] for k in ("mach_above", "mach_below") if isinstance(r.get(k), int))
+    m = r.get("max_mach")
+    detail = ", ".join(([f"{n} lookups"] if n else []) + ([f"max Mach {m:.2f}"] if _finite(m) else []))
+    return "aero table Mach range exceeded (coefficients held at the edge)" + (f" ({detail})" if detail else "")
+
+
+def _extent_text(c):
+    """"12 lookups, Mach 0.90 to 1.10" of a class of the aero_quality object ({lookups, mach, alpha_deg_max})."""
+    mach = c.get("mach")
+    parts = [f"{c['lookups']} lookups"] if isinstance(c.get("lookups"), int) else []
+    if isinstance(mach, list) and len(mach) == 2 and all(_finite(v) for v in mach):
+        parts.append(f"Mach {mach[0]:.2f} to {mach[1]:.2f}")
+    return ", ".join(parts)
+
+
+def _quality_lines(j):
+    """(bad, caution) lines of the `aero_quality` object: lookups that used nodes of CFD cases that did not converge
+    (the CLI exits with status 3) and lookups outside the Mach range of the CFD cases (a warning only). (None, None)
+    for a table without a quality map and for results that predate the object."""
+    q = j.get("aero_quality") or {}
+    bad = caution = None
+    if q.get("nodes_converged") is False:
+        d = _extent_text(q.get("unconverged") or {})
+        bad = "aero lookups used CFD nodes that did not converge" + (f" ({d})" if d else "")
+    if q.get("within_hull") is False:
+        d = _extent_text(q.get("extrapolated") or {})
+        caution = "aero lookups outside the Mach range of the CFD cases (values held at the edge)" + (f" ({d})" if d else "")
+    return bad, caution
+
+
 def _headline(bad, incomplete, caution):
     """(headline, lines): the worst level that has a line, and every line, worst first."""
     lines = bad + incomplete + caution
@@ -527,9 +561,10 @@ def _headline(bad, incomplete, caution):
 def dispersion_usability(j):
     """Headline and reasons from dispersion_meta.json (wind grid) or dispersion_summary.json (Monte Carlo).
 
-    RESULTS NOT USABLE: the nominal flight or runs are statically unstable or of unknown static stability, or the
-    aero table's angle range was exceeded (the CLI exits with status 3); INCOMPLETE: runs failed or did not land;
-    CAUTION: ballistic runs fell broadside. (None, []) when there is nothing to report or the file predates these keys.
+    RESULTS NOT USABLE: the nominal flight or runs are statically unstable or of unknown static stability, the
+    aero table's angle or Mach range was exceeded, or lookups used CFD nodes that did not converge (the CLI exits with
+    status 3); INCOMPLETE: runs failed or did not land; CAUTION: ballistic runs fell broadside, or lookups were outside
+    the Mach range of the CFD cases. (None, []) when there is nothing to report or the file predates these keys.
     """
     bad, incomplete, caution = [], [], []
     if j.get("stable") is False:
@@ -545,9 +580,12 @@ def dispersion_usability(j):
     for mode, n in (j.get("stability_unknown_runs") or {}).items():
         if n:
             bad.append(f"{_runs(n, mode + ' run')} with unknown static stability")
-    angle = _angle_range_line(j)
-    if angle:
-        bad.append(angle)
+    for line in (_angle_range_line(j), _mach_range_line(j)):
+        if line:
+            bad.append(line)
+    q_bad, q_caution = _quality_lines(j)
+    if q_bad:
+        bad.append(q_bad)
     if isinstance(j.get("failed"), int) and j["failed"] > 0:
         incomplete.append(f"{j['failed']} of {j.get('cases', '?')} cases failed or did not land")
     for d in j.get("descents") or []:
@@ -556,13 +594,15 @@ def dispersion_usability(j):
     for mode, n in (j.get("broadside_runs") or {}).items():
         if n:
             caution.append(f"{_runs(n, mode + ' run')} fell broadside (large-angle aerodynamics, not validated)")
+    if q_caution:
+        caution.append(q_caution)
     return _headline(bad, incomplete, caution)
 
 
 def trajectory_usability(s):
-    """Headline and reasons from summary.json, as dispersion_usability: unstable or unknown static stability and an
-    exceeded aero-table angle range are not usable, a flight that did not land is incomplete, a broadside ballistic
-    descent a caution."""
+    """Headline and reasons from summary.json, as dispersion_usability: unstable or unknown static stability, an
+    exceeded aero-table angle or Mach range and lookups of unconverged CFD nodes are not usable, a flight that did not
+    land is incomplete, a broadside ballistic descent and lookups outside the Mach range of the CFD cases a caution."""
     bad, incomplete, caution = [], [], []
     if s.get("stable") is False:
         m, t, mach = s.get("static_margin_min_cal"), s.get("static_margin_min_t"), s.get("static_margin_min_mach")
@@ -570,15 +610,20 @@ def trajectory_usability(s):
         bad.append("statically UNSTABLE" + (f" (min static margin {m:.2f} cal{at})" if _finite(m) else ""))
     elif "stable" in s and s["stable"] is None:
         bad.append(f"static stability could not be evaluated ({s.get('stability_unknown') or 'no margin evaluated'})")
-    angle = _angle_range_line(s)
-    if angle:
-        bad.append(angle)
+    for line in (_angle_range_line(s), _mach_range_line(s)):
+        if line:
+            bad.append(line)
+    q_bad, q_caution = _quality_lines(s)
+    if q_bad:
+        bad.append(q_bad)
     if s.get("landed") is False:
         mt = s.get("max_time")
         incomplete.append("the flight did not land" + (f" within {mt:g} s" if _finite(mt) else ""))
     if s.get("fell_broadside") is True:
         bt = s.get("broadside_time")
         caution.append("the ballistic descent fell broadside" + (f" for {bt:.0f} s" if _finite(bt) else "") + " (large-angle aerodynamics, not validated)")
+    if q_caution:
+        caution.append(q_caution)
     return _headline(bad, incomplete, caution)
 
 

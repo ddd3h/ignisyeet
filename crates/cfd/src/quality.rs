@@ -59,6 +59,22 @@ pub struct RawCase {
     pub status: Convergence,
 }
 
+/// The cases of the matrix as the table builders see them: the roll cases (alpha = beta = 0 at a roll rate) leave the
+/// table's coefficients alone and are left out.
+pub fn raw_cases(results: &[crate::runner::CaseOutcome]) -> Vec<RawCase> {
+    results
+        .iter()
+        .filter(|r| !r.spec.is_roll())
+        .map(|r| RawCase {
+            mach: r.spec.mach,
+            alpha_deg: r.spec.alpha_deg,
+            beta_deg: r.spec.beta_deg,
+            has_result: r.result.is_some(),
+            status: convergence_of(r.convergence().status),
+        })
+        .collect()
+}
+
 /// Number of cases per status (failed cases are classified from the history they left, and counted as `failed` too).
 pub fn case_counts(cases: impl IntoIterator<Item = (bool, Convergence)>) -> CaseCounts {
     let mut c = CaseCounts::default();
@@ -534,6 +550,46 @@ mod tests {
         assert_eq!(n(0.0, 0.0, 0.0).origin, Origin::Extrapolated);
         assert_eq!(n(0.75, 0.0, 0.0).origin, Origin::Interpolated);
         assert_eq!((hull.mach, hull.alpha_deg, hull.beta_deg), (Some([0.5, 1.0]), Some([-4.0, 4.0]), Some([-4.0, 4.0])));
+    }
+
+    fn outcome(mach: f64, alpha: f64, roll_hat: f64, status: Option<Status>) -> crate::runner::CaseOutcome {
+        use crate::case::{CaseResult, CaseSpec};
+        use crate::convergence::Classification;
+        let result = status.map(|s| {
+            let mut r: CaseResult = serde_json::from_value(serde_json::json!({
+                "input_hash": "h", "mach": mach, "alpha_deg": alpha, "coeffs": {"cn": 0.1, "ca": 0.3, "mom": 0.1},
+                "iterations": 100, "converged": true, "residual_first": -1.0, "residual_last": -8.0, "wall_seconds": 1.0
+            }))
+            .unwrap();
+            r.convergence = Classification { status: s, ..Default::default() };
+            r
+        });
+        let assessment = Classification { status: Status::Diverged, ..Default::default() };
+        crate::runner::CaseOutcome {
+            spec: CaseSpec { mach, alpha_deg: alpha, beta_deg: 0.0, roll_hat },
+            result,
+            error: None,
+            cached: false,
+            warm: false,
+            assessment,
+        }
+    }
+
+    #[test]
+    fn raw_cases_take_the_status_of_the_result_or_of_the_failed_run_and_leave_out_the_roll_pairs() {
+        let results = vec![
+            outcome(0.5, 0.0, 0.0, Some(Status::Converged)),
+            outcome(0.5, 4.0, 0.0, Some(Status::LimitCycle)),
+            outcome(0.5, 8.0, 0.0, None),
+            outcome(0.5, 0.0, 0.01, Some(Status::Converged)),
+        ];
+        let raw = raw_cases(&results);
+        assert_eq!(raw.len(), 3, "the roll case is not a case of the table");
+        assert_eq!((raw[0].has_result, raw[0].status), (true, Convergence::Converged));
+        assert_eq!((raw[1].has_result, raw[1].status), (true, Convergence::LimitCycle));
+        assert_eq!((raw[2].has_result, raw[2].status), (false, Convergence::Diverged), "a failed case carries the classification of the history it left");
+        let counts = case_counts(results.iter().map(|r| (r.result.is_none(), convergence_of(r.convergence().status))));
+        assert_eq!((counts.total, counts.failed, counts.converged, counts.limit_cycle, counts.diverged), (4, 1, 2, 1, 1));
     }
 
     #[test]

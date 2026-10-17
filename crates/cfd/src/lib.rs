@@ -656,17 +656,7 @@ pub fn build_table_with_progress(
             );
         }
     }
-    let results_raw: Vec<quality::RawCase> = results
-        .iter()
-        .filter(|r| base_cfd(r))
-        .map(|r| quality::RawCase {
-            mach: r.spec.mach,
-            alpha_deg: r.spec.alpha_deg,
-            beta_deg: r.spec.beta_deg,
-            has_result: r.result.is_some(),
-            status: quality::convergence_of(r.convergence().status),
-        })
-        .collect();
+    let results_raw = quality::raw_cases(&results);
     let records: (aero::quality::QualityMap, aero::quality::ComputedHull);
     let mut tab = if cfd.general_table() {
         let points: Vec<general::SolvedPoint6> = results
@@ -772,6 +762,31 @@ mod tests {
     /// [`plan_resources_with`] without a detected memory limit (thread tests independent of the machine).
     fn plan(o: &CfdOptions, b: &ResourceBudget, cells: usize, n: usize) -> RunPlan {
         plan_resources_with(o, b, cells, 0, n, None)
+    }
+
+    #[test]
+    fn provenance_names_the_solver_the_model_the_mesh_and_the_cases() {
+        let tool = |name, v: Option<&str>| tools::ToolInfo { name, path: None, version: v.map(str::to_string), problem: None };
+        let report = tools::ToolReport {
+            prefix: None,
+            su2: tool("SU2_CFD", Some("SU2 v8.3.0 \"Harrier\"")),
+            mpi: tool("mpirun", None),
+            gmsh: tool("gmsh", None),
+            manifold: tool("manifold3d", None),
+        };
+        let stats = mesh::MeshStats { cells: 1_415_504, nodes: 302_867, ..Default::default() };
+        let mut opt = CfdOptions { wall_size: 0.002, ..Default::default() };
+        let p = cfd_provenance(&opt, &report, &stats, &[]);
+        assert_eq!((p.solver.as_str(), p.solver_version.as_deref()), ("SU2", Some("SU2 v8.3.0 \"Harrier\"")));
+        assert_eq!((p.model.as_str(), p.turbulence_model.as_deref(), p.surface.as_str()), ("euler", None, "panel_mesh"));
+        assert_eq!((p.mesh.wall_size, p.mesh.cells, p.mesh.nodes), (Some(0.002), Some(1_415_504), Some(302_867)));
+        assert_eq!(p.mesh.size_factor, None, "the configuration has no size_factor key");
+        assert_eq!(p.cases, aero::quality::CaseCounts::default());
+        opt.model = FlowModel::Rans;
+        opt.surface = config::SurfaceKind::Step;
+        let p = cfd_provenance(&opt, &report, &stats, &[]);
+        assert_eq!((p.model.as_str(), p.surface.as_str()), ("rans", "step"));
+        assert!(p.turbulence_model.as_deref().is_some_and(|m| m.starts_with("Spalart-Allmaras")));
     }
 
     #[test]

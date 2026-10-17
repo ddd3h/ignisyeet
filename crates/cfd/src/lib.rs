@@ -15,6 +15,7 @@ pub mod asymmetry;
 pub mod cad_input;
 pub mod case;
 pub mod config;
+pub mod convergence;
 pub mod fidelity;
 pub mod forces;
 pub mod general;

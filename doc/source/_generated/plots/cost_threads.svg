@@ -1,0 +1,3022 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="596.552928pt" height="244.8pt" viewBox="0 0 596.552928 244.8" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-10-17T16:50:08.009924</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 244.8 
+L 596.552928 244.8 
+L 596.552928 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 40.037188 207.1 
+L 213.609101 207.1 
+L 213.609101 7.2 
+L 40.037188 7.2 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_1">
+      <path d="M 47.92682 207.1 
+L 47.92682 7.2 
+" clip-path="url(#p9e7951beca)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_2">
+      <defs>
+       <path id="m2fe56b57bf" d="M 0 0 
+L 0 3.5 
+" style="stroke: #52514e; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#m2fe56b57bf" x="47.92682" y="207.1" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_1">
+      <!-- 1 -->
+      <g style="fill: #52514e" transform="translate(45.092523 222.018945) scale(0.09 -0.09)">
+       <defs>
+        <path id="IPAexGothic-14" d="M 2463 63 
+L 1900 63 
+L 1900 4103 
+Q 1372 3922 788 3797 
+L 684 4231 
+Q 1519 4441 2106 4731 
+L 2463 4731 
+L 2463 63 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#IPAexGothic-14"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_3">
+      <path d="M 84.436601 207.1 
+L 84.436601 7.2 
+" clip-path="url(#p9e7951beca)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_4">
+      <g>
+       <use xlink:href="#m2fe56b57bf" x="84.436601" y="207.1" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_2">
+      <!-- 2 -->
+      <g style="fill: #52514e" transform="translate(81.602304 222.018945) scale(0.09 -0.09)">
+       <defs>
+        <path id="IPAexGothic-15" d="M 3659 63 
+L 447 63 
+L 447 594 
+Q 825 1475 1894 2203 
+L 2072 2322 
+Q 2619 2697 2791 2906 
+Q 2988 3153 2988 3444 
+Q 2988 3772 2756 4003 
+Q 2500 4259 2084 4259 
+Q 1250 4259 991 3328 
+L 497 3506 
+Q 853 4725 2116 4725 
+Q 2806 4725 3216 4316 
+Q 3575 3947 3575 3425 
+Q 3575 3038 3344 2722 
+Q 3131 2416 2366 1938 
+L 2231 1856 
+Q 1256 1253 978 569 
+L 3659 569 
+L 3659 63 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#IPAexGothic-15"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_3">
+     <g id="line2d_5">
+      <path d="M 120.946382 207.1 
+L 120.946382 7.2 
+" clip-path="url(#p9e7951beca)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_6">
+      <g>
+       <use xlink:href="#m2fe56b57bf" x="120.946382" y="207.1" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_3">
+      <!-- 4 -->
+      <g style="fill: #52514e" transform="translate(118.112085 222.018945) scale(0.09 -0.09)">
+       <defs>
+        <path id="IPAexGothic-17" d="M 3813 1159 
+L 3059 1159 
+L 3059 63 
+L 2547 63 
+L 2547 1159 
+L 197 1159 
+L 197 1672 
+L 2456 4678 
+L 3059 4678 
+L 3059 1634 
+L 3813 1634 
+L 3813 1159 
+z
+M 2578 4109 
+L 2559 4109 
+Q 2278 3656 2003 3284 
+L 759 1634 
+L 2547 1634 
+L 2547 3144 
+Q 2547 3481 2578 4109 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#IPAexGothic-17"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_4">
+     <g id="line2d_7">
+      <path d="M 157.456163 207.1 
+L 157.456163 7.2 
+" clip-path="url(#p9e7951beca)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_8">
+      <g>
+       <use xlink:href="#m2fe56b57bf" x="157.456163" y="207.1" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_4">
+      <!-- 8 -->
+      <g style="fill: #52514e" transform="translate(154.621866 222.018945) scale(0.09 -0.09)">
+       <defs>
+        <path id="IPAexGothic-1b" d="M 2541 2425 
+Q 3700 2031 3700 1197 
+Q 3700 541 3100 197 
+Q 2663 -56 2016 -56 
+Q 1366 -56 928 197 
+Q 347 531 347 1178 
+Q 347 1988 1409 2381 
+L 1409 2400 
+Q 481 2734 481 3509 
+Q 481 4100 981 4456 
+Q 1406 4756 2019 4756 
+Q 2703 4756 3131 4403 
+Q 3553 4069 3553 3566 
+Q 3553 2706 2541 2444 
+L 2541 2425 
+z
+M 2022 2625 
+Q 2997 2856 2997 3528 
+Q 2997 3916 2675 4150 
+Q 2413 4347 2016 4347 
+Q 1606 4347 1331 4128 
+Q 1050 3897 1050 3522 
+Q 1050 3150 1350 2925 
+Q 1494 2809 1722 2722 
+Q 1984 2616 2022 2625 
+z
+M 1978 2209 
+Q 922 1931 922 1216 
+Q 922 775 1313 556 
+Q 1606 391 2009 391 
+Q 2575 391 2881 697 
+Q 3106 922 3106 1250 
+Q 3106 1594 2794 1850 
+Q 2609 1994 2350 2100 
+Q 2047 2222 1978 2209 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#IPAexGothic-1b"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_5">
+     <g id="line2d_9">
+      <path d="M 205.719468 207.1 
+L 205.719468 7.2 
+" clip-path="url(#p9e7951beca)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_10">
+      <g>
+       <use xlink:href="#m2fe56b57bf" x="205.719468" y="207.1" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_5">
+      <!-- 20 -->
+      <g style="fill: #52514e" transform="translate(200.050875 222.018945) scale(0.09 -0.09)">
+       <defs>
+        <path id="IPAexGothic-13" d="M 2038 4725 
+Q 2881 4725 3334 3944 
+Q 3694 3325 3694 2344 
+Q 3694 1372 3334 741 
+Q 2888 -31 2016 -31 
+Q 1147 -31 700 741 
+Q 341 1372 341 2350 
+Q 341 3713 1000 4334 
+Q 1419 4725 2038 4725 
+z
+M 2016 4266 
+Q 1516 4266 1228 3759 
+Q 934 3247 934 2344 
+Q 934 1456 1222 947 
+Q 1513 447 2016 447 
+Q 2619 447 2909 1153 
+Q 3100 1622 3100 2375 
+Q 3100 3256 2806 3759 
+Q 2509 4266 2016 4266 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#IPAexGothic-15"/>
+       <use xlink:href="#IPAexGothic-13" transform="translate(62.984375 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="text_6">
+     <!-- resources.threads -->
+     <g style="fill: #52514e" transform="translate(83.006152 236.33877) scale(0.105 -0.105)">
+      <defs>
+       <path id="IPAexGothic-55" d="M 2309 3316 
+L 2213 2769 
+Q 2106 2791 2022 2791 
+Q 1653 2791 1413 2444 
+Q 1113 2006 1113 1675 
+L 1113 63 
+L 563 63 
+L 563 3250 
+L 1081 3250 
+L 1056 2303 
+L 1069 2303 
+Q 1422 3341 2097 3341 
+Q 2206 3341 2309 3316 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-48" d="M 863 1594 
+Q 891 1041 1209 722 
+Q 1534 397 1997 397 
+Q 2606 397 2963 966 
+L 3322 728 
+Q 2869 -31 1931 -31 
+Q 1222 -31 766 422 
+Q 306 884 306 1641 
+Q 306 2444 788 2925 
+Q 1216 3353 1856 3353 
+Q 2459 3353 2866 2956 
+Q 3322 2494 3322 1722 
+L 3322 1594 
+L 863 1594 
+z
+M 2756 1997 
+Q 2709 2431 2450 2681 
+Q 2194 2938 1844 2938 
+Q 1438 2938 1150 2591 
+Q 953 2356 894 1997 
+L 2756 1997 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-56" d="M 2234 2547 
+Q 1938 2931 1484 2931 
+Q 891 2931 891 2475 
+Q 891 2153 1531 1944 
+L 1741 1875 
+Q 2650 1578 2650 894 
+Q 2650 434 2272 172 
+Q 1972 -31 1497 -31 
+Q 766 -31 256 503 
+L 603 819 
+Q 997 397 1516 397 
+Q 2131 397 2131 875 
+Q 2131 1238 1453 1478 
+L 1234 1553 
+Q 378 1853 378 2431 
+Q 378 2797 628 3047 
+Q 928 3347 1453 3347 
+Q 2156 3347 2606 2859 
+L 2234 2547 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-52" d="M 1919 3341 
+Q 2594 3341 3056 2888 
+Q 3531 2413 3531 1638 
+Q 3531 888 3066 422 
+Q 2609 -31 1919 -31 
+Q 1228 -31 781 416 
+Q 313 881 313 1656 
+Q 313 2413 788 2888 
+Q 1241 3341 1919 3341 
+z
+M 1919 2919 
+Q 1519 2919 1241 2631 
+Q 888 2278 888 1650 
+Q 888 1031 1234 684 
+Q 1516 403 1919 403 
+Q 2331 403 2609 691 
+Q 2956 1038 2956 1672 
+Q 2956 2269 2603 2631 
+Q 2316 2919 1919 2919 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-58" d="M 3284 63 
+L 2772 63 
+L 2772 644 
+Q 2300 0 1625 0 
+Q 1072 0 763 375 
+Q 519 678 519 1241 
+L 519 3250 
+L 1069 3250 
+L 1069 1259 
+Q 1069 466 1734 466 
+Q 2406 466 2734 1291 
+L 2734 3250 
+L 3284 3250 
+L 3284 63 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-46" d="M 3269 784 
+Q 2834 -31 1900 -31 
+Q 1228 -31 788 409 
+Q 313 891 313 1663 
+Q 313 2428 788 2913 
+Q 1222 3347 1881 3347 
+Q 2813 3347 3206 2541 
+L 2763 2309 
+Q 2484 2900 1900 2900 
+Q 1516 2900 1234 2619 
+Q 881 2266 881 1650 
+Q 881 1069 1222 728 
+Q 1522 428 1956 428 
+Q 2547 428 2847 1016 
+L 3269 784 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-11" d="M 1184 63 
+L 494 63 
+L 494 753 
+L 1184 753 
+L 1184 63 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-57" d="M 2125 241 
+Q 1769 -6 1397 -6 
+Q 653 -6 653 831 
+L 653 2859 
+L 219 2859 
+L 219 3250 
+L 653 3250 
+L 653 3966 
+L 1178 4228 
+L 1178 3250 
+L 2063 3250 
+L 2063 2859 
+L 1178 2859 
+L 1178 906 
+Q 1178 416 1513 416 
+Q 1738 416 1941 588 
+L 2125 241 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-4b" d="M 3347 63 
+L 2797 63 
+L 2797 2041 
+Q 2797 2853 2131 2853 
+Q 1447 2853 1131 2041 
+L 1131 63 
+L 581 63 
+L 581 4794 
+L 1131 4794 
+L 1131 2706 
+Q 1566 3316 2247 3316 
+Q 3347 3316 3347 2072 
+L 3347 63 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-44" d="M 3156 63 
+L 2672 63 
+Q 2559 303 2531 556 
+L 2509 556 
+Q 2147 -25 1428 -25 
+Q 934 -25 622 288 
+Q 347 563 347 959 
+Q 347 1947 2050 1997 
+L 2478 2009 
+L 2478 2175 
+Q 2478 2509 2288 2700 
+Q 2088 2900 1775 2900 
+Q 1238 2900 969 2378 
+L 494 2597 
+Q 938 3328 1788 3328 
+Q 2375 3328 2691 3000 
+Q 2984 2706 2984 2169 
+L 2984 997 
+Q 2984 400 3156 63 
+z
+M 2491 1625 
+L 2141 1619 
+Q 903 1591 903 953 
+Q 903 728 1050 581 
+Q 1231 403 1525 403 
+Q 1934 403 2234 703 
+Q 2491 969 2491 1344 
+L 2491 1625 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-47" d="M 3391 63 
+L 2891 63 
+L 2891 619 
+Q 2441 -31 1753 -31 
+Q 1181 -31 788 372 
+Q 313 844 313 1663 
+Q 313 2466 772 2938 
+Q 1169 3341 1753 3341 
+Q 2384 3341 2847 2809 
+L 2847 4794 
+L 3391 4794 
+L 3391 63 
+z
+M 2847 1303 
+L 2847 2097 
+Q 2847 2413 2456 2706 
+Q 2181 2906 1853 2906 
+Q 1484 2906 1228 2650 
+Q 888 2309 888 1678 
+Q 888 1109 1169 750 
+Q 1441 409 1847 409 
+Q 2322 409 2656 875 
+Q 2847 1134 2847 1303 
+z
+" transform="scale(0.015625)"/>
+      </defs>
+      <use xlink:href="#IPAexGothic-55"/>
+      <use xlink:href="#IPAexGothic-48" transform="translate(37.015625 0)"/>
+      <use xlink:href="#IPAexGothic-56" transform="translate(93.90625 0)"/>
+      <use xlink:href="#IPAexGothic-52" transform="translate(140.09375 0)"/>
+      <use xlink:href="#IPAexGothic-58" transform="translate(200.5 0)"/>
+      <use xlink:href="#IPAexGothic-55" transform="translate(260.90625 0)"/>
+      <use xlink:href="#IPAexGothic-46" transform="translate(297.921875 0)"/>
+      <use xlink:href="#IPAexGothic-48" transform="translate(352.3125 0)"/>
+      <use xlink:href="#IPAexGothic-56" transform="translate(409.203125 0)"/>
+      <use xlink:href="#IPAexGothic-11" transform="translate(455.390625 0)"/>
+      <use xlink:href="#IPAexGothic-57" transform="translate(481.8125 0)"/>
+      <use xlink:href="#IPAexGothic-4b" transform="translate(516.4375 0)"/>
+      <use xlink:href="#IPAexGothic-55" transform="translate(577.125 0)"/>
+      <use xlink:href="#IPAexGothic-48" transform="translate(614.140625 0)"/>
+      <use xlink:href="#IPAexGothic-44" transform="translate(671.03125 0)"/>
+      <use xlink:href="#IPAexGothic-47" transform="translate(726.015625 0)"/>
+      <use xlink:href="#IPAexGothic-56" transform="translate(788.421875 0)"/>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2">
+    <g id="ytick_1">
+     <g id="line2d_11">
+      <path d="M 40.037188 198.013636 
+L 213.609101 198.013636 
+" clip-path="url(#p9e7951beca)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_12">
+      <defs>
+       <path id="me3338b0b6d" d="M 0 0 
+L -3.5 0 
+" style="stroke: #52514e; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#me3338b0b6d" x="40.037188" y="198.013636" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_7">
+      <!-- 1 -->
+      <g style="fill: #52514e" transform="translate(27.368594 201.973109) scale(0.09 -0.09)">
+       <use xlink:href="#IPAexGothic-14"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_2">
+     <g id="line2d_13">
+      <path d="M 40.037188 155.965905 
+L 213.609101 155.965905 
+" clip-path="url(#p9e7951beca)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_14">
+      <g>
+       <use xlink:href="#me3338b0b6d" x="40.037188" y="155.965905" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_8">
+      <!-- 2 -->
+      <g style="fill: #52514e" transform="translate(27.368594 159.925377) scale(0.09 -0.09)">
+       <use xlink:href="#IPAexGothic-15"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_3">
+     <g id="line2d_15">
+      <path d="M 40.037188 113.918173 
+L 213.609101 113.918173 
+" clip-path="url(#p9e7951beca)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_16">
+      <g>
+       <use xlink:href="#me3338b0b6d" x="40.037188" y="113.918173" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_9">
+      <!-- 4 -->
+      <g style="fill: #52514e" transform="translate(27.368594 117.877646) scale(0.09 -0.09)">
+       <use xlink:href="#IPAexGothic-17"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_4">
+     <g id="line2d_17">
+      <path d="M 40.037188 71.870441 
+L 213.609101 71.870441 
+" clip-path="url(#p9e7951beca)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_18">
+      <g>
+       <use xlink:href="#me3338b0b6d" x="40.037188" y="71.870441" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_10">
+      <!-- 8 -->
+      <g style="fill: #52514e" transform="translate(27.368594 75.829914) scale(0.09 -0.09)">
+       <use xlink:href="#IPAexGothic-1b"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_5">
+     <g id="line2d_19">
+      <path d="M 40.037188 29.82271 
+L 213.609101 29.82271 
+" clip-path="url(#p9e7951beca)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_20">
+      <g>
+       <use xlink:href="#me3338b0b6d" x="40.037188" y="29.82271" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_11">
+      <!-- 16 -->
+      <g style="fill: #52514e" transform="translate(21.7 33.782182) scale(0.09 -0.09)">
+       <defs>
+        <path id="IPAexGothic-19" d="M 1056 2328 
+Q 1509 2981 2234 2981 
+Q 2906 2981 3316 2513 
+Q 3675 2106 3675 1522 
+Q 3675 884 3272 434 
+Q 2853 -31 2178 -31 
+Q 1375 -31 922 581 
+Q 481 1178 481 2228 
+Q 481 3425 1013 4109 
+Q 1494 4725 2272 4725 
+Q 3191 4725 3609 4025 
+L 3150 3775 
+Q 2894 4266 2300 4266 
+Q 1119 4266 1031 2328 
+L 1056 2328 
+z
+M 2141 2547 
+Q 1684 2547 1384 2206 
+Q 1116 1900 1116 1541 
+Q 1116 1156 1353 844 
+Q 1672 428 2159 428 
+Q 2669 428 2941 844 
+Q 3125 1128 3125 1503 
+Q 3125 1944 2881 2228 
+Q 2600 2547 2141 2547 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#IPAexGothic-14"/>
+       <use xlink:href="#IPAexGothic-19" transform="translate(62.984375 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="text_12">
+     <!-- 速くなる倍率（1 スレッド比） -->
+     <g style="fill: #52514e" transform="translate(16.43877 180.12418) rotate(-90) scale(0.105 -0.105)">
+      <defs>
+       <path id="IPAexGothic-a24" d="M 3766 1809 
+Q 3256 1066 2481 569 
+L 2175 913 
+Q 3125 1413 3644 2206 
+L 2406 2206 
+L 2406 3641 
+L 3766 3641 
+L 3766 4172 
+L 2047 4172 
+L 2047 4569 
+L 3766 4569 
+L 3766 5313 
+L 4194 5313 
+L 4194 4569 
+L 5913 4569 
+L 5913 4172 
+L 4194 4172 
+L 4194 3641 
+L 5553 3641 
+L 5553 2206 
+L 4194 2206 
+L 4194 2034 
+L 4250 2009 
+Q 4988 1653 5803 1125 
+L 5497 753 
+Q 4834 1244 4194 1638 
+L 4194 350 
+L 3766 350 
+L 3766 1809 
+z
+M 3766 3269 
+L 2822 3269 
+L 2822 2578 
+L 3766 2578 
+L 3766 3269 
+z
+M 4194 3269 
+L 4194 2578 
+L 5138 2578 
+L 5138 3269 
+L 4194 3269 
+z
+M 1831 781 
+Q 2084 456 2450 319 
+Q 2903 147 4134 147 
+Q 5069 147 6119 222 
+Q 6000 9 5944 -263 
+Q 5025 -294 4428 -294 
+Q 2800 -294 2272 -63 
+Q 1869 119 1600 491 
+Q 1131 -53 666 -444 
+L 372 44 
+Q 881 344 1378 775 
+L 1378 2303 
+L 397 2303 
+L 397 2731 
+L 1831 2731 
+L 1831 781 
+z
+M 1619 3622 
+Q 1206 4169 619 4697 
+L 959 4991 
+Q 1488 4581 1972 3975 
+L 1619 3622 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-26e" d="M 4022 -300 
+Q 3050 984 1863 2047 
+Q 1538 2338 1538 2522 
+Q 1538 2700 1953 3041 
+Q 3144 4019 3816 5094 
+L 4256 4769 
+Q 3456 3659 2234 2694 
+Q 2106 2588 2106 2528 
+Q 2106 2466 2344 2247 
+Q 3591 1113 4444 103 
+L 4022 -300 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-289" d="M 3906 3147 
+L 4372 3147 
+Q 4381 2278 4444 1272 
+Q 5244 1003 5838 631 
+L 5556 222 
+Q 4953 600 4463 813 
+Q 4478 263 4234 22 
+Q 3984 -225 3419 -225 
+Q 2897 -225 2563 0 
+Q 2216 231 2216 647 
+Q 2216 1081 2656 1319 
+Q 2959 1484 3297 1484 
+Q 3638 1484 3969 1413 
+Q 3916 2219 3906 3147 
+z
+M 3975 984 
+Q 3631 1081 3297 1081 
+Q 3031 1081 2856 978 
+Q 2663 863 2663 653 
+Q 2663 197 3400 197 
+Q 3750 197 3875 378 
+Q 3997 556 3975 984 
+z
+M 738 3928 
+Q 1453 3884 1997 3938 
+Q 2144 4381 2294 5125 
+L 2784 5050 
+Q 2684 4559 2516 3988 
+Q 2969 4031 3559 4172 
+L 3578 3713 
+Q 2919 3575 2375 3531 
+Q 1853 2028 1044 831 
+L 603 1113 
+Q 1325 2063 1856 3488 
+Q 1063 3459 763 3475 
+L 738 3928 
+z
+M 5538 2759 
+Q 5000 3353 4263 3853 
+L 4591 4191 
+Q 5338 3728 5897 3128 
+L 5538 2759 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-2aa" d="M 4391 4397 
+L 2613 2588 
+Q 3225 2809 3759 2809 
+Q 4263 2809 4659 2625 
+Q 5391 2269 5391 1484 
+Q 5391 756 4706 275 
+Q 4072 -166 3053 -166 
+Q 2559 -166 2247 19 
+Q 1863 250 1863 666 
+Q 1863 934 2069 1141 
+Q 2331 1403 2741 1403 
+Q 3509 1403 4019 428 
+Q 4872 784 4872 1491 
+Q 4872 1981 4469 2222 
+Q 4166 2406 3681 2406 
+Q 2425 2406 1238 1209 
+L 891 1581 
+Q 2438 2934 3578 4281 
+Q 2594 4125 1588 4066 
+L 1478 4550 
+Q 2594 4581 4109 4763 
+L 4391 4397 
+z
+M 3591 303 
+Q 3244 1025 2731 1025 
+Q 2553 1025 2434 934 
+Q 2316 844 2316 700 
+Q 2316 250 3034 250 
+Q 3275 250 3591 303 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-c28" d="M 1572 3781 
+L 1572 -447 
+L 1119 -447 
+L 1119 2822 
+Q 863 2366 550 1947 
+L 300 2338 
+Q 1184 3566 1572 5259 
+L 2013 5131 
+Q 1816 4394 1572 3781 
+z
+M 4128 4409 
+L 5766 4409 
+L 5766 4025 
+L 5178 4025 
+L 5166 3988 
+Q 4991 3394 4756 2881 
+L 6053 2881 
+L 6053 2497 
+L 1869 2497 
+L 1869 2881 
+L 3072 2881 
+Q 2903 3528 2669 4025 
+L 2147 4025 
+L 2147 4409 
+L 3681 4409 
+L 3681 5313 
+L 4128 5313 
+L 4128 4409 
+z
+M 3156 4025 
+Q 3366 3553 3559 2881 
+L 4281 2881 
+Q 4506 3381 4684 4025 
+L 3156 4025 
+z
+M 5425 1863 
+L 5425 -422 
+L 4978 -422 
+L 4978 -103 
+L 2903 -103 
+L 2903 -450 
+L 2450 -450 
+L 2450 1863 
+L 5425 1863 
+z
+M 2903 1478 
+L 2903 281 
+L 4978 281 
+L 4978 1478 
+L 2903 1478 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-e86" d="M 3022 2847 
+Q 3338 3231 3684 3744 
+L 4053 3525 
+Q 3506 2766 2919 2181 
+L 3266 2200 
+Q 3575 2209 3825 2234 
+Q 3728 2406 3575 2616 
+L 3913 2772 
+Q 4244 2350 4541 1766 
+L 4156 1547 
+Q 4084 1753 3997 1913 
+L 3856 1894 
+Q 3709 1875 3416 1850 
+L 3416 1228 
+L 6084 1228 
+L 6084 819 
+L 3416 819 
+L 3416 -447 
+L 2941 -447 
+L 2941 819 
+L 322 819 
+L 322 1228 
+L 2941 1228 
+L 2941 1803 
+L 2881 1797 
+Q 2306 1759 2031 1747 
+L 1903 2163 
+Q 2319 2163 2416 2169 
+Q 2522 2269 2772 2553 
+Q 2347 3028 1916 3347 
+L 2184 3653 
+L 2447 3425 
+Q 2681 3744 2869 4128 
+L 547 4128 
+L 547 4525 
+L 2941 4525 
+L 2941 5313 
+L 3416 5313 
+L 3416 4525 
+L 5853 4525 
+L 5853 4128 
+L 2972 4128 
+L 3278 3981 
+Q 2991 3509 2697 3188 
+Q 2850 3041 3022 2847 
+z
+M 1497 2822 
+Q 1128 3263 691 3566 
+L 1000 3847 
+Q 1409 3588 1831 3156 
+L 1497 2822 
+z
+M 4219 3078 
+Q 4794 3478 5147 3897 
+L 5538 3616 
+Q 5078 3178 4494 2803 
+L 4219 3078 
+z
+M 5556 1631 
+Q 4997 2109 4372 2444 
+L 4659 2741 
+Q 5356 2381 5894 1984 
+L 5556 1631 
+z
+M 538 1925 
+Q 1306 2297 1881 2803 
+L 2075 2456 
+Q 1622 2034 813 1528 
+L 538 1925 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-1b8" d="M 5419 -434 
+Q 4197 769 4197 2438 
+Q 4197 4097 5419 5300 
+L 5919 5300 
+Q 4678 4078 4678 2425 
+Q 4678 788 5919 -434 
+L 5419 -434 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-3" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-2cb" d="M 4359 4481 
+L 4716 4147 
+Q 4328 3072 3647 2150 
+Q 4659 1434 5659 453 
+L 5234 19 
+Q 4256 1088 3353 1778 
+Q 2372 597 1044 -31 
+L 653 403 
+Q 3128 1453 4097 4000 
+L 1241 3963 
+L 1228 4453 
+L 4359 4481 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-2fe" d="M 1538 4706 
+L 2075 4706 
+L 2075 622 
+Q 4059 1375 5172 2894 
+L 5481 2431 
+Q 4922 1678 3931 1019 
+Q 2919 334 1928 -31 
+L 1538 269 
+L 1538 4706 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-2d5" d="M 1775 1984 
+Q 1553 2666 1275 3175 
+L 1716 3391 
+Q 2034 2866 2247 2209 
+L 1775 1984 
+z
+M 3003 2297 
+Q 2813 2978 2522 3469 
+L 2978 3681 
+Q 3291 3166 3484 2522 
+L 3003 2297 
+z
+M 1928 372 
+Q 3094 744 3731 1569 
+Q 4275 2263 4469 3525 
+L 4975 3406 
+Q 4734 1975 4016 1119 
+Q 3406 391 2266 -44 
+L 1928 372 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-2db" d="M 2247 4959 
+L 2766 4959 
+L 2766 3169 
+Q 4050 2581 5178 1850 
+L 4841 1331 
+Q 3781 2138 2766 2650 
+L 2766 -225 
+L 2247 -225 
+L 2247 4959 
+z
+M 5263 3847 
+Q 4900 4388 4506 4716 
+L 4806 4947 
+Q 5191 4638 5581 4122 
+L 5263 3847 
+z
+M 4666 3378 
+Q 4375 3869 3931 4269 
+L 4244 4513 
+Q 4616 4206 5000 3653 
+L 4666 3378 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-c90" d="M 1525 3250 
+L 3003 3250 
+L 3003 2822 
+L 1525 2822 
+L 1525 472 
+Q 2469 747 3016 934 
+L 3041 531 
+Q 1813 59 459 -300 
+L 294 159 
+Q 694 250 1056 344 
+L 1056 5081 
+L 1525 5081 
+L 1525 3250 
+z
+M 3794 3028 
+Q 4691 3472 5341 4038 
+L 5744 3706 
+Q 4778 2969 3794 2572 
+L 3794 556 
+Q 3794 353 3978 313 
+Q 4106 288 4472 288 
+Q 5169 288 5328 378 
+Q 5491 463 5522 1516 
+L 5994 1356 
+Q 5966 238 5772 34 
+Q 5566 -172 4491 -172 
+Q 3809 -172 3588 -75 
+Q 3334 28 3334 397 
+L 3334 5113 
+L 3794 5113 
+L 3794 3028 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-1b9" d="M 481 -434 
+Q 1722 788 1722 2431 
+Q 1722 4066 481 5300 
+L 981 5300 
+Q 2203 4097 2203 2431 
+Q 2203 769 981 -434 
+L 481 -434 
+z
+" transform="scale(0.015625)"/>
+      </defs>
+      <use xlink:href="#IPAexGothic-a24"/>
+      <use xlink:href="#IPAexGothic-26e" transform="translate(100 0)"/>
+      <use xlink:href="#IPAexGothic-289" transform="translate(200 0)"/>
+      <use xlink:href="#IPAexGothic-2aa" transform="translate(300 0)"/>
+      <use xlink:href="#IPAexGothic-c28" transform="translate(400 0)"/>
+      <use xlink:href="#IPAexGothic-e86" transform="translate(500 0)"/>
+      <use xlink:href="#IPAexGothic-1b8" transform="translate(600 0)"/>
+      <use xlink:href="#IPAexGothic-14" transform="translate(700 0)"/>
+      <use xlink:href="#IPAexGothic-3" transform="translate(762.984375 0)"/>
+      <use xlink:href="#IPAexGothic-2cb" transform="translate(789.984375 0)"/>
+      <use xlink:href="#IPAexGothic-2fe" transform="translate(889.984375 0)"/>
+      <use xlink:href="#IPAexGothic-2d5" transform="translate(989.984375 0)"/>
+      <use xlink:href="#IPAexGothic-2db" transform="translate(1089.984375 0)"/>
+      <use xlink:href="#IPAexGothic-c90" transform="translate(1189.984375 0)"/>
+      <use xlink:href="#IPAexGothic-1b9" transform="translate(1289.984375 0)"/>
+     </g>
+    </g>
+   </g>
+   <g id="line2d_21">
+    <path d="M 47.92682 198.013636 
+L 84.436601 155.965905 
+L 120.946382 113.918173 
+L 157.456163 71.870441 
+L 205.719468 16.286364 
+" clip-path="url(#p9e7951beca)" style="fill: none; stroke-dasharray: 3.33,1.44; stroke-dashoffset: 0; stroke: #52514e; stroke-width: 0.9"/>
+   </g>
+   <g id="line2d_22">
+    <path d="M 47.92682 198.013636 
+L 84.436601 159.813803 
+L 120.946382 123.345912 
+" clip-path="url(#p9e7951beca)" style="fill: none; stroke: #2a78d6; stroke-width: 1.2; stroke-linecap: square"/>
+    <defs>
+     <path id="meab8094c9a" d="M 0 3 
+C 0.795609 3 1.55874 2.683901 2.12132 2.12132 
+C 2.683901 1.55874 3 0.795609 3 0 
+C 3 -0.795609 2.683901 -1.55874 2.12132 -2.12132 
+C 1.55874 -2.683901 0.795609 -3 0 -3 
+C -0.795609 -3 -1.55874 -2.683901 -2.12132 -2.12132 
+C -2.683901 -1.55874 -3 -0.795609 -3 0 
+C -3 0.795609 -2.683901 1.55874 -2.12132 2.12132 
+C -1.55874 2.683901 -0.795609 3 0 3 
+z
+" style="stroke: #2a78d6"/>
+    </defs>
+    <g clip-path="url(#p9e7951beca)">
+     <use xlink:href="#meab8094c9a" x="47.92682" y="198.013636" style="fill: #2a78d6; stroke: #2a78d6"/>
+     <use xlink:href="#meab8094c9a" x="84.436601" y="159.813803" style="fill: #2a78d6; stroke: #2a78d6"/>
+     <use xlink:href="#meab8094c9a" x="120.946382" y="123.345912" style="fill: #2a78d6; stroke: #2a78d6"/>
+    </g>
+   </g>
+   <g id="line2d_23">
+    <path d="M 47.92682 198.013636 
+L 84.436601 158.04595 
+L 120.946382 119.31391 
+" clip-path="url(#p9e7951beca)" style="fill: none; stroke: #eb6834; stroke-width: 1.2; stroke-linecap: square"/>
+    <defs>
+     <path id="ma03c080862" d="M -3 3 
+L 3 3 
+L 3 -3 
+L -3 -3 
+z
+" style="stroke: #eb6834; stroke-linejoin: miter"/>
+    </defs>
+    <g clip-path="url(#p9e7951beca)">
+     <use xlink:href="#ma03c080862" x="47.92682" y="198.013636" style="fill: #eb6834; stroke: #eb6834; stroke-linejoin: miter"/>
+     <use xlink:href="#ma03c080862" x="84.436601" y="158.04595" style="fill: #eb6834; stroke: #eb6834; stroke-linejoin: miter"/>
+     <use xlink:href="#ma03c080862" x="120.946382" y="119.31391" style="fill: #eb6834; stroke: #eb6834; stroke-linejoin: miter"/>
+    </g>
+   </g>
+   <g id="line2d_24">
+    <path d="M 47.92682 198.013636 
+L 84.436601 155.431434 
+L 120.946382 112.84448 
+" clip-path="url(#p9e7951beca)" style="fill: none; stroke: #1baf7a; stroke-width: 1.2; stroke-linecap: square"/>
+    <defs>
+     <path id="m3d6c54faf0" d="M 0 -3 
+L -3 3 
+L 3 3 
+z
+" style="stroke: #1baf7a; stroke-linejoin: miter"/>
+    </defs>
+    <g clip-path="url(#p9e7951beca)">
+     <use xlink:href="#m3d6c54faf0" x="47.92682" y="198.013636" style="fill: #1baf7a; stroke: #1baf7a; stroke-linejoin: miter"/>
+     <use xlink:href="#m3d6c54faf0" x="84.436601" y="155.431434" style="fill: #1baf7a; stroke: #1baf7a; stroke-linejoin: miter"/>
+     <use xlink:href="#m3d6c54faf0" x="120.946382" y="112.84448" style="fill: #1baf7a; stroke: #1baf7a; stroke-linejoin: miter"/>
+    </g>
+   </g>
+   <g id="patch_3">
+    <path d="M 40.037188 207.1 
+L 40.037188 7.2 
+" style="fill: none; stroke: #bdbcb6; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 40.037188 207.1 
+L 213.609101 207.1 
+" style="fill: none; stroke: #bdbcb6; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_13">
+    <!-- 引用（負荷平均 12〜15） -->
+    <g style="fill: #52514e" transform="translate(46.980064 24.234062) scale(0.08 -0.08)">
+     <defs>
+      <path id="IPAexGothic-3d4" d="M 3609 2175 
+Q 3553 663 3406 141 
+Q 3259 -331 2563 -331 
+Q 2069 -331 1475 -269 
+L 1422 225 
+Q 2038 128 2497 128 
+Q 2872 128 2959 453 
+Q 3072 888 3113 1772 
+L 1184 1772 
+Q 1159 1641 1066 1272 
+L 597 1388 
+Q 866 2416 969 3541 
+L 2947 3541 
+L 2947 4506 
+L 634 4506 
+L 634 4916 
+L 3400 4916 
+L 3400 2772 
+L 2947 2772 
+L 2947 3138 
+L 1397 3138 
+Q 1350 2713 1263 2175 
+L 3609 2175 
+z
+M 4941 5013 
+L 5434 5013 
+L 5434 -353 
+L 4941 -353 
+L 4941 5013 
+z
+" transform="scale(0.015625)"/>
+      <path id="IPAexGothic-e51" d="M 5553 4891 
+L 5553 203 
+Q 5553 -53 5456 -169 
+Q 5328 -316 4941 -316 
+Q 4544 -316 4191 -275 
+L 4113 203 
+Q 4516 131 4875 131 
+Q 5106 131 5106 372 
+L 5106 1625 
+L 3441 1625 
+L 3441 -103 
+L 3000 -103 
+L 3000 1625 
+L 1469 1625 
+Q 1441 234 816 -488 
+L 459 -134 
+Q 1022 466 1022 1831 
+L 1022 4891 
+L 5553 4891 
+z
+M 1475 4500 
+L 1475 3469 
+L 3000 3469 
+L 3000 4500 
+L 1475 4500 
+z
+M 1475 3084 
+L 1475 2009 
+L 3000 2009 
+L 3000 3084 
+L 1475 3084 
+z
+M 5106 2009 
+L 5106 3084 
+L 3441 3084 
+L 3441 2009 
+L 5106 2009 
+z
+M 5106 3469 
+L 5106 4500 
+L 3441 4500 
+L 3441 3469 
+L 5106 3469 
+z
+" transform="scale(0.015625)"/>
+      <path id="IPAexGothic-cf1" d="M 3897 3803 
+L 5356 3803 
+L 5356 716 
+L 1363 716 
+L 1363 3356 
+Q 1122 3144 716 2875 
+L 409 3222 
+Q 1725 4066 2309 5316 
+L 2772 5228 
+Q 2706 5100 2578 4856 
+L 4338 4856 
+L 4588 4684 
+Q 4225 4169 3897 3803 
+z
+M 3359 3803 
+Q 3666 4138 3897 4472 
+L 2347 4472 
+Q 2184 4213 1822 3803 
+L 3359 3803 
+z
+M 1816 3419 
+L 1816 2894 
+L 4903 2894 
+L 4903 3419 
+L 1816 3419 
+z
+M 1816 2534 
+L 1816 2003 
+L 4903 2003 
+L 4903 2534 
+L 1816 2534 
+z
+M 1816 1638 
+L 1816 1100 
+L 4903 1100 
+L 4903 1638 
+L 1816 1638 
+z
+M 575 -97 
+Q 1625 153 2438 684 
+L 2828 416 
+Q 2028 -159 878 -513 
+L 575 -97 
+z
+M 5606 -416 
+Q 4575 109 3750 397 
+L 4116 684 
+Q 4988 419 5991 -13 
+L 5606 -416 
+z
+" transform="scale(0.015625)"/>
+      <path id="IPAexGothic-46f" d="M 5325 2841 
+L 5325 109 
+Q 5325 -184 5178 -300 
+Q 5044 -397 4728 -397 
+Q 4363 -397 3853 -353 
+L 3775 109 
+Q 4403 31 4653 31 
+Q 4872 31 4872 269 
+L 4872 2841 
+L 1838 2841 
+L 1838 3250 
+L 6053 3250 
+L 6053 2841 
+L 5325 2841 
+z
+M 1991 4594 
+L 1991 5309 
+L 2444 5309 
+L 2444 4594 
+L 3925 4594 
+L 3925 5309 
+L 4372 5309 
+L 4372 4594 
+L 5997 4594 
+L 5997 4191 
+L 4372 4191 
+L 4372 3666 
+L 3925 3666 
+L 3925 4191 
+L 2444 4191 
+L 2444 3666 
+L 1991 3666 
+L 1991 4191 
+L 409 4191 
+L 409 4594 
+L 1991 4594 
+z
+M 1575 2847 
+L 1575 -447 
+L 1122 -447 
+L 1122 2100 
+Q 841 1706 494 1356 
+L 250 1728 
+Q 1084 2522 1516 3834 
+L 1931 3694 
+Q 1775 3231 1575 2847 
+z
+M 4178 2259 
+L 4178 703 
+L 2631 703 
+L 2631 384 
+L 2213 384 
+L 2213 2259 
+L 4178 2259 
+z
+M 2631 1888 
+L 2631 1075 
+L 3753 1075 
+L 3753 1888 
+L 2631 1888 
+z
+" transform="scale(0.015625)"/>
+      <path id="IPAexGothic-d25" d="M 3422 4428 
+L 3422 1941 
+L 6084 1941 
+L 6084 1513 
+L 3422 1513 
+L 3422 -447 
+L 2934 -447 
+L 2934 1513 
+L 322 1513 
+L 322 1941 
+L 2934 1941 
+L 2934 4428 
+L 641 4428 
+L 641 4856 
+L 5763 4856 
+L 5763 4428 
+L 3422 4428 
+z
+M 1728 2278 
+Q 1488 3094 1081 3859 
+L 1544 4038 
+Q 1875 3422 2222 2472 
+L 1728 2278 
+z
+M 4134 2425 
+Q 4509 3138 4813 4128 
+L 5306 3944 
+Q 4984 3006 4569 2228 
+L 4134 2425 
+z
+" transform="scale(0.015625)"/>
+      <path id="IPAexGothic-5df" d="M 1206 3794 
+L 1206 5144 
+L 1659 5144 
+L 1659 3794 
+L 2369 3794 
+L 2369 3372 
+L 1659 3372 
+L 1659 1325 
+Q 2078 1513 2484 1722 
+L 2566 1313 
+Q 1556 775 559 397 
+L 334 838 
+Q 803 975 1206 1138 
+L 1206 3372 
+L 413 3372 
+L 413 3794 
+L 1206 3794 
+z
+M 3475 4244 
+L 5844 4244 
+Q 5834 1131 5619 184 
+Q 5494 -366 4838 -366 
+Q 4369 -366 3859 -306 
+L 3769 184 
+Q 4241 88 4731 88 
+Q 5059 88 5147 306 
+Q 5359 919 5369 3828 
+L 3316 3828 
+Q 3013 3119 2466 2472 
+L 2150 2828 
+Q 2944 3788 3259 5263 
+L 3719 5147 
+Q 3619 4663 3475 4244 
+z
+M 2975 2847 
+L 4678 2847 
+L 4678 2431 
+L 2975 2431 
+L 2975 2847 
+z
+M 2559 1044 
+Q 3747 1338 4838 1797 
+L 4891 1388 
+Q 3831 891 2766 588 
+L 2559 1044 
+z
+" transform="scale(0.015625)"/>
+      <path id="IPAexGothic-1af" d="M 678 2591 
+Q 1259 3116 2022 3116 
+Q 2559 3116 3359 2603 
+Q 4019 2188 4353 2188 
+Q 5056 2188 5722 2853 
+L 5722 2259 
+Q 5141 1734 4378 1734 
+Q 3806 1734 3041 2234 
+Q 2381 2663 2041 2663 
+Q 1344 2663 678 1997 
+L 678 2591 
+z
+" transform="scale(0.015625)"/>
+      <path id="IPAexGothic-18" d="M 1178 2603 
+Q 1634 2963 2172 2963 
+Q 2816 2963 3241 2528 
+Q 3638 2113 3638 1497 
+Q 3638 938 3297 513 
+Q 2869 -31 2031 -31 
+Q 959 -31 469 784 
+L 938 1028 
+Q 1309 434 2013 434 
+Q 2466 434 2769 716 
+Q 3081 1013 3081 1503 
+Q 3081 1966 2806 2241 
+Q 2519 2528 2056 2528 
+Q 1406 2528 1072 2028 
+L 591 2091 
+L 884 4634 
+L 3406 4634 
+L 3406 4153 
+L 1341 4153 
+L 1134 2603 
+L 1178 2603 
+z
+" transform="scale(0.015625)"/>
+     </defs>
+     <use xlink:href="#IPAexGothic-3d4"/>
+     <use xlink:href="#IPAexGothic-e51" transform="translate(100 0)"/>
+     <use xlink:href="#IPAexGothic-1b8" transform="translate(200 0)"/>
+     <use xlink:href="#IPAexGothic-cf1" transform="translate(300 0)"/>
+     <use xlink:href="#IPAexGothic-46f" transform="translate(400 0)"/>
+     <use xlink:href="#IPAexGothic-d25" transform="translate(500 0)"/>
+     <use xlink:href="#IPAexGothic-5df" transform="translate(600 0)"/>
+     <use xlink:href="#IPAexGothic-3" transform="translate(700 0)"/>
+     <use xlink:href="#IPAexGothic-14" transform="translate(727 0)"/>
+     <use xlink:href="#IPAexGothic-15" transform="translate(789.984375 0)"/>
+     <use xlink:href="#IPAexGothic-1af" transform="translate(852.96875 0)"/>
+     <use xlink:href="#IPAexGothic-14" transform="translate(952.96875 0)"/>
+     <use xlink:href="#IPAexGothic-18" transform="translate(1015.953125 0)"/>
+     <use xlink:href="#IPAexGothic-1b9" transform="translate(1078.9375 0)"/>
+    </g>
+   </g>
+   <g id="legend_1">
+    <g id="line2d_25">
+     <path d="M 109.749335 163.074121 
+L 117.249335 163.074121 
+L 124.749335 163.074121 
+" style="fill: none; stroke-dasharray: 3.33,1.44; stroke-dashoffset: 0; stroke: #52514e; stroke-width: 0.9"/>
+    </g>
+    <g id="text_14">
+     <!-- 理想 -->
+     <g transform="translate(130.749335 165.699121) scale(0.075 -0.075)">
+      <defs>
+       <path id="IPAexGothic-e7d" d="M 1541 4397 
+L 1541 3084 
+L 2219 3084 
+L 2219 2688 
+L 1541 2688 
+L 1541 1247 
+Q 1919 1356 2397 1522 
+L 2431 1144 
+Q 1353 713 434 472 
+L 263 909 
+Q 763 1025 1113 1119 
+L 1113 2688 
+L 441 2688 
+L 441 3084 
+L 1113 3084 
+L 1113 4397 
+L 369 4397 
+L 369 4800 
+L 2347 4800 
+L 2347 4397 
+L 1541 4397 
+z
+M 5691 4991 
+L 5691 2106 
+L 4378 2106 
+L 4378 1375 
+L 5825 1375 
+L 5825 984 
+L 4378 984 
+L 4378 206 
+L 6081 206 
+L 6081 -191 
+L 2150 -191 
+L 2150 206 
+L 3944 206 
+L 3944 984 
+L 2559 984 
+L 2559 1375 
+L 3944 1375 
+L 3944 2106 
+L 2675 2106 
+L 2675 4991 
+L 5691 4991 
+z
+M 3091 4606 
+L 3091 3750 
+L 3956 3750 
+L 3956 4606 
+L 3091 4606 
+z
+M 3091 3378 
+L 3091 2491 
+L 3956 2491 
+L 3956 3378 
+L 3091 3378 
+z
+M 5275 2491 
+L 5275 3378 
+L 4366 3378 
+L 4366 2491 
+L 5275 2491 
+z
+M 5275 3750 
+L 5275 4606 
+L 4366 4606 
+L 4366 3750 
+L 5275 3750 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-9f3" d="M 1516 3450 
+Q 1116 2650 531 2056 
+L 269 2466 
+Q 1000 3097 1406 3981 
+L 434 3981 
+L 434 4366 
+L 1516 4366 
+L 1516 5313 
+L 1950 5313 
+L 1950 4366 
+L 2947 4366 
+L 2947 3981 
+L 1950 3981 
+L 1950 3681 
+Q 2388 3422 2969 2963 
+L 2719 2553 
+Q 2409 2891 1950 3231 
+L 1950 1722 
+L 1516 1722 
+L 1516 3450 
+z
+M 5606 4978 
+L 5606 1869 
+L 3181 1869 
+L 3181 4978 
+L 5606 4978 
+z
+M 3603 4606 
+L 3603 4078 
+L 5184 4078 
+L 5184 4606 
+L 3603 4606 
+z
+M 3603 3719 
+L 3603 3188 
+L 5184 3188 
+L 5184 3719 
+L 3603 3719 
+z
+M 3603 2822 
+L 3603 2241 
+L 5184 2241 
+L 5184 2822 
+L 3603 2822 
+z
+M 434 63 
+Q 906 603 1184 1394 
+L 1600 1234 
+Q 1300 350 813 -269 
+L 434 63 
+z
+M 2003 1434 
+L 2472 1434 
+L 2472 331 
+Q 2472 150 2606 119 
+Q 2766 88 3328 88 
+Q 3728 88 4059 119 
+Q 4275 147 4322 288 
+Q 4372 481 4372 800 
+L 4828 647 
+Q 4800 25 4634 -150 
+Q 4463 -341 3350 -341 
+Q 2456 -341 2253 -263 
+Q 2003 -166 2003 172 
+L 2003 1434 
+z
+M 3525 556 
+Q 3197 1103 2834 1503 
+L 3200 1709 
+Q 3563 1366 3916 794 
+L 3525 556 
+z
+M 5684 -56 
+Q 5125 753 4538 1288 
+L 4897 1528 
+Q 5544 972 6081 275 
+L 5684 -56 
+z
+" transform="scale(0.015625)"/>
+      </defs>
+      <use xlink:href="#IPAexGothic-e7d"/>
+      <use xlink:href="#IPAexGothic-9f3" transform="translate(100 0)"/>
+     </g>
+    </g>
+    <g id="line2d_26">
+     <path d="M 109.749335 174.324121 
+L 117.249335 174.324121 
+L 124.749335 174.324121 
+" style="fill: none; stroke: #2a78d6; stroke-width: 1.2; stroke-linecap: square"/>
+     <g>
+      <use xlink:href="#meab8094c9a" x="117.249335" y="174.324121" style="fill: #2a78d6; stroke: #2a78d6"/>
+     </g>
+    </g>
+    <g id="text_15">
+     <!-- パネル法の係数表 -->
+     <g transform="translate(130.749335 176.949121) scale(0.075 -0.075)">
+      <defs>
+       <path id="IPAexGothic-2e3" d="M 403 897 
+Q 1447 2063 1947 3878 
+L 2472 3694 
+Q 1913 1772 872 538 
+L 403 897 
+z
+M 5416 672 
+Q 4669 2269 3659 3719 
+L 4122 3963 
+Q 5025 2728 5931 1019 
+L 5416 672 
+z
+M 5228 5234 
+Q 5538 5234 5750 5000 
+Q 5931 4797 5931 4531 
+Q 5931 4219 5697 4006 
+Q 5497 3822 5228 3822 
+Q 4916 3822 4703 4056 
+Q 4519 4259 4519 4531 
+Q 4519 4841 4753 5050 
+Q 4956 5234 5228 5234 
+z
+M 5228 4953 
+Q 5038 4953 4909 4813 
+Q 4800 4691 4800 4531 
+Q 4800 4341 4941 4213 
+Q 5063 4103 5228 4103 
+Q 5413 4103 5541 4244 
+Q 5650 4366 5650 4531 
+Q 5650 4716 5509 4844 
+Q 5388 4953 5228 4953 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-2df" d="M 1288 3834 
+L 4803 3834 
+L 5066 3559 
+Q 4419 2813 3466 2134 
+L 3466 -294 
+L 2953 -294 
+L 2953 1800 
+Q 1963 1203 1056 891 
+L 731 1328 
+Q 1797 1631 2844 2281 
+Q 3675 2794 4253 3381 
+L 1288 3381 
+L 1288 3834 
+z
+M 3669 4031 
+Q 3094 4459 2291 4850 
+L 2572 5222 
+Q 3334 4884 4000 4428 
+L 3669 4031 
+z
+M 5441 838 
+Q 4781 1413 3859 1966 
+L 4159 2316 
+Q 5078 1819 5825 1247 
+L 5441 838 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-2fd" d="M 353 331 
+Q 1313 994 1544 2022 
+Q 1684 2650 1684 4397 
+L 2203 4397 
+L 2203 4153 
+L 2203 4116 
+Q 2203 2259 1934 1491 
+Q 1619 588 744 -38 
+L 353 331 
+z
+M 3125 4666 
+L 3650 4666 
+L 3650 769 
+Q 4875 1488 5672 2734 
+L 6000 2278 
+Q 5075 966 3516 63 
+L 3125 359 
+L 3125 4666 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-d65" d="M 3853 2175 
+L 3847 2144 
+Q 3500 1134 3109 384 
+L 3078 331 
+Q 3663 372 4444 466 
+L 5025 538 
+Q 4722 1006 4341 1478 
+L 4719 1688 
+Q 5372 928 5978 -78 
+L 5575 -384 
+Q 5353 16 5244 184 
+Q 3900 -56 2003 -219 
+L 1869 256 
+Q 2147 266 2578 294 
+Q 3125 1406 3366 2175 
+L 1838 2175 
+L 1838 2578 
+L 3628 2578 
+L 3628 3738 
+L 2200 3738 
+L 2200 4147 
+L 3628 4147 
+L 3628 5216 
+L 4097 5216 
+L 4097 4147 
+L 5653 4147 
+L 5653 3738 
+L 4097 3738 
+L 4097 2578 
+L 6016 2578 
+L 6016 2175 
+L 3853 2175 
+z
+M 372 6 
+Q 981 797 1472 1913 
+L 1806 1550 
+Q 1294 378 750 -403 
+L 372 6 
+z
+M 1409 2394 
+Q 931 2928 469 3231 
+L 775 3597 
+Q 1275 3259 1747 2778 
+L 1409 2394 
+z
+M 1613 3847 
+Q 1188 4338 691 4703 
+L 1000 5056 
+Q 1503 4709 1934 4238 
+L 1613 3847 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-28d" d="M 3119 469 
+Q 5275 766 5275 2425 
+Q 5275 3453 4413 3925 
+Q 4041 4116 3547 4159 
+Q 3394 2525 2850 1400 
+Q 2322 306 1722 306 
+Q 1384 306 1084 666 
+Q 609 1244 609 2003 
+Q 609 3025 1397 3794 
+Q 2184 4563 3431 4563 
+Q 4306 4563 4928 4122 
+Q 5813 3506 5813 2425 
+Q 5813 438 3431 6 
+L 3119 469 
+z
+M 3053 4147 
+Q 2378 4044 1891 3641 
+Q 1097 2981 1097 1991 
+Q 1097 1366 1434 978 
+Q 1581 813 1719 813 
+Q 2022 813 2416 1625 
+Q 2909 2638 3053 4147 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-624" d="M 3672 2763 
+Q 4203 3306 4741 4013 
+L 5131 3750 
+Q 4428 2884 3641 2194 
+L 4288 2219 
+Q 4478 2228 4819 2247 
+Q 5084 2259 5197 2266 
+Q 5016 2553 4741 2891 
+L 5094 3097 
+Q 5569 2553 5984 1822 
+L 5600 1547 
+Q 5478 1791 5394 1938 
+Q 4747 1866 4050 1828 
+L 4050 -450 
+L 3603 -450 
+L 3603 1803 
+L 3066 1778 
+Q 2728 1759 2028 1741 
+L 1888 2175 
+L 2003 2175 
+L 2175 2175 
+L 2450 2181 
+L 3066 2181 
+L 3103 2219 
+Q 3266 2363 3372 2469 
+Q 2813 3084 2247 3556 
+L 2572 3884 
+Q 2888 3600 2919 3569 
+Q 3309 3963 3659 4472 
+Q 2938 4384 2234 4338 
+L 2059 4747 
+Q 3884 4844 5266 5163 
+L 5619 4784 
+Q 4719 4597 3794 4484 
+L 4106 4269 
+Q 3725 3781 3297 3372 
+L 3206 3281 
+Q 3441 3034 3672 2763 
+z
+M 1578 3675 
+L 1578 -447 
+L 1125 -447 
+L 1125 2741 
+Q 834 2247 544 1856 
+L 294 2253 
+Q 1213 3503 1603 5241 
+L 2044 5141 
+Q 1841 4322 1578 3675 
+z
+M 1875 122 
+Q 2391 684 2700 1441 
+L 3116 1253 
+Q 2794 447 2241 -206 
+L 1875 122 
+z
+M 5447 -72 
+Q 5009 716 4478 1313 
+L 4844 1544 
+Q 5453 934 5856 244 
+L 5447 -72 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-950" d="M 2847 1553 
+Q 2741 1006 2425 534 
+Q 2625 441 3091 203 
+L 2809 -188 
+Q 2541 0 2144 209 
+Q 1569 -291 703 -500 
+L 422 -125 
+Q 1263 19 1747 406 
+Q 1222 650 734 816 
+Q 975 1172 1147 1503 
+L 1172 1553 
+L 359 1553 
+L 359 1925 
+L 1344 1925 
+Q 1406 2066 1569 2475 
+L 1691 2450 
+L 1691 3372 
+Q 1250 2738 550 2303 
+L 275 2663 
+Q 1019 3013 1528 3641 
+L 378 3641 
+L 378 4006 
+L 1691 4006 
+L 1691 5313 
+L 2113 5313 
+L 2113 4006 
+L 3297 4006 
+L 3297 3641 
+L 2113 3641 
+L 2113 3513 
+Q 2659 3291 3175 2963 
+L 2956 2584 
+Q 2553 2922 2113 3159 
+L 2113 2372 
+L 1966 2372 
+Q 1928 2288 1872 2141 
+Q 1806 1975 1784 1925 
+L 3378 1925 
+L 3378 1553 
+L 2847 1553 
+z
+M 2419 1553 
+L 1613 1553 
+Q 1478 1269 1313 997 
+Q 1559 909 2047 703 
+Q 2313 1047 2419 1553 
+z
+M 4363 1163 
+Q 3953 1781 3738 2638 
+Q 3575 2281 3428 2016 
+L 3103 2406 
+Q 3675 3444 3916 5291 
+L 4363 5200 
+Q 4284 4666 4197 4197 
+L 6009 4197 
+L 6009 3775 
+L 5503 3775 
+Q 5397 2275 4869 1191 
+Q 5419 503 6144 75 
+L 5822 -378 
+Q 5188 106 4631 788 
+Q 4113 34 3341 -463 
+L 3031 -78 
+Q 3888 406 4363 1163 
+z
+M 4588 1594 
+Q 4938 2388 5059 3775 
+L 4100 3775 
+Q 4041 3519 3972 3288 
+Q 3981 3250 3991 3194 
+Q 4175 2256 4588 1594 
+z
+M 1003 4116 
+Q 878 4544 638 4934 
+L 1053 5094 
+Q 1247 4788 1438 4269 
+L 1003 4116 
+z
+M 2316 4269 
+Q 2550 4688 2688 5131 
+L 3128 4997 
+Q 2966 4588 2675 4128 
+L 2316 4269 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-cc5" d="M 3209 2350 
+Q 2856 1944 2328 1563 
+L 2328 288 
+Q 2975 438 3756 691 
+L 3763 275 
+Q 2534 -163 1184 -447 
+L 978 13 
+Q 1566 119 1819 175 
+L 1875 188 
+L 1875 1275 
+Q 1306 941 506 666 
+L 219 1056 
+Q 1813 1509 2675 2356 
+L 384 2356 
+L 384 2753 
+L 2978 2753 
+L 2978 3309 
+L 959 3309 
+L 959 3694 
+L 2978 3694 
+L 2978 4219 
+L 641 4219 
+L 641 4603 
+L 2978 4603 
+L 2978 5313 
+L 3431 5313 
+L 3431 4603 
+L 5759 4603 
+L 5759 4219 
+L 3431 4219 
+L 3431 3694 
+L 5434 3694 
+L 5434 3309 
+L 3431 3309 
+L 3431 2753 
+L 6016 2753 
+L 6016 2356 
+L 3634 2356 
+Q 3863 1838 4244 1356 
+Q 4781 1756 5166 2191 
+L 5588 1894 
+Q 5084 1419 4525 1056 
+Q 5150 459 6106 66 
+L 5734 -356 
+Q 3850 575 3209 2350 
+z
+" transform="scale(0.015625)"/>
+      </defs>
+      <use xlink:href="#IPAexGothic-2e3"/>
+      <use xlink:href="#IPAexGothic-2df" transform="translate(100 0)"/>
+      <use xlink:href="#IPAexGothic-2fd" transform="translate(200 0)"/>
+      <use xlink:href="#IPAexGothic-d65" transform="translate(300 0)"/>
+      <use xlink:href="#IPAexGothic-28d" transform="translate(400 0)"/>
+      <use xlink:href="#IPAexGothic-624" transform="translate(500 0)"/>
+      <use xlink:href="#IPAexGothic-950" transform="translate(600 0)"/>
+      <use xlink:href="#IPAexGothic-cc5" transform="translate(700 0)"/>
+     </g>
+    </g>
+    <g id="line2d_27">
+     <path d="M 109.749335 185.574121 
+L 117.249335 185.574121 
+L 124.749335 185.574121 
+" style="fill: none; stroke: #eb6834; stroke-width: 1.2; stroke-linecap: square"/>
+     <g>
+      <use xlink:href="#ma03c080862" x="117.249335" y="185.574121" style="fill: #eb6834; stroke: #eb6834; stroke-linejoin: miter"/>
+     </g>
+    </g>
+    <g id="text_16">
+     <!-- 風の格子（rk4） -->
+     <g transform="translate(130.749335 188.199121) scale(0.075 -0.075)">
+      <defs>
+       <path id="IPAexGothic-cff" d="M 2881 3053 
+L 2881 3616 
+L 2844 3609 
+Q 2356 3563 1806 3513 
+L 1613 3891 
+Q 3066 3959 4188 4231 
+L 4513 3872 
+Q 3925 3750 3272 3663 
+L 3272 3053 
+L 4328 3053 
+L 4328 1559 
+L 3272 1559 
+L 3272 563 
+Q 3450 588 3722 628 
+Q 3906 653 3963 663 
+L 4059 681 
+Q 3869 1003 3766 1156 
+L 4116 1328 
+Q 4534 759 4897 38 
+L 4513 -213 
+Q 4372 106 4231 356 
+Q 2984 81 1588 -72 
+L 1447 381 
+Q 2331 450 2881 516 
+L 2881 1559 
+L 2259 1559 
+L 2259 1206 
+L 1850 1206 
+L 1850 3053 
+L 2881 3053 
+z
+M 2881 2688 
+L 2259 2688 
+L 2259 1925 
+L 2881 1925 
+L 2881 2688 
+z
+M 3272 2688 
+L 3272 1925 
+L 3919 1925 
+L 3919 2688 
+L 3272 2688 
+z
+M 5216 4984 
+L 5216 3238 
+Q 5216 1472 5588 528 
+Q 5663 331 5691 331 
+Q 5766 331 5825 1313 
+L 6209 941 
+Q 6072 -378 5753 -378 
+Q 5509 -378 5209 250 
+Q 4763 1181 4763 3422 
+L 4763 4575 
+L 1438 4575 
+L 1438 2981 
+Q 1438 1678 1272 934 
+Q 1100 178 594 -500 
+L 256 -116 
+Q 744 528 888 1381 
+Q 984 1978 984 2981 
+L 984 4984 
+L 5216 4984 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-4be" d="M 1281 2650 
+Q 978 1566 500 806 
+L 231 1269 
+Q 863 2141 1228 3584 
+L 366 3584 
+L 366 3988 
+L 1281 3988 
+L 1281 5306 
+L 1716 5306 
+L 1716 3988 
+L 2534 3988 
+L 2534 3584 
+L 1716 3584 
+L 1716 3072 
+Q 2166 2719 2572 2331 
+L 2328 1953 
+Q 2059 2288 1716 2625 
+L 1716 -447 
+L 1281 -447 
+L 1281 2650 
+z
+M 2938 1747 
+Q 2716 1613 2516 1509 
+L 2247 1841 
+Q 3247 2341 3959 3078 
+Q 3669 3369 3353 3841 
+Q 3028 3344 2638 2969 
+L 2356 3281 
+Q 3213 4131 3538 5300 
+L 3953 5184 
+Q 3834 4813 3831 4806 
+L 5247 4806 
+L 5478 4606 
+Q 5016 3650 4531 3091 
+Q 5238 2509 6131 2144 
+L 5838 1731 
+Q 5656 1819 5516 1894 
+L 5459 1925 
+L 5459 -447 
+L 5019 -447 
+L 5019 -128 
+L 3378 -128 
+L 3378 -447 
+L 2938 -447 
+L 2938 1747 
+z
+M 3225 1931 
+L 5453 1931 
+L 5325 2000 
+Q 4756 2328 4263 2781 
+Q 3906 2400 3225 1931 
+z
+M 5019 1547 
+L 3378 1547 
+L 3378 263 
+L 5019 263 
+L 5019 1547 
+z
+M 3672 4422 
+Q 3625 4331 3556 4184 
+Q 3825 3781 4225 3372 
+Q 4588 3809 4903 4422 
+L 3672 4422 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-7b6" d="M 3481 3263 
+L 3481 2566 
+L 5938 2566 
+L 5938 2125 
+L 3519 2125 
+L 3519 206 
+Q 3519 -56 3425 -172 
+Q 3306 -325 2897 -325 
+Q 2569 -325 1944 -269 
+L 1847 263 
+Q 2409 181 2763 181 
+Q 3025 181 3025 416 
+L 3025 2125 
+L 453 2125 
+L 453 2566 
+L 2988 2566 
+L 2988 3488 
+Q 3784 3844 4509 4366 
+L 1113 4366 
+L 1113 4794 
+L 5150 4794 
+L 5431 4500 
+Q 4466 3788 3481 3263 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-4e" d="M 3244 63 
+L 2578 63 
+L 1484 1613 
+L 1119 1259 
+L 1119 63 
+L 581 63 
+L 581 4794 
+L 1119 4794 
+L 1119 1766 
+L 2463 3250 
+L 3153 3250 
+L 1828 1925 
+L 3244 63 
+z
+" transform="scale(0.015625)"/>
+      </defs>
+      <use xlink:href="#IPAexGothic-cff"/>
+      <use xlink:href="#IPAexGothic-28d" transform="translate(100 0)"/>
+      <use xlink:href="#IPAexGothic-4be" transform="translate(200 0)"/>
+      <use xlink:href="#IPAexGothic-7b6" transform="translate(300 0)"/>
+      <use xlink:href="#IPAexGothic-1b8" transform="translate(400 0)"/>
+      <use xlink:href="#IPAexGothic-55" transform="translate(500 0)"/>
+      <use xlink:href="#IPAexGothic-4e" transform="translate(537.015625 0)"/>
+      <use xlink:href="#IPAexGothic-17" transform="translate(588.828125 0)"/>
+      <use xlink:href="#IPAexGothic-1b9" transform="translate(651.8125 0)"/>
+     </g>
+    </g>
+    <g id="line2d_28">
+     <path d="M 109.749335 196.824121 
+L 117.249335 196.824121 
+L 124.749335 196.824121 
+" style="fill: none; stroke: #1baf7a; stroke-width: 1.2; stroke-linecap: square"/>
+     <g>
+      <use xlink:href="#m3d6c54faf0" x="117.249335" y="196.824121" style="fill: #1baf7a; stroke: #1baf7a; stroke-linejoin: miter"/>
+     </g>
+    </g>
+    <g id="text_17">
+     <!-- モンテカルロ（rk45） -->
+     <g transform="translate(130.749335 199.449121) scale(0.075 -0.075)">
+      <defs>
+       <path id="IPAexGothic-2f4" d="M 1216 4409 
+L 5147 4409 
+L 5147 3950 
+L 3053 3950 
+L 3053 2797 
+L 5644 2797 
+L 5644 2328 
+L 3053 2328 
+L 3053 972 
+Q 3053 669 3272 600 
+Q 3453 544 4013 544 
+Q 4556 544 5269 600 
+L 5269 97 
+Q 4684 50 4147 50 
+Q 3025 50 2753 250 
+Q 2541 403 2541 825 
+L 2541 2328 
+L 744 2328 
+L 744 2797 
+L 2541 2797 
+L 2541 3950 
+L 1216 3950 
+L 1216 4409 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-305" d="M 2444 3084 
+Q 1816 3656 1056 4084 
+L 1381 4519 
+Q 2063 4191 2816 3559 
+L 2444 3084 
+z
+M 1100 609 
+Q 3984 1106 5216 3828 
+L 5619 3469 
+Q 4413 794 1434 103 
+L 1100 609 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-2d8" d="M 563 3072 
+L 5741 3072 
+L 5741 2613 
+L 3578 2613 
+Q 3538 1516 3134 872 
+Q 2688 156 1663 -256 
+L 1313 156 
+Q 2338 538 2713 1166 
+Q 3003 1644 3034 2613 
+L 563 2613 
+L 563 3072 
+z
+M 1406 4588 
+L 4941 4588 
+L 4941 4128 
+L 1406 4128 
+L 1406 4588 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-2bd" d="M 2734 4981 
+L 3247 4981 
+L 3247 3694 
+L 5250 3694 
+L 5250 3491 
+L 5250 3425 
+Q 5250 1334 5019 500 
+Q 4856 -84 4297 -84 
+Q 3788 -84 3247 172 
+L 3228 731 
+Q 3859 441 4200 441 
+Q 4484 441 4553 763 
+Q 4706 1478 4738 3234 
+L 3206 3234 
+Q 3025 906 1159 -134 
+L 769 263 
+Q 2519 1134 2700 3209 
+L 916 3209 
+L 916 3669 
+L 2734 3669 
+L 2734 4981 
+z
+" transform="scale(0.015625)"/>
+       <path id="IPAexGothic-2ff" d="M 1147 4269 
+L 5250 4269 
+L 5250 172 
+L 4725 172 
+L 4725 569 
+L 1672 569 
+L 1672 172 
+L 1147 172 
+L 1147 4269 
+z
+M 1672 3781 
+L 1672 1063 
+L 4725 1063 
+L 4725 3781 
+L 1672 3781 
+z
+" transform="scale(0.015625)"/>
+      </defs>
+      <use xlink:href="#IPAexGothic-2f4"/>
+      <use xlink:href="#IPAexGothic-305" transform="translate(100 0)"/>
+      <use xlink:href="#IPAexGothic-2d8" transform="translate(200 0)"/>
+      <use xlink:href="#IPAexGothic-2bd" transform="translate(300 0)"/>
+      <use xlink:href="#IPAexGothic-2fd" transform="translate(400 0)"/>
+      <use xlink:href="#IPAexGothic-2ff" transform="translate(500 0)"/>
+      <use xlink:href="#IPAexGothic-1b8" transform="translate(600 0)"/>
+      <use xlink:href="#IPAexGothic-55" transform="translate(700 0)"/>
+      <use xlink:href="#IPAexGothic-4e" transform="translate(737.015625 0)"/>
+      <use xlink:href="#IPAexGothic-17" transform="translate(788.828125 0)"/>
+      <use xlink:href="#IPAexGothic-18" transform="translate(851.8125 0)"/>
+      <use xlink:href="#IPAexGothic-1b9" transform="translate(914.796875 0)"/>
+     </g>
+    </g>
+   </g>
+  </g>
+  <g id="axes_2">
+   <g id="patch_5">
+    <path d="M 227.909101 207.1 
+L 401.481014 207.1 
+L 401.481014 7.2 
+L 227.909101 7.2 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_3">
+    <g id="xtick_6">
+     <g id="line2d_29">
+      <path d="M 235.798733 207.1 
+L 235.798733 7.2 
+" clip-path="url(#pc30b50d339)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_30">
+      <g>
+       <use xlink:href="#m2fe56b57bf" x="235.798733" y="207.1" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_18">
+      <!-- 1 -->
+      <g style="fill: #52514e" transform="translate(232.964436 222.018945) scale(0.09 -0.09)">
+       <use xlink:href="#IPAexGothic-14"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_7">
+     <g id="line2d_31">
+      <path d="M 272.308514 207.1 
+L 272.308514 7.2 
+" clip-path="url(#pc30b50d339)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_32">
+      <g>
+       <use xlink:href="#m2fe56b57bf" x="272.308514" y="207.1" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_19">
+      <!-- 2 -->
+      <g style="fill: #52514e" transform="translate(269.474217 222.018945) scale(0.09 -0.09)">
+       <use xlink:href="#IPAexGothic-15"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_8">
+     <g id="line2d_33">
+      <path d="M 308.818295 207.1 
+L 308.818295 7.2 
+" clip-path="url(#pc30b50d339)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_34">
+      <g>
+       <use xlink:href="#m2fe56b57bf" x="308.818295" y="207.1" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_20">
+      <!-- 4 -->
+      <g style="fill: #52514e" transform="translate(305.983999 222.018945) scale(0.09 -0.09)">
+       <use xlink:href="#IPAexGothic-17"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_9">
+     <g id="line2d_35">
+      <path d="M 345.328076 207.1 
+L 345.328076 7.2 
+" clip-path="url(#pc30b50d339)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_36">
+      <g>
+       <use xlink:href="#m2fe56b57bf" x="345.328076" y="207.1" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_21">
+      <!-- 8 -->
+      <g style="fill: #52514e" transform="translate(342.49378 222.018945) scale(0.09 -0.09)">
+       <use xlink:href="#IPAexGothic-1b"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_10">
+     <g id="line2d_37">
+      <path d="M 393.591382 207.1 
+L 393.591382 7.2 
+" clip-path="url(#pc30b50d339)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_38">
+      <g>
+       <use xlink:href="#m2fe56b57bf" x="393.591382" y="207.1" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_22">
+      <!-- 20 -->
+      <g style="fill: #52514e" transform="translate(387.922788 222.018945) scale(0.09 -0.09)">
+       <use xlink:href="#IPAexGothic-15"/>
+       <use xlink:href="#IPAexGothic-13" transform="translate(62.984375 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="text_23">
+     <!-- resources.threads -->
+     <g style="fill: #52514e" transform="translate(270.878065 236.33877) scale(0.105 -0.105)">
+      <use xlink:href="#IPAexGothic-55"/>
+      <use xlink:href="#IPAexGothic-48" transform="translate(37.015625 0)"/>
+      <use xlink:href="#IPAexGothic-56" transform="translate(93.90625 0)"/>
+      <use xlink:href="#IPAexGothic-52" transform="translate(140.09375 0)"/>
+      <use xlink:href="#IPAexGothic-58" transform="translate(200.5 0)"/>
+      <use xlink:href="#IPAexGothic-55" transform="translate(260.90625 0)"/>
+      <use xlink:href="#IPAexGothic-46" transform="translate(297.921875 0)"/>
+      <use xlink:href="#IPAexGothic-48" transform="translate(352.3125 0)"/>
+      <use xlink:href="#IPAexGothic-56" transform="translate(409.203125 0)"/>
+      <use xlink:href="#IPAexGothic-11" transform="translate(455.390625 0)"/>
+      <use xlink:href="#IPAexGothic-57" transform="translate(481.8125 0)"/>
+      <use xlink:href="#IPAexGothic-4b" transform="translate(516.4375 0)"/>
+      <use xlink:href="#IPAexGothic-55" transform="translate(577.125 0)"/>
+      <use xlink:href="#IPAexGothic-48" transform="translate(614.140625 0)"/>
+      <use xlink:href="#IPAexGothic-44" transform="translate(671.03125 0)"/>
+      <use xlink:href="#IPAexGothic-47" transform="translate(726.015625 0)"/>
+      <use xlink:href="#IPAexGothic-56" transform="translate(788.421875 0)"/>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_4">
+    <g id="ytick_6">
+     <g id="line2d_39">
+      <path d="M 227.909101 198.013636 
+L 401.481014 198.013636 
+" clip-path="url(#pc30b50d339)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_40">
+      <g>
+       <use xlink:href="#me3338b0b6d" x="227.909101" y="198.013636" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_7">
+     <g id="line2d_41">
+      <path d="M 227.909101 155.965905 
+L 401.481014 155.965905 
+" clip-path="url(#pc30b50d339)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_42">
+      <g>
+       <use xlink:href="#me3338b0b6d" x="227.909101" y="155.965905" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_8">
+     <g id="line2d_43">
+      <path d="M 227.909101 113.918173 
+L 401.481014 113.918173 
+" clip-path="url(#pc30b50d339)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_44">
+      <g>
+       <use xlink:href="#me3338b0b6d" x="227.909101" y="113.918173" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_9">
+     <g id="line2d_45">
+      <path d="M 227.909101 71.870441 
+L 401.481014 71.870441 
+" clip-path="url(#pc30b50d339)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_46">
+      <g>
+       <use xlink:href="#me3338b0b6d" x="227.909101" y="71.870441" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_10">
+     <g id="line2d_47">
+      <path d="M 227.909101 29.82271 
+L 401.481014 29.82271 
+" clip-path="url(#pc30b50d339)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_48">
+      <g>
+       <use xlink:href="#me3338b0b6d" x="227.909101" y="29.82271" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+    </g>
+   </g>
+   <g id="line2d_49">
+    <path d="M 235.798733 198.013636 
+L 272.308514 155.965905 
+L 308.818295 113.918173 
+L 345.328076 71.870441 
+L 393.591382 16.286364 
+" clip-path="url(#pc30b50d339)" style="fill: none; stroke-dasharray: 3.33,1.44; stroke-dashoffset: 0; stroke: #52514e; stroke-width: 0.9"/>
+   </g>
+   <g id="line2d_50">
+    <path d="M 235.798733 198.013636 
+L 272.308514 159.97703 
+L 308.818295 123.336245 
+L 345.328076 95.336779 
+L 393.591382 85.86662 
+" clip-path="url(#pc30b50d339)" style="fill: none; stroke: #2a78d6; stroke-width: 1.2; stroke-linecap: square"/>
+    <g clip-path="url(#pc30b50d339)">
+     <use xlink:href="#meab8094c9a" x="235.798733" y="198.013636" style="fill: #2a78d6; stroke: #2a78d6"/>
+     <use xlink:href="#meab8094c9a" x="272.308514" y="159.97703" style="fill: #2a78d6; stroke: #2a78d6"/>
+     <use xlink:href="#meab8094c9a" x="308.818295" y="123.336245" style="fill: #2a78d6; stroke: #2a78d6"/>
+     <use xlink:href="#meab8094c9a" x="345.328076" y="95.336779" style="fill: #2a78d6; stroke: #2a78d6"/>
+     <use xlink:href="#meab8094c9a" x="393.591382" y="85.86662" style="fill: #2a78d6; stroke: #2a78d6"/>
+    </g>
+   </g>
+   <g id="line2d_51">
+    <path d="M 235.798733 198.013636 
+L 272.308514 157.80099 
+L 308.818295 119.206987 
+L 345.328076 90.043816 
+L 393.591382 70.303025 
+" clip-path="url(#pc30b50d339)" style="fill: none; stroke: #eb6834; stroke-width: 1.2; stroke-linecap: square"/>
+    <g clip-path="url(#pc30b50d339)">
+     <use xlink:href="#ma03c080862" x="235.798733" y="198.013636" style="fill: #eb6834; stroke: #eb6834; stroke-linejoin: miter"/>
+     <use xlink:href="#ma03c080862" x="272.308514" y="157.80099" style="fill: #eb6834; stroke: #eb6834; stroke-linejoin: miter"/>
+     <use xlink:href="#ma03c080862" x="308.818295" y="119.206987" style="fill: #eb6834; stroke: #eb6834; stroke-linejoin: miter"/>
+     <use xlink:href="#ma03c080862" x="345.328076" y="90.043816" style="fill: #eb6834; stroke: #eb6834; stroke-linejoin: miter"/>
+     <use xlink:href="#ma03c080862" x="393.591382" y="70.303025" style="fill: #eb6834; stroke: #eb6834; stroke-linejoin: miter"/>
+    </g>
+   </g>
+   <g id="line2d_52">
+    <path d="M 235.798733 198.013636 
+L 272.308514 156.749957 
+L 308.818295 116.825738 
+L 345.328076 114.146847 
+L 393.591382 63.620869 
+" clip-path="url(#pc30b50d339)" style="fill: none; stroke: #1baf7a; stroke-width: 1.2; stroke-linecap: square"/>
+    <g clip-path="url(#pc30b50d339)">
+     <use xlink:href="#m3d6c54faf0" x="235.798733" y="198.013636" style="fill: #1baf7a; stroke: #1baf7a; stroke-linejoin: miter"/>
+     <use xlink:href="#m3d6c54faf0" x="272.308514" y="156.749957" style="fill: #1baf7a; stroke: #1baf7a; stroke-linejoin: miter"/>
+     <use xlink:href="#m3d6c54faf0" x="308.818295" y="116.825738" style="fill: #1baf7a; stroke: #1baf7a; stroke-linejoin: miter"/>
+     <use xlink:href="#m3d6c54faf0" x="345.328076" y="114.146847" style="fill: #1baf7a; stroke: #1baf7a; stroke-linejoin: miter"/>
+     <use xlink:href="#m3d6c54faf0" x="393.591382" y="63.620869" style="fill: #1baf7a; stroke: #1baf7a; stroke-linejoin: miter"/>
+    </g>
+   </g>
+   <g id="patch_6">
+    <path d="M 227.909101 207.1 
+L 227.909101 7.2 
+" style="fill: none; stroke: #bdbcb6; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 227.909101 207.1 
+L 401.481014 207.1 
+" style="fill: none; stroke: #bdbcb6; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_24">
+    <!-- この章、負荷小（負荷平均 2〜13） -->
+    <g style="fill: #52514e" transform="translate(234.851977 24.234062) scale(0.08 -0.08)">
+     <defs>
+      <path id="IPAexGothic-272" d="M 1647 4422 
+Q 2400 4363 3003 4363 
+Q 3803 4363 4653 4459 
+L 4763 4031 
+Q 4319 3906 3788 3588 
+Q 3347 3322 2978 2994 
+L 2619 3272 
+Q 3150 3666 3609 3950 
+Q 3097 3909 2619 3909 
+Q 2091 3909 1666 3956 
+L 1647 4422 
+z
+M 5244 191 
+Q 4363 13 3303 13 
+Q 2316 13 1716 344 
+Q 1159 653 1159 1197 
+Q 1159 1738 1659 2247 
+L 2044 2003 
+Q 1647 1644 1647 1263 
+Q 1647 500 3291 500 
+Q 4288 500 5191 722 
+L 5244 191 
+z
+" transform="scale(0.015625)"/>
+      <path id="IPAexGothic-8cd" d="M 3419 1184 
+L 3419 744 
+L 6041 744 
+L 6041 372 
+L 3419 372 
+L 3419 -447 
+L 2938 -447 
+L 2938 372 
+L 353 372 
+L 353 744 
+L 2938 744 
+L 2938 1184 
+L 1197 1184 
+L 1197 2931 
+L 5197 2931 
+L 5197 1184 
+L 3419 1184 
+z
+M 1656 2584 
+L 1656 2241 
+L 4738 2241 
+L 4738 2584 
+L 1656 2584 
+z
+M 1656 1900 
+L 1656 1531 
+L 4738 1531 
+L 4738 1900 
+L 1656 1900 
+z
+M 3419 4666 
+L 5628 4666 
+L 5628 4313 
+L 4559 4313 
+Q 4428 3978 4244 3653 
+L 5978 3653 
+L 5978 3288 
+L 416 3288 
+L 416 3653 
+L 2100 3653 
+Q 1969 4006 1813 4313 
+L 769 4313 
+L 769 4666 
+L 2938 4666 
+L 2938 5306 
+L 3419 5306 
+L 3419 4666 
+z
+M 2284 4313 
+Q 2425 4044 2572 3653 
+L 3778 3653 
+Q 3938 3984 4059 4313 
+L 2284 4313 
+z
+" transform="scale(0.015625)"/>
+      <path id="IPAexGothic-190" d="M 1325 -409 
+Q 859 319 281 856 
+L 691 1209 
+Q 1225 734 1772 -25 
+L 1325 -409 
+z
+" transform="scale(0.015625)"/>
+      <path id="IPAexGothic-8ac" d="M 2944 5006 
+L 3450 5006 
+L 3450 359 
+Q 3450 41 3322 -97 
+Q 3181 -238 2759 -238 
+Q 2388 -238 1931 -197 
+L 1831 313 
+Q 2244 231 2694 231 
+Q 2944 231 2944 475 
+L 2944 5006 
+z
+M 5453 1031 
+Q 4928 2516 4172 3719 
+L 4600 3916 
+Q 5400 2650 5944 1281 
+L 5453 1031 
+z
+M 434 1259 
+Q 1238 2231 1553 3769 
+L 2041 3641 
+Q 1675 1938 825 897 
+L 434 1259 
+z
+" transform="scale(0.015625)"/>
+      <path id="IPAexGothic-16" d="M 2381 2419 
+Q 3506 2216 3506 1278 
+Q 3506 716 3128 356 
+Q 2709 -31 1944 -31 
+Q 797 -31 288 881 
+L 756 1131 
+Q 1109 441 1938 441 
+Q 2425 441 2694 691 
+Q 2950 928 2950 1291 
+Q 2950 1719 2566 1978 
+Q 2216 2213 1644 2213 
+L 1363 2213 
+L 1363 2669 
+L 1656 2669 
+Q 2231 2669 2534 2888 
+Q 2859 3119 2859 3509 
+Q 2859 3934 2494 4138 
+Q 2259 4278 1931 4278 
+Q 1238 4278 903 3578 
+L 434 3803 
+Q 897 4725 1938 4725 
+Q 2597 4725 3006 4394 
+Q 3416 4069 3416 3534 
+Q 3416 3028 3019 2706 
+Q 2763 2500 2381 2444 
+L 2381 2419 
+z
+" transform="scale(0.015625)"/>
+     </defs>
+     <use xlink:href="#IPAexGothic-272"/>
+     <use xlink:href="#IPAexGothic-28d" transform="translate(100 0)"/>
+     <use xlink:href="#IPAexGothic-8cd" transform="translate(200 0)"/>
+     <use xlink:href="#IPAexGothic-190" transform="translate(300 0)"/>
+     <use xlink:href="#IPAexGothic-cf1" transform="translate(400 0)"/>
+     <use xlink:href="#IPAexGothic-46f" transform="translate(500 0)"/>
+     <use xlink:href="#IPAexGothic-8ac" transform="translate(600 0)"/>
+     <use xlink:href="#IPAexGothic-1b8" transform="translate(700 0)"/>
+     <use xlink:href="#IPAexGothic-cf1" transform="translate(800 0)"/>
+     <use xlink:href="#IPAexGothic-46f" transform="translate(900 0)"/>
+     <use xlink:href="#IPAexGothic-d25" transform="translate(1000 0)"/>
+     <use xlink:href="#IPAexGothic-5df" transform="translate(1100 0)"/>
+     <use xlink:href="#IPAexGothic-3" transform="translate(1200 0)"/>
+     <use xlink:href="#IPAexGothic-15" transform="translate(1227 0)"/>
+     <use xlink:href="#IPAexGothic-1af" transform="translate(1289.984375 0)"/>
+     <use xlink:href="#IPAexGothic-14" transform="translate(1389.984375 0)"/>
+     <use xlink:href="#IPAexGothic-16" transform="translate(1452.96875 0)"/>
+     <use xlink:href="#IPAexGothic-1b9" transform="translate(1515.953125 0)"/>
+    </g>
+   </g>
+  </g>
+  <g id="axes_3">
+   <g id="patch_8">
+    <path d="M 415.781014 207.1 
+L 589.352928 207.1 
+L 589.352928 7.2 
+L 415.781014 7.2 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_5">
+    <g id="xtick_11">
+     <g id="line2d_53">
+      <path d="M 423.670647 207.1 
+L 423.670647 7.2 
+" clip-path="url(#p5773069728)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_54">
+      <g>
+       <use xlink:href="#m2fe56b57bf" x="423.670647" y="207.1" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_25">
+      <!-- 1 -->
+      <g style="fill: #52514e" transform="translate(420.83635 222.018945) scale(0.09 -0.09)">
+       <use xlink:href="#IPAexGothic-14"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_12">
+     <g id="line2d_55">
+      <path d="M 460.180428 207.1 
+L 460.180428 7.2 
+" clip-path="url(#p5773069728)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_56">
+      <g>
+       <use xlink:href="#m2fe56b57bf" x="460.180428" y="207.1" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_26">
+      <!-- 2 -->
+      <g style="fill: #52514e" transform="translate(457.346131 222.018945) scale(0.09 -0.09)">
+       <use xlink:href="#IPAexGothic-15"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_13">
+     <g id="line2d_57">
+      <path d="M 496.690209 207.1 
+L 496.690209 7.2 
+" clip-path="url(#p5773069728)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_58">
+      <g>
+       <use xlink:href="#m2fe56b57bf" x="496.690209" y="207.1" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_27">
+      <!-- 4 -->
+      <g style="fill: #52514e" transform="translate(493.855912 222.018945) scale(0.09 -0.09)">
+       <use xlink:href="#IPAexGothic-17"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_14">
+     <g id="line2d_59">
+      <path d="M 533.19999 207.1 
+L 533.19999 7.2 
+" clip-path="url(#p5773069728)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_60">
+      <g>
+       <use xlink:href="#m2fe56b57bf" x="533.19999" y="207.1" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_28">
+      <!-- 8 -->
+      <g style="fill: #52514e" transform="translate(530.365693 222.018945) scale(0.09 -0.09)">
+       <use xlink:href="#IPAexGothic-1b"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_15">
+     <g id="line2d_61">
+      <path d="M 581.463295 207.1 
+L 581.463295 7.2 
+" clip-path="url(#p5773069728)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_62">
+      <g>
+       <use xlink:href="#m2fe56b57bf" x="581.463295" y="207.1" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_29">
+      <!-- 20 -->
+      <g style="fill: #52514e" transform="translate(575.794701 222.018945) scale(0.09 -0.09)">
+       <use xlink:href="#IPAexGothic-15"/>
+       <use xlink:href="#IPAexGothic-13" transform="translate(62.984375 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="text_30">
+     <!-- resources.threads -->
+     <g style="fill: #52514e" transform="translate(458.749979 236.33877) scale(0.105 -0.105)">
+      <use xlink:href="#IPAexGothic-55"/>
+      <use xlink:href="#IPAexGothic-48" transform="translate(37.015625 0)"/>
+      <use xlink:href="#IPAexGothic-56" transform="translate(93.90625 0)"/>
+      <use xlink:href="#IPAexGothic-52" transform="translate(140.09375 0)"/>
+      <use xlink:href="#IPAexGothic-58" transform="translate(200.5 0)"/>
+      <use xlink:href="#IPAexGothic-55" transform="translate(260.90625 0)"/>
+      <use xlink:href="#IPAexGothic-46" transform="translate(297.921875 0)"/>
+      <use xlink:href="#IPAexGothic-48" transform="translate(352.3125 0)"/>
+      <use xlink:href="#IPAexGothic-56" transform="translate(409.203125 0)"/>
+      <use xlink:href="#IPAexGothic-11" transform="translate(455.390625 0)"/>
+      <use xlink:href="#IPAexGothic-57" transform="translate(481.8125 0)"/>
+      <use xlink:href="#IPAexGothic-4b" transform="translate(516.4375 0)"/>
+      <use xlink:href="#IPAexGothic-55" transform="translate(577.125 0)"/>
+      <use xlink:href="#IPAexGothic-48" transform="translate(614.140625 0)"/>
+      <use xlink:href="#IPAexGothic-44" transform="translate(671.03125 0)"/>
+      <use xlink:href="#IPAexGothic-47" transform="translate(726.015625 0)"/>
+      <use xlink:href="#IPAexGothic-56" transform="translate(788.421875 0)"/>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_6">
+    <g id="ytick_11">
+     <g id="line2d_63">
+      <path d="M 415.781014 198.013636 
+L 589.352928 198.013636 
+" clip-path="url(#p5773069728)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_64">
+      <g>
+       <use xlink:href="#me3338b0b6d" x="415.781014" y="198.013636" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_12">
+     <g id="line2d_65">
+      <path d="M 415.781014 155.965905 
+L 589.352928 155.965905 
+" clip-path="url(#p5773069728)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_66">
+      <g>
+       <use xlink:href="#me3338b0b6d" x="415.781014" y="155.965905" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_13">
+     <g id="line2d_67">
+      <path d="M 415.781014 113.918173 
+L 589.352928 113.918173 
+" clip-path="url(#p5773069728)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_68">
+      <g>
+       <use xlink:href="#me3338b0b6d" x="415.781014" y="113.918173" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_14">
+     <g id="line2d_69">
+      <path d="M 415.781014 71.870441 
+L 589.352928 71.870441 
+" clip-path="url(#p5773069728)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_70">
+      <g>
+       <use xlink:href="#me3338b0b6d" x="415.781014" y="71.870441" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_15">
+     <g id="line2d_71">
+      <path d="M 415.781014 29.82271 
+L 589.352928 29.82271 
+" clip-path="url(#p5773069728)" style="fill: none; stroke: #e4e3df; stroke-width: 0.6; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_72">
+      <g>
+       <use xlink:href="#me3338b0b6d" x="415.781014" y="29.82271" style="fill: #52514e; stroke: #52514e; stroke-width: 0.8"/>
+      </g>
+     </g>
+    </g>
+   </g>
+   <g id="line2d_73">
+    <path d="M 423.670647 198.013636 
+L 460.180428 155.965905 
+L 496.690209 113.918173 
+L 533.19999 71.870441 
+L 581.463295 16.286364 
+" clip-path="url(#p5773069728)" style="fill: none; stroke-dasharray: 3.33,1.44; stroke-dashoffset: 0; stroke: #52514e; stroke-width: 0.9"/>
+   </g>
+   <g id="line2d_74">
+    <path d="M 423.670647 198.013636 
+L 460.180428 192.323872 
+L 496.690209 167.117499 
+L 533.19999 146.662384 
+L 581.463295 134.195404 
+" clip-path="url(#p5773069728)" style="fill: none; stroke: #2a78d6; stroke-width: 1.2; stroke-linecap: square"/>
+    <g clip-path="url(#p5773069728)">
+     <use xlink:href="#meab8094c9a" x="423.670647" y="198.013636" style="fill: #2a78d6; stroke: #2a78d6"/>
+     <use xlink:href="#meab8094c9a" x="460.180428" y="192.323872" style="fill: #2a78d6; stroke: #2a78d6"/>
+     <use xlink:href="#meab8094c9a" x="496.690209" y="167.117499" style="fill: #2a78d6; stroke: #2a78d6"/>
+     <use xlink:href="#meab8094c9a" x="533.19999" y="146.662384" style="fill: #2a78d6; stroke: #2a78d6"/>
+     <use xlink:href="#meab8094c9a" x="581.463295" y="134.195404" style="fill: #2a78d6; stroke: #2a78d6"/>
+    </g>
+   </g>
+   <g id="line2d_75">
+    <path d="M 423.670647 198.013636 
+L 460.180428 176.520333 
+L 496.690209 145.411156 
+L 533.19999 114.342326 
+L 581.463295 84.890424 
+" clip-path="url(#p5773069728)" style="fill: none; stroke: #eb6834; stroke-width: 1.2; stroke-linecap: square"/>
+    <g clip-path="url(#p5773069728)">
+     <use xlink:href="#ma03c080862" x="423.670647" y="198.013636" style="fill: #eb6834; stroke: #eb6834; stroke-linejoin: miter"/>
+     <use xlink:href="#ma03c080862" x="460.180428" y="176.520333" style="fill: #eb6834; stroke: #eb6834; stroke-linejoin: miter"/>
+     <use xlink:href="#ma03c080862" x="496.690209" y="145.411156" style="fill: #eb6834; stroke: #eb6834; stroke-linejoin: miter"/>
+     <use xlink:href="#ma03c080862" x="533.19999" y="114.342326" style="fill: #eb6834; stroke: #eb6834; stroke-linejoin: miter"/>
+     <use xlink:href="#ma03c080862" x="581.463295" y="84.890424" style="fill: #eb6834; stroke: #eb6834; stroke-linejoin: miter"/>
+    </g>
+   </g>
+   <g id="line2d_76">
+    <path d="M 423.670647 198.013636 
+L 460.180428 161.117308 
+L 496.690209 126.64853 
+L 533.19999 88.993494 
+L 581.463295 58.090664 
+" clip-path="url(#p5773069728)" style="fill: none; stroke: #1baf7a; stroke-width: 1.2; stroke-linecap: square"/>
+    <g clip-path="url(#p5773069728)">
+     <use xlink:href="#m3d6c54faf0" x="423.670647" y="198.013636" style="fill: #1baf7a; stroke: #1baf7a; stroke-linejoin: miter"/>
+     <use xlink:href="#m3d6c54faf0" x="460.180428" y="161.117308" style="fill: #1baf7a; stroke: #1baf7a; stroke-linejoin: miter"/>
+     <use xlink:href="#m3d6c54faf0" x="496.690209" y="126.64853" style="fill: #1baf7a; stroke: #1baf7a; stroke-linejoin: miter"/>
+     <use xlink:href="#m3d6c54faf0" x="533.19999" y="88.993494" style="fill: #1baf7a; stroke: #1baf7a; stroke-linejoin: miter"/>
+     <use xlink:href="#m3d6c54faf0" x="581.463295" y="58.090664" style="fill: #1baf7a; stroke: #1baf7a; stroke-linejoin: miter"/>
+    </g>
+   </g>
+   <g id="patch_9">
+    <path d="M 415.781014 207.1 
+L 415.781014 7.2 
+" style="fill: none; stroke: #bdbcb6; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_10">
+    <path d="M 415.781014 207.1 
+L 589.352928 207.1 
+" style="fill: none; stroke: #bdbcb6; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_31">
+    <!-- この章、負荷大（負荷平均 18〜41） -->
+    <g style="fill: #52514e" transform="translate(422.723891 24.234062) scale(0.08 -0.08)">
+     <defs>
+      <path id="IPAexGothic-a5d" d="M 3528 3181 
+Q 4150 1197 6003 275 
+L 5647 -184 
+Q 3891 831 3259 2681 
+Q 2894 644 872 -344 
+L 513 97 
+Q 1678 528 2344 1538 
+Q 2784 2219 2900 3181 
+L 481 3181 
+L 481 3628 
+L 2925 3628 
+L 2925 5150 
+L 3431 5150 
+L 3431 3628 
+L 5922 3628 
+L 5922 3181 
+L 3528 3181 
+z
+" transform="scale(0.015625)"/>
+     </defs>
+     <use xlink:href="#IPAexGothic-272"/>
+     <use xlink:href="#IPAexGothic-28d" transform="translate(100 0)"/>
+     <use xlink:href="#IPAexGothic-8cd" transform="translate(200 0)"/>
+     <use xlink:href="#IPAexGothic-190" transform="translate(300 0)"/>
+     <use xlink:href="#IPAexGothic-cf1" transform="translate(400 0)"/>
+     <use xlink:href="#IPAexGothic-46f" transform="translate(500 0)"/>
+     <use xlink:href="#IPAexGothic-a5d" transform="translate(600 0)"/>
+     <use xlink:href="#IPAexGothic-1b8" transform="translate(700 0)"/>
+     <use xlink:href="#IPAexGothic-cf1" transform="translate(800 0)"/>
+     <use xlink:href="#IPAexGothic-46f" transform="translate(900 0)"/>
+     <use xlink:href="#IPAexGothic-d25" transform="translate(1000 0)"/>
+     <use xlink:href="#IPAexGothic-5df" transform="translate(1100 0)"/>
+     <use xlink:href="#IPAexGothic-3" transform="translate(1200 0)"/>
+     <use xlink:href="#IPAexGothic-14" transform="translate(1227 0)"/>
+     <use xlink:href="#IPAexGothic-1b" transform="translate(1289.984375 0)"/>
+     <use xlink:href="#IPAexGothic-1af" transform="translate(1352.96875 0)"/>
+     <use xlink:href="#IPAexGothic-17" transform="translate(1452.96875 0)"/>
+     <use xlink:href="#IPAexGothic-14" transform="translate(1515.953125 0)"/>
+     <use xlink:href="#IPAexGothic-1b9" transform="translate(1578.9375 0)"/>
+    </g>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p9e7951beca">
+   <rect x="40.037188" y="7.2" width="173.571913" height="199.9"/>
+  </clipPath>
+  <clipPath id="pc30b50d339">
+   <rect x="227.909101" y="7.2" width="173.571913" height="199.9"/>
+  </clipPath>
+  <clipPath id="p5773069728">
+   <rect x="415.781014" y="7.2" width="173.571913" height="199.9"/>
+  </clipPath>
+ </defs>
+</svg>

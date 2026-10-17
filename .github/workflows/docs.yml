@@ -27,25 +27,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      # LuaLaTeX + luatexja and dvisvgm for the TikZ figures (dvisvgm needs mutool from
-      # mupdf-tools to read PDF with Ghostscript >= 10.01), Inkscape for the logo,
-      # IPAex / IPA / DejaVu fonts for the TikZ, matplotlib and terminal-screenshot figures.
-      - name: Install TeX, fonts and tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            texlive-luatex texlive-lang-japanese texlive-latex-extra texlive-pictures \
-            dvisvgm mupdf-tools inkscape \
-            fonts-ipaexfont fonts-ipafont-gothic fonts-dejavu-core
-
-      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
-
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
 
-      # Builds the release binary, regenerates the example results, figures and
-      # screenshots, and runs Sphinx with -W (any warning fails the job).
+      # Runs Sphinx with -W on the committed figures in doc/source/_generated
+      # (any warning, such as a missing figure, fails the job). The figures are
+      # regenerated locally with `make -C doc figures` and committed.
       - name: Build HTML documentation
         run: make -C doc html
 

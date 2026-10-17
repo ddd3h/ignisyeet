@@ -753,6 +753,15 @@ fn provenance_rows(a: &Value) -> Vec<(&'static str, String)> {
             if !parts.is_empty() {
                 rows.push(("CFD mesh", t(parts.join(", "))));
             }
+            // RANS: one mesh per Mach number.
+            let per_mach: Vec<String> = m
+                .get("per_mach")
+                .and_then(Value::as_array)
+                .map(|v| v.iter().filter_map(|e| Some(format!("Mach {} {:.0} cells", get(e, "mach")?, get(e, "cells")?))).collect())
+                .unwrap_or_default();
+            if !per_mach.is_empty() {
+                rows.push(("CFD meshes by Mach number", t(per_mach.join(", "))));
+            }
         }
         if let Some(n) = c.get("cases").filter(|n| n.is_object()) {
             let count = |k: &str| get(n, k).unwrap_or(0.0) as u64;
@@ -1811,7 +1820,7 @@ mod tests {
         "source_hash":"0123456789abcdef",
         "provenance":{"method":"cfd","ignisyeet_version":"0.5.0","ignisyeet_commit":"abc1234","config_hash":"0123456789abcdef",
           "cfd":{"solver":"SU2","solver_version":"SU2 v8.3.0","model":"euler","turbulence_model":null,"surface":"panel_mesh",
-                 "mesh":{"size_factor":0.8,"wall_size":0.002,"cells":1415504,"nodes":302867},
+                 "mesh":{"size_factor":0.8,"wall_size":0.002,"cells":1415504,"nodes":302867,"per_mach":[{"mach":1,"mesh_hash":"a1","cells":1265515,"nodes":533985},{"mach":2,"mesh_hash":"b2","cells":1349315,"nodes":562900}]},
                  "cases":{"total":9,"failed":1,"converged":6,"unfinished":1,"stalled":1,"limit_cycle":0,"diverged":0,"unknown":1}}},
         "computed_hull":{"mach":[0.5,1.5],"alpha_deg":[0,10]},
         "quality":{"states":[{"origin":"extrapolated","convergence":"converged"},{"origin":"computed","convergence":"converged"},
@@ -1857,6 +1866,8 @@ mod tests {
             "euler, surface panel_mesh",
             "1415504 cells, 302867 nodes, wall_size 0.002 m, size_factor 0.8",
             "9 cases: 6 converged, 1 unfinished, 1 stalled, 0 limit_cycle, 0 diverged, 1 unknown (1 without a result)",
+            "CFD meshes by Mach number",
+            "Mach 1 1265515 cells, Mach 2 1349315 cells",
             "Range of the CFD cases (computed hull)",
             "Mach 0.50 to 1.50, alpha 0.0 to 10.0 deg",
             "Origin of the table nodes",

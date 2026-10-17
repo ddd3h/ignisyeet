@@ -370,16 +370,32 @@ impl CaseCounts {
     }
 }
 
+/// The mesh of one Mach number of a RANS table, which has one mesh per Mach number.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MachMeshProvenance {
+    pub mach: f64,
+    /// Identifies the mesh (the hash of its inputs).
+    pub mesh_hash: String,
+    pub cells: u64,
+    pub nodes: u64,
+}
+
 /// Mesh of a CFD table.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MeshProvenance {
-    /// `aero.cfd.size_factor` when the configuration has it.
+    /// `aero.cfd.size_factor`: the refinement level of the mesh.
     pub size_factor: Option<f64>,
-    /// Target element size at the wall \[m\].
+    /// Target element size at the wall on that level \[m\].
     pub wall_size: Option<f64>,
+    /// Cells and nodes of the mesh; of the one mesh of an Euler table, of the largest-Mach mesh of a RANS table (the
+    /// meshes of the other Mach numbers are in `per_mach`).
     pub cells: Option<u64>,
     pub nodes: Option<u64>,
+    /// RANS: the mesh of every Mach number, in increasing order (empty for Euler, which has one mesh).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub per_mach: Vec<MachMeshProvenance>,
 }
 
 /// How the CFD part of a table was made.

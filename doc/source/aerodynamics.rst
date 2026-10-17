@@ -571,7 +571,7 @@ CFD の表の、解いた迎角より大きい行は、この外挿ではなく�
 CFD の表は、これに加えて次を記録する。
 
 * 解法とそのバージョン（SU2）、流れのモデル（Euler または RANS）、乱流モデル、CFD の壁面（``panel_mesh``、``stl``、``step``）。
-* メッシュの要素数と節点数、壁面の要素寸法 ``wall_size``。``aero.cfd.size_factor`` を設定したときはその値。
+* メッシュの要素数と節点数、壁面の要素寸法 ``wall_size``、``aero.cfd.size_factor``。RANS は Mach 数ごとにメッシュが違うので、全 Mach 数のメッシュの要素数と節点数も書く。
 * ケースの数と、収束の状態ごとの件数（``converged``、``unfinished``、``stalled``、``limit_cycle``、``diverged``、``unknown``。:ref:`sec-cfd-int-classification`）。結果が得られなかったケースの数も書く。
 
 外部の表（``aero.method = "table"``）に、これらの記録がなければ、出所も品質も不明として扱う。

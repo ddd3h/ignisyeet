@@ -881,6 +881,48 @@ mod tests {
         assert_eq!(simplify(&line, 1e-9).len(), 2);
     }
 
+    /// Mesh inputs of the default options (and of a few variants) at the sample rocket: the digest of the serialised
+    /// parameters (what `params.json` holds) and the mesh hash (parameters and scripts). A change of any of them
+    /// invalidates every cached mesh and changes the mesh of an existing configuration; update the values only when
+    /// that is intended.
+    #[test]
+    fn mesh_inputs_of_the_default_options_are_pinned() {
+        let g = sample_geom();
+        let atm = AtmosphereModel::default().at(0.0);
+        let dir = Path::new("/a");
+        let digest = |p: &MeshParams| hash_parts(&[serde_json::to_string(p).unwrap().as_bytes()]);
+        let cad = |o: &CfdOptions| MeshParams::cad(o, &g, &atm, dir, 4);
+        let mut stl = MeshParams::new(&CfdOptions { surface: crate::config::SurfaceKind::Stl, ..Default::default() }, &g, dir, 4);
+        stl.kind = "stl".into();
+        stl.domain = "stl_half".into();
+        stl.union_hash = "u".into();
+        stl.stl_surface = "union_clip.stl".into();
+        stl.stl_remesh = "classify".into();
+        stl.curvature_elements = 12;
+        stl.min_size_divisor = 5.0;
+        stl.tail_length = 0.0;
+        let cases: Vec<(&str, MeshParams)> = vec![
+            ("euler", cad(&CfdOptions::default())),
+            ("euler_wall6", cad(&CfdOptions { wall_size: 0.006, ..Default::default() })),
+            ("euler_fin_size", cad(&CfdOptions { wall_size: 0.006, fin_size: crate::FinSize::Size(0.003), ..Default::default() })),
+            ("rans", cad(&CfdOptions::rans())),
+            ("rans_wall3_yplus2", cad(&CfdOptions { wall_size: 0.003, yplus: 2.0, ..CfdOptions::rans() })),
+            ("stl", stl),
+        ];
+        let want = [
+            ("euler", "7999c85c7f7528e8", "23915d7db9fe60a4"),
+            ("euler_wall6", "66cd451b6b4f3a14", "2fee8e9f7d75d238"),
+            ("euler_fin_size", "13a6d4b27fb64a45", "c1f1e29cd2ed623b"),
+            ("rans", "899d31cdde1b72b8", "c54ebb1dfc7ad7c4"),
+            ("rans_wall3_yplus2", "0b5c194972baf5c4", "ecce12813a20b7c8"),
+            ("stl", "d3345145954c995a", "9b4c74d33c9c8f47"),
+        ];
+        assert_eq!(cases.len(), want.len());
+        for ((name, p), (wn, wd, wh)) in cases.iter().zip(want) {
+            assert_eq!((*name, digest(p).as_str(), mesh_hash(p).as_str()), (wn, wd, wh), "{name}");
+        }
+    }
+
     #[test]
     fn hash_changes_with_settings_not_paths() {
         let o = CfdOptions::default();

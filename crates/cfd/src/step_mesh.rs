@@ -1311,6 +1311,51 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
         base_params(&o, &sample_geom(), Path::new("/w"), 4, 1.0, "flat")
     }
 
+    /// Parameters of the default options and of a RANS run at the sample rocket, as the scripts read them: the digest of the
+    /// serialised parameters of both modes and the mesh hash. Update the values only when a change of the CAD mesh of an
+    /// existing configuration is intended.
+    #[test]
+    fn step_inputs_of_the_default_options_are_pinned() {
+        let g = sample_geom();
+        let atm = aero::atmosphere::AtmosphereModel::default().at(0.0);
+        let digest = |p: &StepParams| hash_parts(&[serde_json::to_string(p).unwrap().as_bytes()]);
+        let euler = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), base_treatment: Some(BaseTreatment::Fairing), ..Default::default() };
+        let rans = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), ..CfdOptions::rans() };
+        let mut cases = Vec::new();
+        for (name, o) in [
+            ("euler", euler.clone()),
+            ("euler_wall4", CfdOptions { wall_size: 0.004, ..euler }),
+            ("rans", rans.clone()),
+            ("rans_wall3", CfdOptions { wall_size: 0.003, ..rans }),
+        ] {
+            let mut p = base_params(&o, &g, Path::new("/w"), 4, 1.0, "fairing");
+            let prepare = digest(&p);
+            // The mesh mode as `ensure_mesh_step` fills it in.
+            p.mode = "mesh".into();
+            p.min_size = min_size(0.001, o.wall_size);
+            if o.model == FlowModel::Rans {
+                let mut bl = mesh::bl_params(&o, &g, &atm);
+                let mut b = Some(&mut bl);
+                while let Some(x) = b {
+                    x.edge_blunt = 0.0;
+                    b = x.retry.as_deref_mut();
+                }
+                p.bl = Some(bl);
+            }
+            cases.push((name, prepare, digest(&p), step_mesh_hash(&p, b"x"), prepare_hash(&p, b"x")));
+        }
+        let want = [
+            ("euler", "16150a4bd1b3bbb6", "a386b0e8551d04f6", "089a5e6cff1e01e8", "b94365404ccc1c66"),
+            ("euler_wall4", "e13dac43c5cd535d", "267dc72ab891311d", "857f22d06a4743ff", "bdbf20b8ccf89c23"),
+            ("rans", "05612d364efcea2d", "53d2b808aee1bcee", "ac02d841444e91cc", "bdbf20b8ccf89c23"),
+            ("rans_wall3", "533ddd9ab6d65cc5", "0c6e22e19d9f9468", "2fc5b18ae485525e", "bdbf20b8ccf89c23"),
+        ];
+        assert_eq!(cases.len(), want.len());
+        for ((n, a, b, c, d), (wn, wa, wb, wc, wd)) in cases.iter().zip(want) {
+            assert_eq!((*n, a.as_str(), b.as_str(), c.as_str(), d.as_str()), (wn, wa, wb, wc, wd), "{n}");
+        }
+    }
+
     #[test]
     fn hashes_include_the_file_bytes_and_the_parameters_but_not_the_paths() {
         let p = params();

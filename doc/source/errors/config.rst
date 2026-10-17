@@ -2397,6 +2397,52 @@ IY-C137
 関連
     :ref:`sec-cfd-domain`
 
+.. _IY-C138:
+
+IY-C138
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C138]: aero.cfd.size_factor = <value> is outside 0.2 to 3: it multiplies every mesh length, so 0.5 is twice as fine in every direction
+
+意味
+    メッシュの細かさの倍率が 0.2 から 3 の範囲の外にある。
+
+主な原因
+    極端に細かい（小さい）値や粗い（大きい）値を書いた。NaN や 0 以下の値も範囲の外である。
+
+対処
+    0.2 以上 3 以下にする。さらに細かくするときは ``wall_size`` を小さくする。
+
+関連
+    :ref:`sec-cfd-size-factor`
+
+.. _IY-C139:
+
+IY-C139
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C139]: aero.cfd.size_factor = <value> moves the first layer to y+ = <value> (yplus = <value> x size_factor), outside the range of the regime yplus selects: use y+ <= 5 for a resolved wall or 30..150 for the wall function
+
+意味
+    RANS で、``yplus`` に ``size_factor`` を掛けた値（その段の最初の層の :math:`y^+`）が、``yplus`` が選んだ扱いの範囲を出る。壁面まで解像する扱いは 5 以下、壁関数の扱いは 30 以上 150 以下で成り立つ。
+
+主な原因
+    壁関数（``yplus`` が 30 以上）で ``size_factor`` を 1 より小さくし、:math:`y^+` が 30 を下回った。壁面解像（``yplus`` が 5 以下）で ``size_factor`` を 1 より大きくし、:math:`y^+` が 5 を超えた。
+
+対処
+    ``yplus`` と ``size_factor`` の積を、元の扱いの範囲に収める。
+
+関連
+    :ref:`sec-cfd-size-factor`
+
 .. _IY-C500:
 
 IY-C500

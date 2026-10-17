@@ -45,7 +45,7 @@
 use crate::case::hash_parts;
 use crate::config::{BaseTreatment, CfdOptions, FlowModel};
 use crate::fidelity::{self, Fidelity, FidelityInput};
-use crate::mesh::{mesh_hash, run_python, MeshParams, MeshResult, MeshStats};
+use crate::mesh::{self, mesh_hash, run_python, MeshParams, MeshResult, MeshStats};
 use crate::surface;
 use crate::symmetry;
 use crate::tools;
@@ -225,7 +225,9 @@ pub fn ensure_mesh_stl(opt: &CfdOptions, geom: &Geometry, raw: &[Triangle], work
             .context("the united STL surface cannot be clipped at the symmetry plane; use shape_symmetry = \"none\"")?;
     }
     let surface_file = if clip_y { "union_clip.stl" } else { "union.stl" };
-    let mut params = MeshParams::new(&ropt, geom, &dir, threads);
+    // Curvature-driven sizes below the wall size make the remeshed discrete surface contain inverted facets that HXT rejects
+    // on some STLs: the STL surface uses fewer elements per circle and a larger smallest size than the CAD mesh.
+    let mut params = MeshParams::with_base(&ropt, geom, &dir, threads, mesh::STL_CURVATURE_ELEMENTS, mesh::STL_MIN_SIZE_DIVISOR);
     params.kind = "stl".into();
     params.domain = domain.into();
     params.union_hash = prep.union_hash.clone();
@@ -234,11 +236,6 @@ pub fn ensure_mesh_stl(opt: &CfdOptions, geom: &Geometry, raw: &[Triangle], work
     params.symmetry = ropt.symmetry;
     params.y_mirror = y_mirror;
     params.z_mirror = clip_z;
-    // Curvature-driven sizes below the wall size make the remeshed discrete surface contain inverted facets
-    // that HXT rejects on some STLs (the 24 elements per circle and wall_size / 8 of the CAD mesh failed on the
-    // sample STL with a few 1e-7 m of coordinate noise): 12 elements per circle and wall_size / 5 are robust.
-    params.curvature_elements = 12;
-    params.min_size_divisor = 5.0;
     params.tail_length = 0.0;
     // The extracted profile and fins only serve to find the fin surfaces of the refinement (fin_size < wall_size, the
     // classified surface; `stl_remesh = "none"` keeps the STL triangles).

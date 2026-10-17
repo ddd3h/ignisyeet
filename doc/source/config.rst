@@ -747,6 +747,11 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
        ``aero.cfd.fin_size``
           数値または文字列、``"auto"``
      - フィンの面の要素の大きさ [m]。``"auto"`` は Euler で ``wall_size`` とフィンの厚さの 1/4 の小さいほう、RANS で ``wall_size``。数値を書くと両方のモデルでその大きさにする。値は ``"auto"``、または ``wall_size``/50 以上 ``wall_size`` 以下の長さ [m]（:ref:`sec-cfd-val-asym-cause`）。
+   * - .. _cfg-aero-cfd-size_factor:
+
+       ``aero.cfd.size_factor``
+          数値、``1.0``
+     - メッシュ全体の細かさの倍率。メッシュの長さの目標値（``wall_size``、``fin_size``、壁から離れるときの大きさの増え方、最大の大きさ、曲率に応じた細分化、RANS では最初の層の高さと層の上面の大きさ）にすべて掛けるので、``0.5`` は全方向に 2 倍細かい。遠方境界、形状、RANS のプリズム層の全体の厚さは変わらない。0.2 以上 3 以下。RANS では ``yplus`` に掛けた値が ``yplus`` の扱いの範囲に収まること（:ref:`sec-cfd-size-factor`）。
    * - .. _cfg-aero-cfd-yplus:
 
        ``aero.cfd.yplus``

@@ -92,12 +92,12 @@ use std::path::Path;
 
 pub const SCRIPT: &str = include_str!("mesh_step.py");
 
-/// Curvature refinement of the wall: elements per full circle (`Mesh.MeshSizeFromCurvature`).
-pub const CURVATURE_ELEMENTS: usize = 24;
+/// Curvature refinement of the wall: elements per full circle (`Mesh.MeshSizeFromCurvature`) of the unscaled mesh.
+pub const CURVATURE_ELEMENTS: usize = mesh::CURVATURE_ELEMENTS;
 /// The smallest feature of the shape gets this many cells across (see [`min_size`]).
 pub const FEATURE_CELLS: f64 = 4.0;
 /// Lower bound of the smallest mesh size in wall sizes.
-pub const MIN_SIZE_DIVISOR: f64 = 8.0;
+pub const MIN_SIZE_DIVISOR: f64 = mesh::MIN_SIZE_DIVISOR;
 /// Interior surface points mirrored per symmetry plane.
 pub const SYMMETRY_POINTS: usize = 6000;
 /// Sample points of the STL in the registration.
@@ -130,14 +130,16 @@ pub fn is_base_face(centroid_x: f64, planar: bool, normal_x: f64, length: f64, t
     centroid_x > length + tol || ((centroid_x - length).abs() <= tol && planar && normal_x.abs() > 0.9)
 }
 
-/// The smallest mesh size: a quarter of the smallest feature (so it gets [`FEATURE_CELLS`] cells across), at most
-/// `wall_size` and at least `wall_size / MIN_SIZE_DIVISOR`.
+/// The smallest mesh size of the unscaled mesh: a quarter of the smallest feature (so it gets [`FEATURE_CELLS`] cells
+/// across), at most `wall_size` and at least `wall_size / MIN_SIZE_DIVISOR`. On the level of `size_factor` it is this
+/// value times the factor ([`mesh::LevelSizes::scale`]).
 pub fn min_size(smallest_feature: f64, wall_size: f64) -> f64 {
     let f = if smallest_feature.is_finite() && smallest_feature > 0.0 { smallest_feature / FEATURE_CELLS } else { wall_size };
     f.clamp(wall_size / MIN_SIZE_DIVISOR, wall_size)
 }
 
-/// Largest allowed distance of the STL from the STEP surface: `max(2 wall_size, 1 % of the length)`.
+/// Largest allowed distance of the STL from the STEP surface: `max(2 wall_size, 1 % of the length)`. `wall_size` is the
+/// one of the options, not scaled by `size_factor`, so that every level passes or fails the same gate.
 pub fn registration_threshold(wall_size: f64, length: f64) -> f64 {
     (2.0 * wall_size).max(0.01 * length)
 }
@@ -624,12 +626,13 @@ pub struct FinRefine {
     pub profile: Vec<[f64; 2]>,
 }
 
-/// The fin refinement of `opt` for `geom`: `None` without fins or when the fin size is the wall size (RANS default).
+/// The fin refinement of `opt` for `geom`: `None` without fins or when the fin size is the wall size (RANS default). The
+/// size is that of the level of `size_factor`.
 pub fn fin_refine(opt: &CfdOptions, geom: &Geometry) -> Option<FinRefine> {
     let (profile, fins) = mesh::cad_description(geom);
     let f = fins?;
-    let fin_size = opt.fin_size_for(Some(f.thickness));
-    (fin_size < opt.wall_size).then_some(FinRefine { fin_size, span: f.span, profile })
+    let sizes = mesh::LevelSizes::new(opt, Some(f.thickness), 0.0, CURVATURE_ELEMENTS);
+    (sizes.fin_size < sizes.wall_size).then_some(FinRefine { fin_size: sizes.fin_size, span: f.span, profile })
 }
 
 /// Everything `mesh_step.py` reads (`params.json`); the prepare mode uses the first group only.
@@ -858,6 +861,7 @@ fn base_params(opt: &CfdOptions, geom: &Geometry, dir: &Path, threads: usize, un
     let l = geom.length;
     let r = opt.farfield * l;
     let p = |n: &str| dir.join(n).display().to_string();
+    let sizes = mesh::LevelSizes::new(opt, None, r, CURVATURE_ELEMENTS);
     StepParams {
         mode: "prepare".into(),
         step_file: std::path::absolute(&opt.step_file).unwrap_or_else(|_| opt.step_file.clone()).display().to_string(),
@@ -866,7 +870,7 @@ fn base_params(opt: &CfdOptions, geom: &Geometry, dir: &Path, threads: usize, un
         length: l,
         base_tol: 1e-4 * l,
         heal_tol: 1e-6 * l,
-        tess_size: (2.0 * opt.wall_size).clamp(l / 1000.0, l / 300.0),
+        tess_size: (2.0 * sizes.wall_size).clamp(l / 1000.0, l / 300.0),
         sym_tol: symmetry::SYMMETRY_TOL * l,
         sym_points: SYMMETRY_POINTS,
         fairing: (treatment == "fairing").then_some(FairingParams { tail_fairing: opt.tail_fairing, base_radius: geom.base_radius }),
@@ -875,11 +879,11 @@ fn base_params(opt: &CfdOptions, geom: &Geometry, dir: &Path, threads: usize, un
         report_json: p("step_report.json"),
         farfield_radius: r,
         center_x: 0.5 * l,
-        wall_size: opt.wall_size,
-        max_size: r / 10.0,
-        growth: 1.2,
-        min_size: opt.wall_size / MIN_SIZE_DIVISOR,
-        curvature_elements: CURVATURE_ELEMENTS,
+        wall_size: sizes.wall_size,
+        max_size: sizes.max_size,
+        growth: sizes.growth,
+        min_size: sizes.wall_size / MIN_SIZE_DIVISOR,
+        curvature_elements: sizes.curvature_elements,
         meshed: "full".into(),
         y_mirror: false,
         algorithm3d: 10,
@@ -1002,7 +1006,7 @@ pub fn ensure_mesh_step(
     }
     let feature = report.smallest_face_width;
     params.mode = "mesh".into();
-    params.min_size = min_size(feature, opt.wall_size);
+    params.min_size = mesh::LevelSizes::new(opt, None, 0.0, CURVATURE_ELEMENTS).scale(min_size(feature, opt.wall_size));
     loop {
         // `apply` takes the quarter mesh (z_mirror_mesh) from the decision.
         let ropt = symmetry::apply(&symmetry_options(opt), &decision);
@@ -1354,6 +1358,47 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
         for ((n, a, b, c, d), (wn, wa, wb, wc, wd)) in cases.iter().zip(want) {
             assert_eq!((*n, a.as_str(), b.as_str(), c.as_str(), d.as_str()), (wn, wa, wb, wc, wd), "{n}");
         }
+    }
+
+    #[test]
+    fn size_factor_scales_the_cad_mesh_sizes_and_not_the_gates() {
+        let g = sample_geom();
+        let o = |f: f64| CfdOptions {
+            surface: SurfaceKind::Step,
+            step_file: "r.step".into(),
+            base_treatment: Some(BaseTreatment::Flat),
+            size_factor: f,
+            ..Default::default()
+        };
+        let base = base_params(&o(1.0), &g, Path::new("/w"), 4, 1.0, "flat");
+        for f in [0.5, 0.794, 2.0] {
+            let p = base_params(&o(f), &g, Path::new("/w"), 4, 1.0, "flat");
+            assert!((p.wall_size / (f * base.wall_size) - 1.0).abs() < 1e-12);
+            assert!((p.max_size / (f * base.max_size) - 1.0).abs() < 1e-12);
+            assert!(((p.growth - 1.0) / (f * (base.growth - 1.0)) - 1.0).abs() < 1e-12);
+            assert!((p.min_size / (f * base.min_size) - 1.0).abs() < 1e-12);
+            assert_eq!(p.curvature_elements, mesh::scaled_curvature_elements(24, f));
+            assert_eq!((p.farfield_radius, p.center_x, p.length), (base.farfield_radius, base.center_x, base.length));
+            // The fin refinement scales with the wall size, so it is on or off for every level together.
+            let (fr, fb) = (p.fin_refine.clone().unwrap(), base.fin_refine.clone().unwrap());
+            assert!((fr.fin_size / (f * fb.fin_size) - 1.0).abs() < 1e-12 && fr.span == fb.span && fr.profile == fb.profile);
+            // The tessellation of the import is as fine as the finest level needs, clamped as before.
+            let l = g.length;
+            assert_eq!(p.tess_size, (2.0 * p.wall_size).clamp(l / 1000.0, l / 300.0));
+        }
+        // The smallest size of the import: the unscaled value times the factor, whichever of the three terms decides it.
+        let w = 0.004;
+        for feature in [1e-4, 0.01, f64::NAN] {
+            let m = min_size(feature, w);
+            assert!(m >= w / MIN_SIZE_DIVISOR && m <= w);
+            assert!(
+                (mesh::LevelSizes::new(&CfdOptions { wall_size: w, size_factor: 0.63, ..Default::default() }, None, 0.0, 24).scale(m) / (0.63 * m) - 1.0).abs()
+                    < 1e-15
+            );
+        }
+        // The registration and detail thresholds are functions of the wall size of the options.
+        assert_eq!(registration_threshold(w, 1.6), (2.0 * w).max(0.016));
+        assert_eq!(detail_threshold(w, 1.6), w.max(0.0032));
     }
 
     #[test]

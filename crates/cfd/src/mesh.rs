@@ -107,6 +107,70 @@ pub const WRITER: &str = include_str!("su2_writer.py");
 /// Prismatic boundary layer for the half or full domain (imported by [`SCRIPT`] and `mesh_step.py`).
 pub const BL_LAYER: &str = include_str!("bl_layer.py");
 
+/// Growth of the element size away from the wall per element row (the slope 0.2 of `h(s) = wall_size + 0.2 s`).
+pub const BASE_GROWTH: f64 = 1.2;
+/// Elements per circle of the curvature refinement of the rebuilt geometry and the CAD B-rep (the STL surface uses
+/// [`STL_CURVATURE_ELEMENTS`]).
+pub const CURVATURE_ELEMENTS: usize = 24;
+/// `Mesh.MeshSizeMin` of the rebuilt geometry and the STL surface in wall sizes: `wall_size / MIN_SIZE_DIVISOR`.
+pub const MIN_SIZE_DIVISOR: f64 = 8.0;
+/// Curvature refinement and smallest size of the STL surface: coarser than the CAD mesh, because curvature-driven sizes
+/// below the wall size make the remeshed discrete surface contain inverted facets that HXT rejects on some STLs (the 24
+/// elements per circle and `wall_size / 8` of the CAD mesh failed on the sample STL with a few 1e-7 m of coordinate noise).
+pub const STL_CURVATURE_ELEMENTS: usize = 12;
+pub const STL_MIN_SIZE_DIVISOR: f64 = 5.0;
+
+/// Number of curvature elements per circle on the level `factor` (`aero.cfd.size_factor`): the unscaled count divided by
+/// the factor and rounded (gmsh takes a whole number).
+pub fn scaled_curvature_elements(base: usize, factor: f64) -> usize {
+    if factor == 1.0 {
+        base
+    } else {
+        ((base as f64 / factor).round() as usize).max(1)
+    }
+}
+
+/// The target lengths of the mesh of one refinement level: the unscaled values (`wall_size`, `fin_size`, the far-field
+/// size `farfield radius / 10`, the growth `0.2` of the size away from the wall, the curvature count) taken to the
+/// level of `aero.cfd.size_factor` in one place, so that every length of the mesh scales by the same factor and the
+/// size field `h(s) = size_factor (wall_size + 0.2 s)` of the whole domain is geometrically similar to the unscaled
+/// one. The far-field radius, the geometry and the thresholds that decide whether the geometry is acceptable are not
+/// scaled (they keep using the options as given).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LevelSizes {
+    pub size_factor: f64,
+    /// Surface element size of the wall \[m\].
+    pub wall_size: f64,
+    /// Surface element size on the fin faces \[m\] ([`CfdOptions::fin_size_for`] of the unscaled options, scaled).
+    pub fin_size: f64,
+    /// Largest element size \[m\], reached in the far field.
+    pub max_size: f64,
+    /// Growth of the size per element row away from the wall: `1 + 0.2 size_factor`.
+    pub growth: f64,
+    pub curvature_elements: usize,
+}
+
+impl LevelSizes {
+    /// `fin_thickness`: thickness of the fins (`None` without fins), `farfield_radius`: radius \[m\] (the largest size is
+    /// a tenth of it), `base_curvature`: elements per circle of the unscaled mesh.
+    pub fn new(opt: &CfdOptions, fin_thickness: Option<f64>, farfield_radius: f64, base_curvature: usize) -> Self {
+        let f = opt.size_factor;
+        Self {
+            size_factor: f,
+            wall_size: opt.wall_size * f,
+            fin_size: opt.fin_size_for(fin_thickness) * f,
+            max_size: farfield_radius / 10.0 * f,
+            growth: 1.0 + (BASE_GROWTH - 1.0) * f,
+            curvature_elements: scaled_curvature_elements(base_curvature, f),
+        }
+    }
+
+    /// A length of the unscaled mesh (for example the smallest size of the CAD import) on this level.
+    pub fn scale(&self, length: f64) -> f64 {
+        length * self.size_factor
+    }
+}
+
 /// Growth ratio of the prism layer heights.
 pub const BL_GROWTH: f64 = 1.2;
 /// Height of the last prism layer in wall sizes (about the height of the tetrahedra at the layer top).
@@ -142,12 +206,12 @@ pub fn first_height(yplus: f64, length: f64, atm: &Atmosphere, mach: f64) -> f64
     yplus * atm.kinematic_viscosity() / (u * (0.5 * cf).sqrt())
 }
 
-/// Estimated y+ of the first prism layer (RANS): the first layer height of [`bl_params`] (chosen for `yplus` at
-/// [`BL_YPLUS_STATION`] of the body length) over the flat-plate height of y+ = 1 at the body length, at the largest
-/// solved Mach number (see [`first_height`]).
+/// Estimated y+ of the first prism layer (RANS): the first layer height of [`bl_params`] (chosen for `yplus` x
+/// `size_factor` at [`BL_YPLUS_STATION`] of the body length) over the flat-plate height of y+ = 1 at the body length, at
+/// the largest solved Mach number (see [`first_height`]).
 pub fn wall_yplus(opt: &CfdOptions, length: f64, atm: &Atmosphere) -> f64 {
     let m = opt.machs.iter().copied().fold(0.0, f64::max);
-    first_height(opt.yplus, BL_YPLUS_STATION * length, atm, m) / first_height(1.0, length, atm, m)
+    first_height(opt.yplus * opt.size_factor, BL_YPLUS_STATION * length, atm, m) / first_height(1.0, length, atm, m)
 }
 
 /// Prism boundary layer (RANS), `bl` in `params.json`.
@@ -187,6 +251,36 @@ pub fn bl_layers(h1: f64, top: f64, ratio: f64) -> (usize, f64) {
     (n, t)
 }
 
+/// Growth ratio `r` (1 to 2) of `n` layers of first height `h1` that add up to `thickness` (1 when `n` layers of `h1` are
+/// already as thick).
+fn layer_ratio(h1: f64, n: usize, thickness: f64) -> f64 {
+    if thickness <= n as f64 * h1 {
+        return 1.0;
+    }
+    let (mut lo, mut hi) = (1.0f64, 2.0f64);
+    for _ in 0..100 {
+        let r = 0.5 * (lo + hi);
+        if h1 * (r.powi(n as i32) - 1.0) / (r - 1.0) > thickness {
+            hi = r;
+        } else {
+            lo = r;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// The prism layer of the level `factor` of a layer of first height `h1` and `thickness`: first height `factor h1`,
+/// growth ratio `BL_GROWTH^factor`, the same total thickness, the number of layers that follows from them and the
+/// growth ratio that makes exactly that many add up to the thickness. Returns (first height, layers, ratio, last layer
+/// height).
+fn scaled_layer(h1: f64, thickness: f64, factor: f64) -> (f64, usize, f64, f64) {
+    let h = h1 * factor;
+    let g = BL_GROWTH.powf(factor);
+    let n = (((1.0 + thickness * (g - 1.0) / h).ln() / g.ln()).round() as usize).max(1);
+    let r = layer_ratio(h, n, thickness);
+    (h, n, r, h * r.powi(n as i32 - 1))
+}
+
 /// Turbulent flat-plate boundary layer thickness `0.37 x Re_x^-0.2` at `x` for the freestream of `atm` at `mach`.
 pub fn turbulent_delta(x: f64, atm: &Atmosphere, mach: f64) -> f64 {
     let re = mach * atm.sound_speed * x / atm.kinematic_viscosity();
@@ -198,6 +292,12 @@ pub fn turbulent_delta(x: f64, atm: &Atmosphere, mach: f64) -> f64 {
 /// ([`bl_layers`]), with fewer layers where that is thicker than [`BL_DELTA_FACTOR`] boundary layer thicknesses at the
 /// body end (smallest solved Mach number) or [`BL_RADIUS_FRACTION`] of the largest body radius; base columns at most
 /// [`BL_BASE_FRACTION`] of the base radius; and the retry of [`BL_ATTEMPTS`].
+///
+/// With `size_factor` other than 1 the layer of the unscaled mesh above gives the total thickness, which every level
+/// keeps (the layer reaches the same distance from the wall, so the tetrahedra above it start at the same place);
+/// the first height is multiplied by the factor and the growth ratio is raised to the power of the factor, so the
+/// layer count follows from them; the size of the tetrahedra at the layer top ([`BlParams::top_size`]), the
+/// fan and the corner smoothing follow the scaled `wall_size`.
 pub fn bl_params(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere) -> BlParams {
     let m_max = opt.machs.iter().copied().fold(0.0, f64::max);
     let m_min = opt.machs.iter().copied().filter(|&m| m > 0.0).fold(f64::INFINITY, f64::min).min(m_max);
@@ -209,21 +309,23 @@ pub fn bl_params(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere) -> BlParam
         layers -= 1;
         thickness = h1 * (BL_GROWTH.powi(layers as i32) - 1.0) / (BL_GROWTH - 1.0);
     }
-    let last = h1 * BL_GROWTH.powi(layers as i32 - 1);
+    let (h1, layers, ratio, last) =
+        if opt.size_factor == 1.0 { (h1, layers, BL_GROWTH, h1 * BL_GROWTH.powi(layers as i32 - 1)) } else { scaled_layer(h1, thickness, opt.size_factor) };
+    let wall_size = LevelSizes::new(opt, None, 0.0, CURVATURE_ELEMENTS).wall_size;
     let mut next: Option<Box<BlParams>> = None;
     for &(smoothing, junction) in BL_ATTEMPTS.iter().rev() {
         next = Some(Box::new(BlParams {
             first_height: h1,
             layers,
-            ratio: BL_GROWTH,
+            ratio,
             thickness,
             edge_blunt: BL_EDGE_BLUNT,
             smoothing,
-            corner_smoothing: (2.0 * thickness / opt.wall_size).round() as usize,
+            corner_smoothing: (2.0 * thickness / wall_size).round() as usize,
             junction,
             fan: BL_FAN,
             base_thickness: thickness.min(BL_BASE_FRACTION * geom.base_radius),
-            top_size: opt.wall_size.min(last),
+            top_size: wall_size.min(last),
             retry: next,
         }));
     }
@@ -365,6 +467,13 @@ pub fn cfd_profile(geom: &Geometry, tail_length: f64) -> Vec<[f64; 2]> {
 
 impl MeshParams {
     pub fn new(opt: &CfdOptions, geom: &Geometry, dir: &Path, threads: usize) -> Self {
+        Self::with_base(opt, geom, dir, threads, CURVATURE_ELEMENTS, MIN_SIZE_DIVISOR)
+    }
+
+    /// [`MeshParams::new`] with the curvature count and the smallest-size divisor of the unscaled mesh given (the STL
+    /// surface uses [`STL_CURVATURE_ELEMENTS`] and [`STL_MIN_SIZE_DIVISOR`]); the lengths are those of the refinement
+    /// level of `opt.size_factor` ([`LevelSizes`]).
+    pub fn with_base(opt: &CfdOptions, geom: &Geometry, dir: &Path, threads: usize, curvature_elements: usize, min_size_divisor: f64) -> Self {
         let length = geom.length;
         let r = opt.farfield * length;
         let p = |n: &str| dir.join(n).display().to_string();
@@ -377,6 +486,7 @@ impl MeshParams {
             (false, true) => (true, "full_mirror"),
             (false, false) => (false, "full_box"),
         };
+        let sizes = LevelSizes::new(opt, fins.as_ref().map(|f| f.thickness), r, curvature_elements);
         MeshParams {
             out_su2: p("mesh.su2"),
             y_mirror,
@@ -391,12 +501,12 @@ impl MeshParams {
             center_x: 0.5 * length,
             farfield_radius: r,
             symmetry: opt.symmetry,
-            wall_size: opt.wall_size,
-            fin_size: opt.fin_size_for(fins.as_ref().map(|f| f.thickness)),
-            max_size: r / 10.0,
-            growth: 1.2,
-            curvature_elements: 24,
-            min_size_divisor: 8.0,
+            wall_size: sizes.wall_size,
+            fin_size: sizes.fin_size,
+            max_size: sizes.max_size,
+            growth: sizes.growth,
+            curvature_elements: sizes.curvature_elements,
+            min_size_divisor,
             tail_length,
             threads: threads.max(1),
             fin_roll_deg: opt.fin_roll_deg,
@@ -892,14 +1002,13 @@ mod tests {
         let dir = Path::new("/a");
         let digest = |p: &MeshParams| hash_parts(&[serde_json::to_string(p).unwrap().as_bytes()]);
         let cad = |o: &CfdOptions| MeshParams::cad(o, &g, &atm, dir, 4);
-        let mut stl = MeshParams::new(&CfdOptions { surface: crate::config::SurfaceKind::Stl, ..Default::default() }, &g, dir, 4);
+        let stl_opt = CfdOptions { surface: crate::config::SurfaceKind::Stl, ..Default::default() };
+        let mut stl = MeshParams::with_base(&stl_opt, &g, dir, 4, STL_CURVATURE_ELEMENTS, STL_MIN_SIZE_DIVISOR);
         stl.kind = "stl".into();
         stl.domain = "stl_half".into();
         stl.union_hash = "u".into();
         stl.stl_surface = "union_clip.stl".into();
         stl.stl_remesh = "classify".into();
-        stl.curvature_elements = 12;
-        stl.min_size_divisor = 5.0;
         stl.tail_length = 0.0;
         let cases: Vec<(&str, MeshParams)> = vec![
             ("euler", cad(&CfdOptions::default())),
@@ -921,6 +1030,97 @@ mod tests {
         for ((name, p), (wn, wd, wh)) in cases.iter().zip(want) {
             assert_eq!((*name, digest(p).as_str(), mesh_hash(p).as_str()), (wn, wd, wh), "{name}");
         }
+    }
+
+    #[test]
+    fn size_factor_scales_every_length_of_the_mesh_and_nothing_else() {
+        let g = sample_geom();
+        let atm = AtmosphereModel::default().at(0.0);
+        let dir = Path::new("/a");
+        let t = g.fins.as_ref().unwrap().thickness;
+        let base = MeshParams::cad(&CfdOptions::default(), &g, &atm, dir, 4);
+        for f in [0.5, 0.794, 0.63, 2.0] {
+            let o = CfdOptions { size_factor: f, ..Default::default() };
+            let p = MeshParams::cad(&o, &g, &atm, dir, 4);
+            // The sizes: wall, fin (a quarter of the fin thickness, scaled), largest size, growth slope 0.2 f, curvature count / f.
+            assert!((p.wall_size / (f * base.wall_size) - 1.0).abs() < 1e-12, "{f}");
+            assert!((p.fin_size / (f * t / 4.0) - 1.0).abs() < 1e-12, "{f}");
+            assert!((p.max_size / (f * base.max_size) - 1.0).abs() < 1e-12, "{f}");
+            assert!(((p.growth - 1.0) / (f * (base.growth - 1.0)) - 1.0).abs() < 1e-12, "{f}");
+            assert_eq!(p.curvature_elements, (24.0 / f).round() as usize, "{f}");
+            // The size field h(s) = f (wall_size + 0.2 s) reaches the largest size at the same distance, and the smallest size
+            // (wall_size over the divisor) scales.
+            let dist = |m: &MeshParams| (m.max_size - m.wall_size) / (m.growth - 1.0);
+            assert!((dist(&p) / dist(&base) - 1.0).abs() < 1e-12, "{f}");
+            assert_eq!(p.min_size_divisor, base.min_size_divisor);
+            // The domain and the geometry do not change.
+            assert_eq!((p.farfield_radius, p.center_x, p.length, p.tail_length), (base.farfield_radius, base.center_x, base.length, base.tail_length));
+            assert_eq!(serde_json::to_string(&p.profile).unwrap(), serde_json::to_string(&base.profile).unwrap());
+            assert_eq!(serde_json::to_string(&p.fins).unwrap(), serde_json::to_string(&base.fins).unwrap());
+            assert_ne!(mesh_hash(&p), mesh_hash(&base), "{f}");
+        }
+        // An explicit fin size scales too; the STL surface scales its own curvature count.
+        let e = MeshParams::cad(&CfdOptions { fin_size: crate::FinSize::Size(0.0015), size_factor: 0.5, ..Default::default() }, &g, &atm, dir, 4);
+        assert!((e.fin_size - 0.00075).abs() < 1e-15);
+        let s = MeshParams::with_base(&CfdOptions { size_factor: 0.5, ..Default::default() }, &g, dir, 4, STL_CURVATURE_ELEMENTS, STL_MIN_SIZE_DIVISOR);
+        assert_eq!((s.curvature_elements, s.min_size_divisor), (24, 5.0));
+        // The fin refinement switches on and off at the same place (fin_size < wall_size) on every level.
+        for f in [0.5, 1.0, 2.0] {
+            let r = MeshParams::cad(&CfdOptions { size_factor: f, ..CfdOptions::rans() }, &g, &atm, dir, 4);
+            assert_eq!(r.fin_size, r.wall_size, "{f}");
+        }
+        assert_eq!(scaled_curvature_elements(24, 1.0), 24);
+        assert_eq!(scaled_curvature_elements(24, 0.794), 30);
+        assert_eq!(scaled_curvature_elements(24, 0.63), 38);
+        assert_eq!(scaled_curvature_elements(12, 3.0), 4);
+    }
+
+    #[test]
+    fn size_factor_keeps_the_layer_thickness_and_refines_its_layers() {
+        let g = sample_geom();
+        let atm = AtmosphereModel::default().at(0.0);
+        let machs = vec![0.8, 2.0];
+        // 8 mm: the cap decides the thickness; 2.5 mm: the growth law (no cap).
+        for w in [0.008, 0.0025] {
+            let o = |f: f64| CfdOptions { size_factor: f, wall_size: w, machs: machs.clone(), ..CfdOptions::rans() };
+            let b = bl_params(&o(1.0), &g, &atm);
+            let mut previous = (b.layers, b.first_height);
+            for f in [0.794, 0.63, 0.5] {
+                let l = bl_params(&o(f), &g, &atm);
+                // The total thickness is that of the unscaled layer; the first height scales; the growth ratio is 1.2^f.
+                assert_eq!(l.thickness, b.thickness, "{w} {f}");
+                assert!((l.first_height / (f * b.first_height) - 1.0).abs() < 1e-12, "{w} {f}");
+                assert!((l.ratio.ln() / (f * BL_GROWTH.ln()) - 1.0).abs() < 0.03, "{w} {f}: {}", l.ratio);
+                assert!(l.layers > previous.0 && l.first_height < previous.1, "{w} {f}: {} layers", l.layers);
+                // The layers add up to the thickness with that ratio.
+                let sum = l.first_height * (l.ratio.powi(l.layers as i32) - 1.0) / (l.ratio - 1.0);
+                assert!((sum / l.thickness - 1.0).abs() < 1e-9, "{w} {f}");
+                // The tetrahedra above start at about f times the unscaled size; the base cap is geometry.
+                assert!((l.top_size / (f * b.top_size) - 1.0).abs() < 0.12, "{w} {f}: {} vs {}", l.top_size, f * b.top_size);
+                assert_eq!(l.base_thickness, b.base_thickness);
+                assert_eq!(l.corner_smoothing, (2.0 * l.thickness / (f * w)).round() as usize);
+                // Each level keeps the retry chain of the unscaled layer.
+                assert_eq!(l.retry.as_ref().map(|r| (r.smoothing, r.layers)), b.retry.as_ref().map(|r| (r.smoothing, l.layers)));
+                previous = (l.layers, l.first_height);
+            }
+            // A coarser level has fewer layers, the same thickness.
+            let c = bl_params(&o(2.0), &g, &atm);
+            assert!(c.layers < b.layers && c.thickness == b.thickness && c.first_height > b.first_height);
+        }
+        // y+ of the first cell follows the level.
+        let rans = CfdOptions::rans();
+        let y = |f: f64| wall_yplus(&CfdOptions { size_factor: f, ..rans.clone() }, g.length, &atm);
+        assert!((y(0.5) / y(1.0) - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn layer_ratio_solves_the_geometric_sum() {
+        for (h, n, t) in [(1e-6, 40, 5e-3), (3e-7, 66, 5.56e-3), (1e-5, 8, 4e-4)] {
+            let r = layer_ratio(h, n, t);
+            let sum = h * (r.powi(n as i32) - 1.0) / (r - 1.0);
+            assert!((sum / t - 1.0).abs() < 1e-9 && r > 1.0 && r < 2.0, "{h} {n} {t}: {r}");
+        }
+        assert_eq!(layer_ratio(1e-3, 3, 2e-3), 1.0);
     }
 
     #[test]

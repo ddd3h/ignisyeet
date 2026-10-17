@@ -3216,6 +3216,11 @@ mod tests {
             assert_eq!(plain, source_hash(&load_sample(&cfd_text(resource))).unwrap(), "{resource}");
         }
         assert_ne!(plain, source_hash(&load_sample(&cfd_text("iterations = 77"))).unwrap());
+        // The mesh refinement level changes the table; its default does not change the key of an existing configuration.
+        assert_eq!(plain, source_hash(&load_sample(&cfd_text("size_factor = 1.0"))).unwrap());
+        let fine = source_hash(&load_sample(&cfd_text("size_factor = 0.794"))).unwrap();
+        assert_ne!(plain, fine);
+        assert_ne!(fine, source_hash(&load_sample(&cfd_text("size_factor = 0.63"))).unwrap());
         assert_ne!(base, plain);
         // The aero settings of the Barrowman method still matter.
         assert_ne!(base, source_hash(&load_sample(&text.replace("mach_step = 0.02", "mach_step = 0.04"))).unwrap());

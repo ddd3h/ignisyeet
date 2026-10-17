@@ -21,7 +21,7 @@ use crate::config::{CfdOptions, SurfaceKind};
 use anyhow::{bail, Context, Result};
 use geom::stl::Triangle;
 use geom::{Geometry, Vec3};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -276,7 +276,8 @@ pub fn repair(tris: &[Triangle], tol: f64) -> Result<Repaired> {
     let mut components = Vec::new();
     for (ci, (_, members)) in groups.iter().enumerate() {
         // Consistent orientation by propagation over the shared edges.
-        let mut edges: HashMap<(usize, usize), Vec<(usize, bool)>> = HashMap::new();
+        // Also make the first non-manifold edge reported below deterministic.
+        let mut edges: BTreeMap<(usize, usize), Vec<(usize, bool)>> = BTreeMap::new();
         for (m, &t) in members.iter().enumerate() {
             let k = idx[t];
             for i in 0..3 {
@@ -393,7 +394,9 @@ pub fn base_ring(tris: &[Triangle], length: f64, tol: f64) -> Option<Vec<Vec3>> 
             }
         }
     }
-    let &start = next.keys().next()?;
+    // A random loop origin changes the fairing's floating-point sums and triangle order,
+    // hence the union input/hash and the downstream volume mesh across processes.
+    let &start = next.keys().min()?;
     let mut ring = Vec::new();
     let mut cur = start;
     loop {
@@ -1041,6 +1044,31 @@ mod tests {
         // The body is the big component, 0.6 m^3... check its volume against the geometry (about 10.9 L).
         let vol: f64 = r.report.components.iter().map(|c| c.volume).sum();
         assert!((vol / g.volume - 1.0).abs() < 0.1, "{vol} vs {}", g.volume);
+    }
+
+    #[test]
+    fn repair_and_base_ring_order_are_deterministic() {
+        let (raw, g) = sample_stl();
+        let input = to_cfd_frame(&raw, &g);
+        let repaired = repair(&input, 1e-6 * g.length).unwrap();
+        let body = repaired.components.iter().max_by_key(|c| c.len()).unwrap();
+        let ring = base_ring(body, g.length, 1e-4 * g.length).unwrap();
+        let k = |v: Vec3| key(v, 1e-9 * g.length.max(1.0));
+        let mut sorted: Vec<_> = ring.iter().copied().map(k).collect();
+        sorted.sort_unstable();
+        assert_eq!(k(ring[0]), sorted[0]);
+        let cone = fairing_cone(g.length, g.base_radius, 0.3, 0.008, Some(&ring));
+        // Each call constructs fresh, independently seeded HashMaps. Compare exact ordering,
+        // not just topology; rotate cap input too so its insertion order cannot pick the origin.
+        for offset in 0..8 {
+            let again = repair(&input, 1e-6 * g.length).unwrap();
+            assert_eq!(again.components, repaired.components);
+            let mut rotated = body.clone();
+            rotated.rotate_left(offset);
+            let again = base_ring(&rotated, g.length, 1e-4 * g.length).unwrap();
+            assert_eq!(again, ring);
+            assert_eq!(fairing_cone(g.length, g.base_radius, 0.3, 0.008, Some(&again)), cone);
+        }
     }
 
     #[test]

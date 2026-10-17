@@ -127,3 +127,31 @@ fn a_result_stored_before_the_classification_loads_as_unknown() {
     // The fields of the old verdict are untouched.
     assert!(r.stalled && !r.converged && r.iterations == 605);
 }
+
+/// `rans_markers.csv`: the history of a real RANS case (Basic Finner, M 1.293, alpha 2 deg, 404 rows) with the per-marker
+/// force columns SU2 writes for `MARKER_MONITORING= ( wall, base )` (`AERO_COEFF_SURF`). The monitored total is their sum.
+#[test]
+fn the_force_on_one_marker_has_an_iterative_uncertainty_by_the_estimator_of_the_classification() {
+    use cfd::convergence::column_evidence;
+    let h = history("rans_markers.csv");
+    let criteria = Criteria::default();
+    let c = classify(&h, h.rows.len(), &run(true, Reference::default()), &criteria);
+    let total = c.coefficients.iter().find(|k| k.name == "CFx").expect("the classification judges CFx");
+    // the same estimator on the judged column gives the evidence the classification holds (the horizon is recorded as a whole
+    // number of iterations, which changes the change still to come in the fourth digit)
+    let again = column_evidence(&h, "CFx", &c, &criteria).unwrap();
+    assert_eq!((again.mean, again.trend_significant), (total.mean, total.trend_significant));
+    let (a, b) = (again.uncertainty.unwrap(), total.uncertainty.unwrap());
+    assert!((a - b).abs() < 1e-3 * b, "{a} against {b}");
+    // the parts add up to the total (the history holds wall and base)
+    let (wall, base) = (column_evidence(&h, "CFx(wall)", &c, &criteria).unwrap(), column_evidence(&h, "CFx(base)", &c, &criteria).unwrap());
+    let sum = wall.mean.unwrap() + base.mean.unwrap();
+    assert!((sum - total.mean.unwrap()).abs() < 1e-9, "{sum} against {}", total.mean.unwrap());
+    for part in [&wall, &base] {
+        let (u, m) = (part.uncertainty.unwrap(), part.mean.unwrap());
+        assert!(u.is_finite() && u > 0.0 && u / m.abs() < 0.1, "{part:?}");
+    }
+    // a column that is not there, and a classification without a window
+    assert!(column_evidence(&h, "CFx(fin)", &c, &criteria).is_none());
+    assert!(column_evidence(&h, "CFx(wall)", &cfd::convergence::Classification::default(), &criteria).is_none());
+}

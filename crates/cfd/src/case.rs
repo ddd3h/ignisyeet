@@ -487,6 +487,7 @@ mod tests {
                 window: 60,
                 equations: vec![EquationEvidence { name: "rms[nu]".into(), peak: Some(-7.0), drop: Some(0.9), need: 2.0, ..Default::default() }],
                 coefficients: vec![],
+                ..Default::default()
             },
         };
         write_done(&dir, &r).unwrap();

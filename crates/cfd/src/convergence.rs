@@ -36,11 +36,14 @@
 //!   axial force), the centre of pressure with the body length, a moment with the force scale times the body length over
 //!   the reference length, and the rolling moment with its own mean, as in the acceptance checks of the runner.
 //! * **Iterative uncertainty.** Per series, the half-range of the window (the unsteadiness that remains) plus the
-//!   change still to come, extrapolated from the least-squares slope over the window with the time constant of the
-//!   slower of the density and turbulence residuals, `tau = 1 / (r ln 10)` with `r` the decay in orders per iteration
-//!   (at most the iteration budget, which is also the horizon when no residual falls). It is a conservative estimate
-//!   of the distance of the reported value from the fully converged one and is reported in the units of the series and
-//!   relative to its scale.
+//!   change still to come: the slope of the window times a horizon. The slope counts only when it is statistically
+//!   significant (more than [`Criteria::trend_sigmas`] standard errors from zero, the standard error taken from the
+//!   scatter of the window about its line), so that the noise of a converged coefficient is not extrapolated. While a
+//!   residual is still falling the horizon is its time constant, `tau = 1 / (r ln 10)` with `r` the decay in orders per
+//!   iteration of the slower of the density and turbulence residuals, at most the iteration budget; once nothing falls any
+//!   more the coefficients have nothing left to converge with, and the trend is followed for [`Criteria::horizon_windows`]
+//!   windows only. It is a conservative estimate of the distance of the reported value from the fully converged one and is
+//!   reported in the units of the series and relative to its scale.
 //!
 //! # Decision
 //!
@@ -49,18 +52,24 @@
 //! `unknown`; every equation dropped enough and every series steady gives `converged`; of the rest, a case with a
 //! lagging equation (one not yet dropped enough; when none lags, the density or a turbulence residual) that is still
 //! falling by more than [`Criteria::falling`] orders per window is `unfinished`; one whose coefficients oscillate
-//! periodically about a steady mean is a `limit_cycle`; everything else is `stalled`.
+//! periodically about a steady mean is a `limit_cycle`; everything else is `stalled`. The `reason` of a case names the
+//! equation or the series and the criterion that decided, with its numbers.
 //!
-//! * A series is *steady* when its relative half-range, its relative drift and its relative extrapolated remaining
-//!   change are all within its tolerance ([`Criteria::steady`]; the centre of pressure [`Criteria::xcp`]; the rolling
-//!   moment [`Criteria::roll_moment`]).
-//! * A series *oscillates periodically* when its half-range exceeds the tolerance and its mean crosses the window mean
-//!   at least [`Criteria::cycle_crossings`] times at regular intervals longer than a few iterations; the oscillation is
-//!   *about a steady mean* when the drift of every series stays within [`Criteria::cycle_drift`] of its half-range (or
-//!   its tolerance). Noise and drift fail this.
+//! * A series is *steady* when its relative half-range, its relative drift between the two halves of the window (counted
+//!   only for a significant trend) and its relative extrapolated remaining change are all within its tolerance
+//!   ([`Criteria::steady`]; the centre of pressure [`Criteria::xcp`]; the rolling moment [`Criteria::roll_moment`]).
+//! * A series *oscillates periodically* when it swings about its trend line by more than the tolerance over the
+//!   periodicity tail (the last [`Criteria::tail_windows`] windows, at most half the rows) and the swing is regular: at
+//!   least [`Criteria::cycle_crossings`] crossings of the trend line (two full periods), a period of at least twice
+//!   [`Criteria::min_gap`] rows, and periods (the spacing of crossings in the same direction, so that unequal halves of a
+//!   wave do not matter) whose coefficient of variation is below [`Criteria::cycle_gap_cv`]. White noise has no regular
+//!   spacing, a drift has no crossings, and a series within its tolerance reports none. The oscillation is *about a steady
+//!   mean* when the trend line of the tail rises or falls by at most [`Criteria::cycle_drift`] of the swing (or the
+//!   tolerance) for every series.
 //! * *Divergence rules*, on the median of the last [`Criteria::rise_rows`] rows: an equation [`Criteria::flow_rise`]
 //!   (turbulence: [`Criteria::turbulence_rise`]) orders above its minimum since row 10 *and* back above the level it
-//!   needs for convergence (a residual at the round-off floor wandering by orders is no divergence); an equation
+//!   needs for convergence from its peak (a residual at the round-off floor wandering by orders is no divergence, and a
+//!   warm start is measured from the peak of the cold start of its chain, [`Reference`]); an equation
 //!   [`Criteria::above_reference`] orders above a stored cold-start reference peak; a force coefficient above
 //!   [`Criteria::absurd_force`].
 //!
@@ -82,8 +91,18 @@ const MIN_WINDOW: usize = MIN_ROWS / 2;
 pub const ROLL_MOMENT_TOLERANCE: f64 = 0.03;
 /// Largest drift of an oscillating series, as a fraction of its half-range.
 pub const CYCLE_DRIFT: f64 = 0.5;
-/// Fewest crossings of the window mean of a periodic oscillation.
-pub const CYCLE_CROSSINGS: usize = 4;
+/// Fewest crossings of the trend line of a periodic oscillation: two full periods.
+pub const CYCLE_CROSSINGS: usize = 5;
+/// The periodicity is judged on this many windows (at most half the rows).
+pub const TAIL_WINDOWS: usize = 4;
+/// Fewest rows in a half period of an oscillation counted as periodic: faster is noise.
+pub const MIN_GAP: f64 = 5.0;
+/// Largest coefficient of variation of the periods (spacings of crossings in the same direction) of a periodic oscillation.
+pub const CYCLE_GAP_CV: f64 = 0.25;
+/// A coefficient trend counts when its slope is this many standard errors from zero.
+pub const TREND_SIGMAS: f64 = 2.0;
+/// Windows a trend is followed over once no residual falls any more.
+pub const HORIZON_WINDOWS: f64 = 2.0;
 /// Rise of an equation above its cold-start reference peak taken as divergence (orders).
 pub const ABOVE_REFERENCE: f64 = 1.0;
 /// The centre of pressure is judged (instead of the moment) where the mean force is more than this many times its
@@ -92,8 +111,6 @@ const XCP_MIN_FORCE: f64 = 20.0;
 /// Absolute floor of the force tolerance and of the rolling-moment tolerance (as in the acceptance checks).
 const FORCE_FLOOR: f64 = 1e-5;
 const ROLL_FLOOR: f64 = 2e-5;
-/// Shortest half period of an oscillation counted as periodic (iterations): faster is noise.
-const MIN_HALF_PERIOD: f64 = 3.0;
 
 /// Convergence status of a case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -160,8 +177,18 @@ pub struct Criteria {
     pub roll_moment: f64,
     /// Largest drift of an oscillating series as a fraction of its half-range ([`CYCLE_DRIFT`]).
     pub cycle_drift: f64,
-    /// Fewest crossings of the window mean of a periodic oscillation ([`CYCLE_CROSSINGS`]).
+    /// Fewest crossings of the trend line of a periodic oscillation ([`CYCLE_CROSSINGS`]).
     pub cycle_crossings: usize,
+    /// The periodicity is judged on this many windows ([`TAIL_WINDOWS`]).
+    pub tail_windows: usize,
+    /// Fewest rows in a half period of a periodic oscillation ([`MIN_GAP`]).
+    pub min_gap: f64,
+    /// Largest coefficient of variation of the periods of an oscillation ([`CYCLE_GAP_CV`]).
+    pub cycle_gap_cv: f64,
+    /// A coefficient trend counts when its slope is this many standard errors from zero ([`TREND_SIGMAS`]).
+    pub trend_sigmas: f64,
+    /// Windows a trend is extrapolated over once no residual falls any more ([`HORIZON_WINDOWS`]).
+    pub horizon_windows: f64,
     /// Rise of a flow equation above its minimum taken as divergence, orders ([`DIVERGENCE_RHO_RISE`]).
     pub flow_rise: f64,
     /// The same for a turbulence equation ([`DIVERGENCE_NU_RISE`]).
@@ -187,6 +214,11 @@ impl Default for Criteria {
             roll_moment: ROLL_MOMENT_TOLERANCE,
             cycle_drift: CYCLE_DRIFT,
             cycle_crossings: CYCLE_CROSSINGS,
+            tail_windows: TAIL_WINDOWS,
+            min_gap: MIN_GAP,
+            cycle_gap_cv: CYCLE_GAP_CV,
+            trend_sigmas: TREND_SIGMAS,
+            horizon_windows: HORIZON_WINDOWS,
             flow_rise: DIVERGENCE_RHO_RISE,
             turbulence_rise: DIVERGENCE_NU_RISE,
             rise_rows: DIVERGENCE_ROWS,
@@ -364,6 +396,14 @@ pub struct CoefficientEvidence {
     /// Difference of the means of the two halves of the window, relative to the scale of the series.
     #[serde(default)]
     pub drift: Option<f64>,
+    /// The least-squares trend of the window is statistically significant (see [`Criteria::trend_sigmas`]); only then do the
+    /// drift and the extrapolation count.
+    #[serde(default)]
+    pub trend_significant: bool,
+    /// The change still to come, extrapolated from the trend of the window over [`Classification::horizon`] iterations
+    /// (0 without a significant trend), relative to the scale of the series.
+    #[serde(default)]
+    pub extrapolated: Option<f64>,
     /// Iterative uncertainty: half-range of the window plus the change still to come extrapolated from the trend, in the
     /// units of the series.
     #[serde(default)]
@@ -371,7 +411,8 @@ pub struct CoefficientEvidence {
     /// The same relative to the scale of the series.
     #[serde(default)]
     pub uncertainty_rel: Option<f64>,
-    /// Crossings of the window mean (hysteresis of a quarter of the half-range).
+    /// Crossings of the trend line over the periodicity tail (hysteresis of a quarter of the half-range); 0 when the
+    /// oscillation is within the tolerance.
     #[serde(default)]
     pub crossings: usize,
 }
@@ -390,6 +431,9 @@ pub struct Classification {
     /// Rows of the window the coefficient statistics and the falling test use.
     #[serde(default)]
     pub window: usize,
+    /// Iterations the coefficient trends were extrapolated over.
+    #[serde(default)]
+    pub horizon: usize,
     #[serde(default)]
     pub equations: Vec<EquationEvidence>,
     #[serde(default)]
@@ -476,7 +520,8 @@ fn judged_columns(h: &History, kind: StabilityKind) -> Vec<RawCol> {
     v
 }
 
-/// One judged series over the window: a coefficient, or the centre of pressure formed from a force and its moment.
+/// One judged series: a coefficient, or the centre of pressure formed from a force and its moment. `values` are the
+/// last `tail` rows (the periodicity tail); the window the steadiness is judged on is the end of it.
 struct Item {
     name: String,
     values: Vec<f64>,
@@ -486,14 +531,16 @@ struct Item {
     tol: f64,
 }
 
-/// The series judged over the last `w` of the first `m` rows: the forces against the larger mean force, the centre of
-/// pressure `-CMy / CFz` (with sideslip also `CMz / CFy`) against the body length where the force is large enough to
-/// define it and the moment against the force scale times the length ratio where it is not, and the rolling moment
-/// against its own mean. These are the quantities the acceptance checks of the runner judge and the table uses.
-fn judged_items(h: &History, cols: &[RawCol], m: usize, w: usize, run: &Run, c: &Criteria) -> Vec<Item> {
-    let series = |col: usize| -> Vec<f64> { h.rows[m - w..m].iter().map(|r| r[col]).collect() };
+/// The series judged over the last `tail` of the first `m` rows (the last `w` of them are the window): the forces against
+/// the larger mean force, the centre of pressure `-CMy / CFz` (with sideslip also `CMz / CFy`) against the body length
+/// where the force is large enough to define it and the moment against the force scale times the length ratio where it
+/// is not, and the rolling moment against its own mean. These are the quantities the acceptance checks of the runner
+/// judge and the table uses.
+fn judged_items(h: &History, cols: &[RawCol], m: usize, w: usize, tail: usize, run: &Run, c: &Criteria) -> Vec<Item> {
+    let series = |col: usize| -> Vec<f64> { h.rows[m - tail..m].iter().map(|r| r[col]).collect() };
+    let window_mean = |v: &[f64]| mean(&v[v.len() - w..]);
     let find = |names: &[&str]| cols.iter().find(|k| names.iter().any(|n| k.name.eq_ignore_ascii_case(n)));
-    let force_max = cols.iter().filter(|k| k.force).map(|k| mean(&series(k.col)).abs()).fold(0.0, f64::max);
+    let force_max = cols.iter().filter(|k| k.force).map(|k| window_mean(&series(k.col)).abs()).fold(0.0, f64::max);
     let force_scale = force_max + FORCE_FLOOR / c.steady;
     let mut items: Vec<Item> =
         cols.iter().filter(|k| k.force).map(|k| Item { name: k.name.clone(), values: series(k.col), scale: force_scale, tol: c.steady }).collect();
@@ -502,7 +549,7 @@ fn judged_items(h: &History, cols: &[RawCol], m: usize, w: usize, run: &Run, c: 
         let Some(mo) = moment else { return };
         if let Some(f) = force {
             let (fv, mv) = (series(f.col), series(mo.col));
-            if mean(&fv).abs() > XCP_MIN_FORCE * (c.steady * force_max + FORCE_FLOOR) {
+            if window_mean(&fv).abs() > XCP_MIN_FORCE * (c.steady * force_max + FORCE_FLOOR) {
                 let x: Vec<f64> = fv.iter().zip(&mv).map(|(f, m)| sign * m / f).collect();
                 if x.iter().all(|v| v.is_finite()) {
                     items.push(Item { name: xcp.to_string(), values: x, scale: run.length_ratio, tol: c.xcp });
@@ -519,41 +566,80 @@ fn judged_items(h: &History, cols: &[RawCol], m: usize, w: usize, run: &Run, c: 
     if run.kind == StabilityKind::Roll {
         if let Some(k) = find(&["CMx"]) {
             let v = series(k.col);
-            items.push(Item { name: k.name.clone(), scale: mean(&v).abs() + ROLL_FLOOR / c.roll_moment, values: v, tol: c.roll_moment });
+            items.push(Item { name: k.name.clone(), scale: window_mean(&v).abs() + ROLL_FLOOR / c.roll_moment, values: v, tol: c.roll_moment });
         }
     }
     items
 }
 
-/// Crossings of the mean of `v` (Schmitt trigger at a quarter of `half`) and whether they are regular: at least
-/// `min_crossings` of them, intervals of more than [`MIN_HALF_PERIOD`] rows, two thirds of them within half to one and
-/// a half times the median interval.
-fn crossings(v: &[f64], mean: f64, half: f64, min_crossings: usize) -> (usize, bool) {
+/// Least-squares line through `v` against the row index: (slope per row, intercept at row 0, standard error of the slope
+/// from the scatter of `v` about the line; 0 for fewer than three values).
+fn trend(v: &[f64]) -> (f64, f64, f64) {
+    let n = v.len() as f64;
+    if v.len() < 2 {
+        return (0.0, v.first().copied().unwrap_or(0.0), 0.0);
+    }
+    let (xm, ym) = ((n - 1.0) / 2.0, mean(v));
+    let sxx: f64 = (0..v.len()).map(|i| (i as f64 - xm).powi(2)).sum();
+    let sxy: f64 = v.iter().enumerate().map(|(i, y)| (i as f64 - xm) * (y - ym)).sum();
+    let (b, a) = (sxy / sxx, ym - sxy / sxx * xm);
+    if v.len() < 3 {
+        return (b, a, 0.0);
+    }
+    let sse: f64 = v.iter().enumerate().map(|(i, y)| (y - a - b * i as f64).powi(2)).sum();
+    (b, a, (sse / (n - 2.0) / sxx).sqrt())
+}
+
+/// Oscillation of a series about its trend line.
+struct Oscillation {
+    /// Half of (largest minus smallest value) about the trend line.
+    half: f64,
+    /// Crossings of the trend line (Schmitt trigger at a quarter of `half`).
+    crossings: usize,
+    /// At least [`Criteria::cycle_crossings`] crossings (two full periods), a mean period of at least twice
+    /// [`Criteria::min_gap`] rows and periods whose coefficient of variation is below [`Criteria::cycle_gap_cv`].
+    periodic: bool,
+    /// Mean period (rows): the spacing of crossings in the same direction.
+    period: f64,
+    /// Slope of the trend line (per row).
+    slope: f64,
+}
+
+/// The oscillation of `v` about its least-squares line. A period is the spacing of two successive crossings in the same
+/// direction (rising or falling), so that a waveform with unequal halves is as periodic as a sine; noise has no regular
+/// spacing and drift has too few crossings.
+fn oscillation(v: &[f64], c: &Criteria) -> Oscillation {
+    let (b, a, _) = trend(v);
+    let d: Vec<f64> = v.iter().enumerate().map(|(i, y)| y - a - b * i as f64).collect();
+    let half = 0.5 * (d.iter().cloned().fold(f64::NEG_INFINITY, f64::max) - d.iter().cloned().fold(f64::INFINITY, f64::min));
     let threshold = 0.25 * half;
     let mut side: Option<bool> = None;
-    let mut at = Vec::new();
-    for (i, x) in v.iter().enumerate() {
-        let d = x - mean;
-        let s = if d > threshold {
+    let (mut rising, mut falling) = (Vec::new(), Vec::new());
+    for (i, x) in d.iter().enumerate() {
+        let s = if *x > threshold {
             true
-        } else if d < -threshold {
+        } else if *x < -threshold {
             false
         } else {
             continue;
         };
         if side.is_some_and(|p| p != s) {
-            at.push(i as f64);
+            if s {
+                rising.push(i as f64);
+            } else {
+                falling.push(i as f64);
+            }
         }
         side = Some(s);
     }
-    let n = at.len();
-    if n < min_crossings.max(2) {
-        return (n, false);
+    let crossings = rising.len() + falling.len();
+    let periods: Vec<f64> = rising.windows(2).chain(falling.windows(2)).map(|w| w[1] - w[0]).collect();
+    if periods.len() < 2 {
+        return Oscillation { half, crossings, periodic: false, period: f64::NAN, slope: b };
     }
-    let gaps: Vec<f64> = at.windows(2).map(|w| w[1] - w[0]).collect();
-    let m = median(&gaps);
-    let regular = gaps.iter().filter(|g| **g >= 0.5 * m && **g <= 1.5 * m).count();
-    (n, m >= MIN_HALF_PERIOD && 3 * regular >= 2 * gaps.len())
+    let period = mean(&periods);
+    let cv = (periods.iter().map(|p| (p - period).powi(2)).sum::<f64>() / periods.len() as f64).sqrt() / period;
+    Oscillation { half, crossings, periodic: crossings >= c.cycle_crossings && period >= 2.0 * c.min_gap && cv < c.cycle_gap_cv, period, slope: b }
 }
 
 struct Stats {
@@ -562,38 +648,67 @@ struct Stats {
     oscillating: bool,
     mean_steady: bool,
     period: f64,
+    /// The criterion furthest beyond its tolerance (ratio to the tolerance, text), if any is.
+    failing: Option<(f64, String)>,
 }
 
-/// Evidence and tests of every judged series; `tau` is the horizon of the extrapolation of its trend (iterations).
-fn series_stats(items: &[Item], tau: f64, c: &Criteria) -> Vec<Stats> {
+/// Evidence and tests of every judged series. The statistics are those of the last `w` rows (the end of the series); the
+/// periodicity is judged on the whole series (the periodicity tail). `horizon` is how many iterations the trend of
+/// the window is extrapolated over; a trend counts only when it is statistically significant, that is when its slope is
+/// more than [`Criteria::trend_sigmas`] standard errors from zero (the standard error from the scatter of the window about
+/// its line), so that the noise of a converged coefficient is not extrapolated.
+fn series_stats(items: &[Item], w: usize, horizon: f64, c: &Criteria) -> Vec<Stats> {
     items
         .iter()
         .map(|it| {
-            let v = &it.values;
+            let v = &it.values[it.values.len() - w..];
             let mean_v = mean(v);
             let (lo, hi) = (v.iter().cloned().fold(f64::INFINITY, f64::min), v.iter().cloned().fold(f64::NEG_INFINITY, f64::max));
             let half = 0.5 * (hi - lo);
             let (a, b) = v.split_at(v.len() / 2);
             let drift = (mean(b) - mean(a)).abs();
-            let extra = (slope(v) * tau).abs();
-            let (cross, periodic) = crossings(v, mean_v, half, c.cycle_crossings);
-            let (half_rel, drift_rel, extra_rel) = (half / it.scale, drift / it.scale, extra / it.scale);
+            let (slope_w, _, se) = trend(v);
+            let significant = slope_w.abs() > c.trend_sigmas * se;
+            let (drift_eff, extra) = if significant { (drift, slope_w.abs() * horizon) } else { (0.0, 0.0) };
+            let osc = oscillation(&it.values, c);
+            let amplitude = osc.half / it.scale;
+            let oscillating_beyond_tol = amplitude > it.tol;
+            let (half_rel, drift_rel, extra_rel) = (half / it.scale, drift_eff / it.scale, extra / it.scale);
+            let tol = it.tol;
+            // Every criterion the series fails, with its number; the series that fails the most is the one the reason names.
+            let mut pieces = Vec::new();
+            if half_rel > tol {
+                pieces.push(format!("half-range {} (limit {})", pct(half_rel), pct(tol)));
+            }
+            if drift_rel > tol {
+                pieces.push(format!("{} between the two halves of the last {w} iterations (limit {})", pct(drift_rel), pct(tol)));
+            }
+            if extra_rel > tol {
+                pieces.push(format!("{} still to come over the next {horizon:.0} iterations (limit {})", pct(extra_rel), pct(tol)));
+            }
+            let ratio = (half_rel / tol).max(drift_rel / tol).max(extra_rel / tol);
+            let failing = (!pieces.is_empty()).then(|| (ratio, format!("{}: {}", it.name, pieces.join(", "))));
             Stats {
                 evidence: CoefficientEvidence {
                     name: it.name.clone(),
                     mean: finite(mean_v),
                     min: finite(lo),
                     max: finite(hi),
-                    half_range: finite(half_rel),
-                    drift: finite(drift_rel),
+                    half_range: finite(half / it.scale),
+                    drift: finite(drift / it.scale),
+                    trend_significant: significant,
+                    extrapolated: finite(extra_rel),
                     uncertainty: finite(half + extra),
                     uncertainty_rel: finite((half + extra) / it.scale),
-                    crossings: cross,
+                    crossings: if oscillating_beyond_tol { osc.crossings } else { 0 },
                 },
-                steady: half_rel <= it.tol && drift_rel <= it.tol && extra_rel <= it.tol,
-                oscillating: half_rel > it.tol && periodic,
-                mean_steady: drift_rel <= it.tol.max(c.cycle_drift * half_rel),
-                period: if cross >= 2 { 2.0 * v.len() as f64 / cross as f64 } else { f64::NAN },
+                steady: failing.is_none(),
+                oscillating: oscillating_beyond_tol && osc.periodic,
+                // About a steady mean: the trend line over the whole periodicity tail rises or falls by at most a part of the
+                // oscillation (the drift of the window itself says little when the window is shorter than a period).
+                mean_steady: osc.slope.abs() * (it.values.len() - 1) as f64 / it.scale <= tol.max(c.cycle_drift * amplitude),
+                period: osc.period,
+                failing,
             }
         })
         .collect()
@@ -664,13 +779,9 @@ pub fn classify(h: &History, rows_judged: usize, run: &Run, c: &Criteria) -> Cla
     let mut stats: Vec<Stats> = Vec::new();
     // Equations whose fall decides `unfinished` when none lags: the density and the turbulence residuals.
     let primary: Vec<bool> = eqs.iter().map(|e| is_density(&e.name) || e.turbulence).collect();
+    let (mut dropped, mut falling) = (false, None::<EquationEvidence>);
     if usable {
-        // Time constant of the slower of the density and turbulence residuals: the horizon of the extrapolation of a
-        // coefficient trend (at most the iteration budget; a residual that does not fall leaves the whole budget).
         let eq_slopes: Vec<f64> = eqs.iter().map(|e| slope(&h.rows[m - w..m].iter().map(|r| r[e.col]).collect::<Vec<_>>())).collect();
-        let rate = eq_slopes.iter().zip(&primary).filter(|(_, p)| **p).map(|(s, _)| -s).fold(f64::INFINITY, f64::min);
-        let budget = run.budget.max(1) as f64;
-        let tau = if rate.is_finite() && rate > 0.0 { (1.0 / (rate * std::f64::consts::LN_10)).min(budget) } else { budget };
         for (e, s) in eqs.iter().zip(&eq_slopes) {
             let v: Vec<f64> = h.rows[..m].iter().map(|r| r[e.col]).collect();
             let own = v.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -689,7 +800,21 @@ pub fn classify(h: &History, rows_judged: usize, run: &Run, c: &Criteria) -> Cla
                 progress: finite(median(&v[m - 2 * w..m - w]) - median(&v[m - w..m])),
             });
         }
-        stats = series_stats(&judged_items(h, &cols, m, w, run, c), tau, c);
+        let lagging: Vec<usize> = (0..out.equations.len()).filter(|&i| !out.equations[i].dropped_enough()).collect();
+        dropped = lagging.is_empty();
+        // Still converging: a lagging equation is still falling; when none lags, the density or turbulence residual is.
+        let falling_set: Vec<usize> = if dropped { (0..primary.len()).filter(|&i| primary[i]).collect() } else { lagging };
+        falling = falling_set.iter().map(|&i| &out.equations[i]).find(|e| e.progress.is_some_and(|p| p > c.falling)).cloned();
+        // The horizon of the extrapolation of a coefficient trend: while a residual is still falling, the time constant
+        // of the slower of the density and turbulence residuals (at most the iteration budget); otherwise the coefficients
+        // have nothing left to converge with and the trend is followed for a few windows only.
+        let rate = eq_slopes.iter().zip(&primary).filter(|(_, p)| **p).map(|(s, _)| -s).fold(f64::INFINITY, f64::min);
+        let budget = run.budget.max(1) as f64;
+        let tau = if rate.is_finite() && rate > 0.0 { (1.0 / (rate * std::f64::consts::LN_10)).min(budget) } else { budget };
+        let horizon = if falling.is_some() { tau } else { tau.min(c.horizon_windows * w as f64) };
+        out.horizon = horizon.round() as usize;
+        let tail = (c.tail_windows * w).min(m / 2).max(w);
+        stats = series_stats(&judged_items(h, &cols, m, w, tail, run, c), w, horizon, c);
         out.coefficients = stats.iter().map(|s| s.evidence.clone()).collect();
     }
     if run.aborted_diverging {
@@ -705,8 +830,8 @@ pub fn classify(h: &History, rows_judged: usize, run: &Run, c: &Criteria) -> Cla
     if let Some(why) = divergence(h, &eqs, &cols, n, run, c) {
         return diverged(out, why);
     }
-    let cycle = stats.iter().any(|s| s.oscillating) && stats.iter().all(|s| s.mean_steady);
     let steady = stats.iter().all(|s| s.steady);
+    let cycle = !steady && stats.iter().any(|s| s.oscillating) && stats.iter().all(|s| s.mean_steady);
     if eqs.is_empty() {
         if cycle {
             out.status = Status::LimitCycle;
@@ -716,26 +841,26 @@ pub fn classify(h: &History, rows_judged: usize, run: &Run, c: &Criteria) -> Cla
         }
         return out;
     }
-    let lagging: Vec<usize> = (0..out.equations.len()).filter(|&i| !out.equations[i].dropped_enough()).collect();
-    let dropped = lagging.is_empty();
-    // Still converging: a lagging equation is still falling; when none lags, the density or turbulence residual is.
-    let falling_set: Vec<usize> = if dropped { (0..primary.len()).filter(|&i| primary[i]).collect() } else { lagging };
-    let falling = falling_set.iter().map(|&i| &out.equations[i]).find(|e| e.progress.is_some_and(|p| p > c.falling)).cloned();
     let worst_text = out
         .worst_equation()
         .map(|e| format!("{} dropped {:.1} of {} orders", e.name, e.drop.unwrap_or(f64::NAN), e.need))
         .unwrap_or_else(|| "no residual level is usable".into());
-    let coef_text = |s: &str| {
-        stats.iter().filter_map(|k| k.evidence.half_range).reduce(f64::max).map_or(String::new(), |x| format!("; {s} (largest half-range {})", pct(x)))
-    };
+    let largest = stats.iter().filter_map(|k| k.evidence.half_range).reduce(f64::max);
+    let largest_text = largest.map_or(String::new(), |x| format!(" (largest half-range {})", pct(x)));
+    // The criterion of the coefficients that fails the most, or that they are steady.
+    let failing_text = stats
+        .iter()
+        .filter_map(|s| s.failing.as_ref())
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or_else(|| format!("coefficients steady{largest_text}"), |(_, t)| format!("coefficients not steady: {t}"));
     let none = if cols.is_empty() { "; the history has no coefficient columns" } else { "" };
     if dropped && steady {
         out.status = Status::Converged;
-        out.reason = format!("every equation dropped enough (least margin: {worst_text}){}{none}", coef_text("coefficients steady"));
+        out.reason = format!("every equation dropped enough (least margin: {worst_text}); {failing_text}{none}");
     } else if let Some(e) = falling {
         out.status = Status::Unfinished;
         out.reason = format!(
-            "{} dropped {:.1} of {} orders and was still falling ({:.2} orders over the last {w} iterations)",
+            "{} dropped {:.1} of {} orders and was still falling ({:.2} orders over the last {w} iterations); {failing_text}{none}",
             e.name,
             e.drop.unwrap_or(f64::NAN),
             e.need,
@@ -743,11 +868,8 @@ pub fn classify(h: &History, rows_judged: usize, run: &Run, c: &Criteria) -> Cla
         );
     } else if cycle {
         out.status = Status::LimitCycle;
-        let osc = stats
-            .iter()
-            .filter(|s| s.oscillating)
-            .max_by(|a, b| a.evidence.half_range.unwrap_or(0.0).total_cmp(&b.evidence.half_range.unwrap_or(0.0)))
-            .expect("a cycle has an oscillating series");
+        let osc =
+            stats.iter().filter(|s| s.oscillating).max_by(|a, b| a.evidence.crossings.cmp(&b.evidence.crossings)).expect("a cycle has an oscillating series");
         out.reason = format!(
             "{} oscillates about a steady mean (half-range {}, period about {:.0} iterations) while the residuals do not fall ({worst_text})",
             osc.evidence.name,
@@ -757,11 +879,11 @@ pub fn classify(h: &History, rows_judged: usize, run: &Run, c: &Criteria) -> Cla
     } else {
         out.status = Status::Stalled;
         let why = if dropped {
-            "the residuals dropped enough but stopped falling while the coefficients still drift or fluctuate irregularly"
+            "the residuals dropped enough but stopped falling while the coefficients are not steady"
         } else {
             "the residuals stopped falling before they dropped enough"
         };
-        out.reason = format!("{worst_text}; {why}{}{none}", coef_text(if steady { "coefficients steady" } else { "coefficients not steady" }));
+        out.reason = format!("{worst_text}; {why}; {failing_text}{none}");
     }
     out
 }
@@ -1189,10 +1311,16 @@ mod tests {
         // Relative to the force scale: the larger mean force (CFz, about 0.4) plus the floor of the tolerance.
         let scale = cfz.uncertainty.unwrap() / cfz.uncertainty_rel.unwrap();
         assert!((scale - (0.4 + 1e-4 * 169.5 + 0.002)).abs() < 1e-9, "{scale}");
-        // A flat residual leaves the whole budget as the horizon.
+        assert_eq!(c.horizon, tau.round() as usize);
+        // Once no residual falls the trend is followed for two windows, whatever the iteration budget.
         let flat = history(200, |_| -2.0, |_| -7.0, |i| (0.3, 0.4 + 1e-4 * i as f64));
-        let u = classify(&flat, 200, &Run { budget: 1000, ..run() }, &Criteria::default()).coefficients[1].uncertainty.unwrap();
-        assert!((u - (half + 1e-4 * 1000.0)).abs() < 1e-9);
+        let f = classify(&flat, 200, &Run { budget: 1000, ..run() }, &Criteria::default());
+        assert_eq!(f.horizon, 120);
+        assert!((f.coefficients[1].uncertainty.unwrap() - (half + 1e-4 * 120.0)).abs() < 1e-9);
+        // A residual that is still falling extrapolates over its own time constant, at most the budget.
+        let slow = history(1200, |i| -2.0 - 0.0005 * i as f64, |i| -7.0 - 0.0005 * i as f64, |i| (0.3, 0.4 + 1e-4 * i as f64));
+        let s = classify(&slow, 1200, &Run { budget: 500, window: 500, ..run() }, &Criteria::default());
+        assert_eq!(s.horizon, 500, "{}", s.reason);
     }
 
     #[test]
@@ -1232,6 +1360,161 @@ mod tests {
         for s in Status::ALL {
             assert_eq!(serde_json::to_string(&s).unwrap(), format!("\"{}\"", s.name()));
         }
+    }
+
+    /// `n` rows of an Euler-like history (density and four more flow equations): `cf(i)` = (CFx, CFz, CMy).
+    fn euler_history(n: usize, rho: impl Fn(usize) -> f64, cf: &mut dyn FnMut(usize) -> (f64, f64, f64)) -> History {
+        let mut t = String::from("\"Inner_Iter\",\"rms[Rho]\",\"rms[RhoU]\",\"rms[RhoV]\",\"rms[RhoW]\",\"rms[RhoE]\",\"CFx\",\"CFz\",\"CMy\"\n");
+        for i in 0..n {
+            let r = rho(i);
+            let (fx, fz, my) = cf(i);
+            t += &format!("{i},{r},{},{},{},{},{fx},{fz},{my}\n", r + 1.0, r + 0.5, r + 0.5, r + 2.0);
+        }
+        History::parse(&t).unwrap()
+    }
+
+    /// Forces with the moment of a centre of pressure that stays 8 reference lengths behind the nose.
+    fn tracked(fx: f64, fz: f64) -> (f64, f64, f64) {
+        (fx, fz, -8.0 * fz)
+    }
+
+    fn euler_run() -> Run {
+        Run { window: 60, budget: 3000, length_ratio: 10.0, target: Some(-6.0), ..Default::default() }
+    }
+
+    fn rans_run() -> Run {
+        Run { window: 200, budget: 4000, length_ratio: 10.0, ..Default::default() }
+    }
+
+    #[test]
+    fn the_noise_of_a_converged_coefficient_is_not_a_trend() {
+        // Residuals 8 orders down and flat, the coefficients scattered by +-0.05 % (uniform): once nothing falls the trend is
+        // followed for two windows, and only when it is significant. Extrapolating the slope of the noise over the whole
+        // iteration budget made these cases `stalled`.
+        for (amp, name) in [(0.0005, "+-0.05 %"), (0.001, "+-0.1 %")] {
+            for run in [euler_run(), rans_run()] {
+                let n = if run.window == 60 { 400 } else { 1200 };
+                let mut seed = 5u64;
+                let h = euler_history(n, |i| approach(i, -1.0, -9.0, 40.0), &mut |_| {
+                    (0.3, 0.4 * (1.0 + amp * noise(&mut seed)), -3.2 * (1.0 + amp * noise(&mut seed)))
+                });
+                let c = classify(&h, n, &run, &Criteria::default());
+                assert_eq!(c.status, Status::Converged, "{name}, window {}: {}", run.window, c.reason);
+                assert_eq!(c.horizon, 2 * run.window);
+                assert!(c.coefficients.iter().all(|k| k.extrapolated.unwrap() == 0.0 || k.trend_significant), "{:?}", c.coefficients);
+            }
+        }
+    }
+
+    #[test]
+    fn a_significant_creep_is_extrapolated_and_the_reason_names_the_criterion() {
+        // CFz creeps by 5e-5 per row (0.37 % over the window, within the half-range and drift tolerances) under a little noise;
+        // the residuals have stopped, so the trend is followed for two windows (120 rows): 1.5 % to come.
+        let mut seed = 9u64;
+        let h = euler_history(400, |i| approach(i, -1.0, -9.0, 40.0), &mut |i| tracked(0.3, 0.4 + 5e-5 * i as f64 + 2e-5 * noise(&mut seed)));
+        let c = classify(&h, 400, &euler_run(), &Criteria::default());
+        assert_eq!(c.status, Status::Stalled, "{}", c.reason);
+        assert!(c.reason.contains("CFz: ") && c.reason.contains("still to come over the next 120 iterations (limit 0.50 %)"), "{}", c.reason);
+        assert!(!c.reason.contains("half-range 0."), "the half-range passes: {}", c.reason);
+        let cfz = c.coefficients.iter().find(|k| k.name == "CFz").unwrap();
+        assert!(cfz.trend_significant && cfz.half_range.unwrap() < 0.005 && cfz.drift.unwrap() < 0.005 && cfz.extrapolated.unwrap() > 0.01, "{cfz:?}");
+        // The same creep while a residual is still falling is followed over the time constant of the residual: still unfinished.
+        let h = euler_history(400, |i| -1.0 - 0.004 * i as f64, &mut |i| tracked(0.3, 0.4 + 5e-5 * i as f64));
+        let u = classify(&h, 400, &euler_run(), &Criteria::default());
+        assert_eq!(u.status, Status::Unfinished, "{}", u.reason);
+        assert_eq!(u.horizon, (1.0 / (0.004 * std::f64::consts::LN_10)).round() as usize);
+        assert!(u.reason.contains("still to come over the next 109 iterations"), "{}", u.reason);
+        // A step of the lift in the middle of the window: the drift between the halves is what fails.
+        let h = euler_history(400, |i| approach(i, -1.0, -9.0, 40.0), &mut |i| tracked(0.3, if i < 370 { 0.4 } else { 0.4 * 1.012 }));
+        let s = classify(&h, 400, &euler_run(), &Criteria::default());
+        assert!(
+            s.status == Status::Stalled && s.reason.contains("between the two halves of the last 60 iterations (limit 0.50 %)"),
+            "{:?} {}",
+            s.status,
+            s.reason
+        );
+        // Scatter beyond the half-range tolerance, without a trend or a period, names the half-range.
+        let mut seed = 11u64;
+        let h = euler_history(400, |i| approach(i, -1.0, -9.0, 40.0), &mut |_| tracked(0.3, 0.4 * (1.0 + 0.0062 * noise(&mut seed))));
+        let r = classify(&h, 400, &euler_run(), &Criteria::default());
+        assert_eq!(r.status, Status::Stalled, "{}", r.reason);
+        assert!(r.reason.contains(": half-range ") && r.reason.contains("(limit 0.50 %)"), "{}", r.reason);
+    }
+
+    #[test]
+    fn a_periodic_oscillation_is_a_limit_cycle_when_two_periods_fit_in_the_tail() {
+        let w = std::f64::consts::PI * 2.0;
+        let flat = |i: usize| approach(i.min(150), -1.0, -7.0, 40.0);
+        // Euler, window 60: the tail is 240 rows.
+        for period in [20.0, 35.0, 50.0, 80.0] {
+            let h = euler_history(500, flat, &mut |i| (0.3, 0.4 * (1.0 + 0.01 * (w * i as f64 / period).sin()), -3.2));
+            let c = classify(&h, 500, &euler_run(), &Criteria::default());
+            assert_eq!(c.status, Status::LimitCycle, "euler period {period}: {}", c.reason);
+            assert!(c.reason.contains(&format!("period about {period:.0} iterations")), "{}", c.reason);
+        }
+        // RANS, window 200: the tail is 800 rows.
+        for period in [50.0, 100.0] {
+            let h = euler_history(1500, flat, &mut |i| (0.3, 0.4 * (1.0 + 0.03 * (w * i as f64 / period).sin()), -3.2));
+            let c = classify(&h, 1500, &rans_run(), &Criteria::default());
+            assert_eq!(c.status, Status::LimitCycle, "rans period {period}: {}", c.reason);
+        }
+        // Fewer than two periods in the tail is not enough evidence of a cycle.
+        let h = euler_history(1500, flat, &mut |i| (0.3, 0.4 * (1.0 + 0.03 * (w * i as f64 / 450.0).sin()), -3.2));
+        assert_eq!(classify(&h, 1500, &rans_run(), &Criteria::default()).status, Status::Stalled);
+        // A waveform with unequal halves (a long low phase and short peaks, like the wake of a real RANS case) is as periodic as a sine.
+        let h = euler_history(1500, flat, &mut |i| (0.3, 0.4 * (1.0 + 0.03 * if (i % 110) < 35 { 1.0 } else { -0.4 }), -3.2));
+        let c = classify(&h, 1500, &rans_run(), &Criteria::default());
+        assert_eq!(c.status, Status::LimitCycle, "{}", c.reason);
+        // The oscillation of a series that also drifts is not about a steady mean.
+        let h = euler_history(1500, flat, &mut |i| (0.3, 0.4 * (1.0 + 0.03 * (w * i as f64 / 100.0).sin()) + 4e-4 * i as f64, -3.2));
+        assert_eq!(classify(&h, 1500, &rans_run(), &Criteria::default()).status, Status::Stalled);
+    }
+
+    #[test]
+    fn white_noise_is_not_a_limit_cycle() {
+        let flat = |i: usize| approach(i.min(150), -1.0, -7.0, 40.0);
+        // Beyond every tolerance (xcp 0.2 % of the body length, forces 0.5 %), so that the series is unsteady, not periodic.
+        for (amp, run, n) in
+            [(0.002, euler_run(), 500), (0.003, euler_run(), 500), (0.05, euler_run(), 500), (0.002, rans_run(), 1500), (0.05, rans_run(), 1500)]
+        {
+            for seed0 in [1u64, 2, 3, 4, 5] {
+                let mut seed = seed0;
+                let h = euler_history(n, flat, &mut |_| (0.3, 0.4 * (1.0 + amp * noise(&mut seed)), -3.2 * (1.0 + amp * noise(&mut seed))));
+                let c = classify(&h, n, &run, &Criteria::default());
+                assert_ne!(c.status, Status::LimitCycle, "noise {amp}, seed {seed0}, window {}: {}", run.window, c.reason);
+                assert_ne!(c.status, Status::Converged, "noise {amp} is beyond the tolerance: {}", c.reason);
+            }
+        }
+    }
+
+    #[test]
+    fn a_flat_coefficient_has_no_crossings() {
+        // A constant series and one scattered far below the tolerance report none: the count is the oscillation's, and a
+        // series within its tolerance does not oscillate.
+        let mut seed = 2u64;
+        let h = euler_history(300, |i| approach(i, -1.0, -9.0, 30.0), &mut |_| (0.3, 0.4 * (1.0 + 1e-4 * noise(&mut seed)), -3.2));
+        let c = classify(&h, 300, &euler_run(), &Criteria::default());
+        assert_eq!(c.status, Status::Converged, "{}", c.reason);
+        assert!(c.coefficients.iter().all(|k| k.crossings == 0), "{:?}", c.coefficients);
+    }
+
+    #[test]
+    fn a_warm_start_is_not_called_divergent_for_a_rise_that_stays_far_below_the_cold_start_it_descends_from() {
+        // A warm start whose density residual begins at -4 (its own peak), falls to -8.5 and chatters back to -6: 2.5 orders
+        // above its minimum, and above the level -7 that its own peak would ask for. The cold start of its chain peaked at -1.
+        let rho = |i: usize| if i < 300 { approach(i, -4.0, -8.5, 40.0) } else { (-8.5 + 0.05 * (i - 300) as f64).min(-6.0) };
+        let h = euler_history(400, rho, &mut |_| (0.3, 0.4, -3.2));
+        let own = classify(&h, 400, &euler_run(), &Criteria::default());
+        assert_eq!(own.status, Status::Diverged, "{}", own.reason);
+        assert!(own.reason.contains("rms[Rho] residual rose 2.5 orders above its minimum"), "{}", own.reason);
+        let chain = Run { reference: Reference::from_peak(ResidualPeak { rho: -1.0, nu: -7.0 }), ..euler_run() };
+        let c = classify(&h, 400, &chain, &Criteria::default());
+        assert_ne!(c.status, Status::Diverged, "{}", c.reason);
+        assert_eq!(c.equations[0].peak, Some(-1.0));
+        // A real rise back to the level of the cold start is still caught.
+        let rise = |i: usize| if i < 300 { approach(i, -4.0, -8.5, 40.0) } else { -8.5 + 0.1 * (i - 300) as f64 };
+        let h = euler_history(400, rise, &mut |_| (0.3, 0.4, -3.2));
+        assert_eq!(classify(&h, 400, &chain, &Criteria::default()).status, Status::Diverged);
     }
 
     #[test]

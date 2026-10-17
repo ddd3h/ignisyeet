@@ -42,7 +42,7 @@
 
 use crate::config::FlowModel;
 use crate::config::ShapeSymmetry;
-use crate::forces::{hybrid_axial, scale_damping, BodyCoeffs6};
+use crate::forces::{axial_terms, scale_damping, AxialRow, BodyCoeffs6};
 use crate::table::{grid, odd_slope, Pchip};
 use aero::table::{angle_axis, Coeffs6, TableMeta};
 use aero::{AeroModel, AeroTable, Extrapolation};
@@ -155,6 +155,11 @@ pub struct GeneralFill {
     pub slopes: Vec<Slopes>,
     pub yaw_from_pitch: bool,
     pub clp: Vec<ClpEntry>,
+    /// The CFD axial coefficient and every empirical increment at the solved Mach numbers, zero sideslip and the
+    /// angles of attack inside the CFD region (`alpha >= 0`), as [`crate::forces::axial_terms`] computed them.
+    /// The table holds the values at these Mach numbers (`cx = -ca`); between them it interpolates the totals.
+    #[serde(default)]
+    pub axial: Vec<AxialRow>,
 }
 
 /// Inputs of [`build_general`].
@@ -428,7 +433,11 @@ pub fn build_general(inp: &GeneralInput) -> Result<(AeroTable, GeneralFill)> {
                 let f = field.eval(a, b);
                 let (t, th) = (at(a, b), at(ah, bh));
                 let total = (ah.to_radians().cos() * bh.to_radians().cos()).clamp(-1.0, 1.0).acos();
-                let (ca_on, ca_off) = hybrid_axial(inp.flow, inp.fin_edges_in_cfd, inp.base_from_cfd, model, m, total.min(std::f64::consts::PI - total), -f[0]);
+                let terms = axial_terms(inp.flow, inp.fin_edges_in_cfd, inp.base_from_cfd, model, m, total.min(std::f64::consts::PI - total), -f[0]);
+                let (ca_on, ca_off) = (terms.ca_on, terms.ca_off);
+                if b == 0.0 && a >= 0.0 && ah == a && bh == b {
+                    fill.axial.push(AxialRow { mach: m, alpha_deg: a, terms });
+                }
                 nodes.push([
                     -ca_on + t.cx_on - th.cx_on,
                     -ca_off + t.cx_off - th.cx_off,
@@ -705,6 +714,21 @@ mod tests {
         assert!(!fill.yaw_from_pitch);
         let c = t.lookup6(1.0, 0.0, 0.0);
         assert!((c.sq[0] - 2.3).abs() < 0.02 && (c.sq[1] / c.sq[0] - 1.05).abs() < 0.01 && (c.sr[0] - c.sq[0]).abs() < 0.02);
+        // The axial terms at the solved Mach numbers (zero sideslip, alpha 0 to 12 deg in 2 deg steps): the table holds -ca there.
+        assert_eq!(fill.axial.len(), 4 * 7);
+        for r in &fill.axial {
+            let c = t.lookup6(r.mach, r.alpha_deg.to_radians(), 0.0);
+            assert!((-c.cx_off - r.terms.ca_off).abs() < 1e-9 && (-c.cx_on - r.terms.ca_on).abs() < 1e-9, "{r:?} vs {c:?}");
+            let sum = r.terms.ca_cfd
+                + r.terms.friction
+                + r.terms.base
+                + r.terms.fin_edges
+                + r.terms.fin_te_base
+                + r.terms.boattail
+                + r.terms.extra
+                + r.terms.roughness;
+            assert!((sum + r.terms.floor_off - r.terms.ca_off).abs() < 1e-12);
+        }
     }
 
     #[test]

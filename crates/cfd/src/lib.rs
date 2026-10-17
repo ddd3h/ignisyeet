@@ -22,6 +22,7 @@ pub mod forces;
 pub mod general;
 pub mod history;
 pub mod mesh;
+pub mod quality;
 pub mod runner;
 pub mod step_mesh;
 pub mod stl_mesh;
@@ -170,6 +171,10 @@ pub struct CfdReport {
     /// Barrowman friction and base values. Empty for Euler.
     #[serde(default)]
     pub axial_breakdown: Vec<forces::AxialReportEntry>,
+    /// The CFD axial coefficient and every empirical increment of the table nodes (for `aero_drag_cfd.csv`, see
+    /// [`forces::AxialRow`]); not part of `cfd_report.json`.
+    #[serde(skip)]
+    pub axial: Vec<forces::AxialRow>,
 }
 
 /// Message of the missing-tools error.
@@ -481,6 +486,28 @@ pub fn mesh_only(
     Ok(ensure_mesh_any(cfd, geom, raw, &atm, &work_dir(cfd, out_dir), budget.threads)?.0)
 }
 
+/// How the CFD part of the table was made: solver, flow model, mesh and the cases by convergence status.
+///
+/// `size_factor` is read from the serialised options, where it appears only when the configuration sets one.
+fn cfd_provenance(cfd: &CfdOptions, tools: &tools::ToolReport, stats: &mesh::MeshStats, results: &[runner::CaseOutcome]) -> aero::quality::CfdProvenance {
+    let opts = serde_json::to_value(cfd).unwrap_or_default();
+    let rans = cfd.model == FlowModel::Rans;
+    aero::quality::CfdProvenance {
+        solver: "SU2".into(),
+        solver_version: tools.su2.version.clone(),
+        model: format!("{:?}", cfd.model).to_lowercase(),
+        turbulence_model: rans.then(|| "Spalart-Allmaras (SA-neg, FT2)".to_string()),
+        surface: opts.get("surface").and_then(|v| v.as_str()).unwrap_or("panel_mesh").to_string(),
+        mesh: aero::quality::MeshProvenance {
+            size_factor: opts.get("size_factor").and_then(|v| v.as_f64()),
+            wall_size: Some(cfd.wall_size),
+            cells: Some(stats.cells as u64),
+            nodes: Some(stats.nodes as u64),
+        },
+        cases: quality::case_counts(results.iter().map(|r| (r.result.is_none(), quality::convergence_of(r.convergence().status)))),
+    }
+}
+
 /// Builds the aerodynamic table with SU2: surface, mesh, case runner, table fill.
 ///
 /// `raw` is the STL in metres, needed for `surface = "stl"` and `surface = "step"` (the registration reference).
@@ -629,7 +656,19 @@ pub fn build_table_with_progress(
             );
         }
     }
-    let tab = if cfd.general_table() {
+    let results_raw: Vec<quality::RawCase> = results
+        .iter()
+        .filter(|r| base_cfd(r))
+        .map(|r| quality::RawCase {
+            mach: r.spec.mach,
+            alpha_deg: r.spec.alpha_deg,
+            beta_deg: r.spec.beta_deg,
+            has_result: r.result.is_some(),
+            status: quality::convergence_of(r.convergence().status),
+        })
+        .collect();
+    let records: (aero::quality::QualityMap, aero::quality::ComputedHull);
+    let mut tab = if cfd.general_table() {
         let points: Vec<general::SolvedPoint6> = results
             .iter()
             .filter(|r| base_cfd(r))
@@ -660,6 +699,10 @@ pub fn build_table_with_progress(
         };
         let (tab, fill) = general::build_general(&inp).map_err(first_error)?;
         runner::write_cases_csv(&out_dir.join("cfd_cases.csv"), &results, &[], AlphaMode::Single)?;
+        let usable: Vec<f64> = fill.slopes.iter().map(|s| s.mach).collect();
+        let cols = quality::general_columns(&results_raw, &usable, shape, cfd.alpha_mode == AlphaMode::Mirror, cfd.alpha_mode == AlphaMode::Offset);
+        records = quality::general_map(&tab.meta.machs, &tab.meta.alphas_deg, &tab.meta.betas_deg, &cols);
+        report.axial = fill.axial.clone();
         report.table_kind = "general".into();
         report.filled = fill.filled.iter().map(|f| (f.0, f.1)).collect();
         report.cfd_region = Some(fill.region);
@@ -676,9 +719,13 @@ pub fn build_table_with_progress(
             .map(|r| table::SolvedPoint { mach: r.spec.mach, alpha_deg: r.spec.alpha_deg, coeffs: r.result.as_ref().map(|x| x.coeffs) })
             .collect();
         let (points, asymmetry) = table::apply_alpha_mode(&points, cfd.alpha_mode);
-        let (tab, fill) = table::build_from_points_roll(&points, &model, cfd.model, hash, extrapolation, &clp, base_from_cfd, cfd.surface_is_user_shape())
+        let (tab, mut fill) = table::build_from_points_roll(&points, &model, cfd.model, hash, extrapolation, &clp, base_from_cfd, cfd.surface_is_user_shape())
             .map_err(first_error)?;
         runner::write_cases_csv(&out_dir.join("cfd_cases.csv"), &results, &points, cfd.alpha_mode)?;
+        let usable: Vec<f64> = fill.slopes.iter().map(|s| s.0).collect();
+        let cols = quality::axisym_columns(&results_raw, &points, cfd.alpha_mode, &usable);
+        records = quality::axisym_map(&tab.meta.machs, &tab.meta.alphas_deg, &cols);
+        report.axial = std::mem::take(&mut fill.axial);
         report.table_kind = "axisymmetric".into();
         report.filled = fill.filled;
         report.asymmetry = asymmetry;
@@ -688,6 +735,10 @@ pub fn build_table_with_progress(
         report.fin_cant_ref_deg = tab.meta.fin_cant_ref_deg;
         tab
     };
+    tab.meta.quality = Some(records.0);
+    tab.meta.computed_hull = Some(records.1);
+    tab.meta.provenance =
+        Some(aero::quality::Provenance { method: "cfd".into(), cfd: Some(cfd_provenance(cfd, &tools, &mesh.stats, &results)), ..Default::default() });
     report.warnings.extend(asymmetry::warnings(&report.zero_angle, geom.fins.as_ref().map(|f| (cfd.wall_size, f.thickness)), cfd.model == FlowModel::Rans));
     let solved_m = results.iter().filter(|r| r.result.is_some()).map(|r| r.spec.mach);
     let (lo, hi) = solved_m.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), m| (a.min(m), b.max(m)));

@@ -193,13 +193,19 @@ pub fn case_hash(cfg_text: &str, mesh_hash: &str) -> String {
     hash_parts(&[cfg_text.as_bytes(), mesh_hash.as_bytes()])
 }
 
-/// log10 RMS residual peaks of the cold start of a RANS case: the reference of its acceptance (see `runner`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct ResidualPeak {
-    /// Density residual.
-    pub rho: f64,
-    /// Residual of the SA variable.
-    pub nu: f64,
+pub use crate::history::ResidualPeak;
+
+impl crate::history::StabilityKind {
+    /// The coefficients a case is judged on: roll cases add `CMx`, sideslip cases `CFy` and `CMz`.
+    pub fn of(spec: &CaseSpec) -> Self {
+        if spec.is_roll() {
+            Self::Roll
+        } else if spec.beta_deg != 0.0 {
+            Self::Sideslip
+        } else {
+            Self::Pitch
+        }
+    }
 }
 
 /// RANS: the per-marker axial coefficients of the row selection the case coefficients come from.

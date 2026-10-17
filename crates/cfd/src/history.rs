@@ -145,6 +145,25 @@ pub const EULER_TREND_XCP: f64 = 0.002;
 /// Limit cycle: largest inter-quartile range of the forces, as a fraction of the force scale.
 pub const LIMIT_CYCLE_SPREAD: f64 = 0.01;
 
+/// RANS acceptance (and the convergence classification): density residual drop below the cold reference peak (orders).
+pub const RANS_RHO_DROP: f64 = 3.0;
+/// RANS acceptance (and the classification of every other equation): drop of the SA residual (orders).
+pub const RANS_NU_DROP: f64 = 2.0;
+/// The residual drops are measured from the largest residual of this many last rows.
+pub const RANS_RESIDUAL_ROWS: usize = 20;
+/// RANS stalled residual: the median over the last window is not this much lower than over the window before; also the
+/// least fall per window that counts as still falling in the convergence classification.
+pub const RANS_STALL_PROGRESS: f64 = 0.2;
+
+/// log10 RMS residual peaks of the cold start of a RANS case: the reference of its acceptance (see `runner`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ResidualPeak {
+    /// Density residual.
+    pub rho: f64,
+    /// Residual of the SA variable.
+    pub nu: f64,
+}
+
 /// Least-squares slope of `v` per row (0 for fewer than two values).
 pub(crate) fn slope(v: &[f64]) -> f64 {
     let n = v.len() as f64;
@@ -483,18 +502,6 @@ pub enum StabilityKind {
     Sideslip,
     /// Roll-rate case: also `CMx` (the roll-damping signal).
     Roll,
-}
-
-impl StabilityKind {
-    pub fn of(spec: &crate::case::CaseSpec) -> Self {
-        if spec.is_roll() {
-            Self::Roll
-        } else if spec.beta_deg != 0.0 {
-            Self::Sideslip
-        } else {
-            Self::Pitch
-        }
-    }
 }
 
 /// Summary of `h`; coefficients are averaged over the last `window` rows (1 = last row only).

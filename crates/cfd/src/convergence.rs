@@ -65,14 +65,13 @@
 //!   [`Criteria::absurd_force`].
 //!
 //! The thresholds are those of the runner's acceptance checks where one exists
-//! ([`crate::runner::RANS_RHO_DROP`], [`crate::runner::RANS_NU_DROP`], [`crate::runner::RANS_STALL_PROGRESS`],
-//! [`crate::history::RANS_FORCE_DRIFT`], [`crate::history::RANS_XCP_DRIFT`], [`crate::history::DIVERGENCE_RHO_RISE`], ...).
+//! ([`RANS_RHO_DROP`], [`RANS_NU_DROP`], [`RANS_STALL_PROGRESS`], [`RANS_FORCE_DRIFT`], [`RANS_XCP_DRIFT`],
+//! [`DIVERGENCE_RHO_RISE`], ...); they live in [`crate::history`], so that this module depends on the history only.
 
-use crate::case::ResidualPeak;
 use crate::history::{
-    slope, Equation, History, StabilityKind, ABSURD_FORCE, DIVERGENCE_NU_RISE, DIVERGENCE_RHO_RISE, DIVERGENCE_ROWS, RANS_FORCE_DRIFT, RANS_XCP_DRIFT,
+    slope, Equation, History, ResidualPeak, StabilityKind, ABSURD_FORCE, DIVERGENCE_NU_RISE, DIVERGENCE_RHO_RISE, DIVERGENCE_ROWS, RANS_FORCE_DRIFT,
+    RANS_NU_DROP, RANS_RESIDUAL_ROWS, RANS_RHO_DROP, RANS_STALL_PROGRESS, RANS_XCP_DRIFT,
 };
-use crate::runner::{RANS_NU_DROP, RANS_RESIDUAL_ROWS, RANS_RHO_DROP, RANS_STALL_PROGRESS};
 use serde::{Deserialize, Serialize};
 
 /// Fewest rows of a history that are classified (fewer: `unknown`); also twice the shortest window.

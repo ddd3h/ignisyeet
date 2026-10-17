@@ -465,7 +465,7 @@ fn solve(
 /// output cannot overturn the decision the runner stopped it on. Without one: the whole history and `judge` of it.
 fn judged_at_stop<V>(h: &History, decision: Option<(usize, V)>, judge: impl FnOnce(&History) -> V) -> (History, V) {
     match decision {
-        Some((rows, v)) if rows >= 1 && rows <= h.rows.len() => (History { columns: h.columns.clone(), rows: h.rows[..rows].to_vec() }, v),
+        Some((rows, v)) if rows >= 1 && rows <= h.rows.len() => (h.prefix(rows), v),
         _ => (h.clone(), judge(h)),
     }
 }
@@ -508,9 +508,7 @@ struct WarmStart {
     peaks: Reference,
 }
 
-/// RANS acceptance: residual drops below the cold reference peak (orders).
-pub const RANS_RHO_DROP: f64 = 3.0;
-pub const RANS_NU_DROP: f64 = 2.0;
+pub use crate::history::{RANS_NU_DROP, RANS_RESIDUAL_ROWS, RANS_RHO_DROP, RANS_STALL_PROGRESS};
 /// RANS limit cycle: density residual drop below the cold reference peak (orders).
 pub const RANS_CYCLE_RHO_DROP: f64 = 2.0;
 /// RANS y+ post-check: largest accepted 95th percentile of the wall y+ (resolved wall).
@@ -543,12 +541,8 @@ pub enum RansVerdict {
     Rejected(String),
 }
 
-/// RANS acceptance: the residual drops are measured from the largest residual of this many last rows.
-pub const RANS_RESIDUAL_ROWS: usize = 20;
 /// RANS stalled residual: least density-residual drop below the reference (orders, median of the window).
 pub const RANS_STALL_RHO_DROP: f64 = 0.5;
-/// RANS stalled residual: the median over the last window is not this much lower than over the window before.
-pub const RANS_STALL_PROGRESS: f64 = 0.2;
 
 /// Median of the column `names` over rows `from..to` of `h`.
 fn median_rows(h: &History, names: &[&str], from: usize, to: usize) -> Option<f64> {

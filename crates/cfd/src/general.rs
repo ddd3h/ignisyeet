@@ -186,6 +186,28 @@ pub struct GeneralInput<'a> {
     pub base_from_cfd: bool,
 }
 
+impl GeneralInput<'_> {
+    /// The same input with other `points`: the dependence of the table on a case is measured by building it again with
+    /// the case changed ([`crate::quality::dependence`]).
+    pub fn with_points<'b>(&'b self, points: &'b [SolvedPoint6]) -> GeneralInput<'b> {
+        GeneralInput {
+            points,
+            roll: self.roll,
+            model: self.model,
+            flow: self.flow,
+            source_hash: String::new(),
+            extrapolation: self.extrapolation,
+            shape: self.shape,
+            average: self.average,
+            offset: self.offset,
+            mach_step: self.mach_step,
+            fin_cant_ref_deg: self.fin_cant_ref_deg,
+            fin_edges_in_cfd: self.fin_edges_in_cfd,
+            base_from_cfd: self.base_from_cfd,
+        }
+    }
+}
+
 fn key(a: f64, b: f64) -> (i64, i64) {
     ((a * 1e6).round() as i64, (b * 1e6).round() as i64)
 }

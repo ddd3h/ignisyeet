@@ -668,6 +668,7 @@ pub fn build_table_with_progress(
         }
     }
     let results_raw = quality::raw_cases(&results);
+    let ranks: Vec<u8> = results_raw.iter().map(quality::RawCase::rank).collect();
     let records: (aero::quality::QualityMap, aero::quality::ComputedHull);
     let mut tab = if cfd.general_table() {
         let points: Vec<general::SolvedPoint6> = results
@@ -701,8 +702,11 @@ pub fn build_table_with_progress(
         let (tab, fill) = general::build_general(&inp).map_err(first_error)?;
         runner::write_cases_csv(&out_dir.join("cfd_cases.csv"), &results, &[], AlphaMode::Single)?;
         let usable: Vec<f64> = fill.slopes.iter().map(|s| s.mach).collect();
-        let cols = quality::general_columns(&results_raw, &usable, shape, cfd.alpha_mode == AlphaMode::Mirror, cfd.alpha_mode == AlphaMode::Offset);
-        records = quality::general_map(&tab.meta.machs, &tab.meta.alphas_deg, &tab.meta.betas_deg, &cols);
+        let cols = quality::general_columns(&results_raw, &usable, shape);
+        // The cases a node depends on, measured through the builder.
+        let build = |p: &[general::SolvedPoint6]| general::build_general(&inp.with_points(p)).ok().map(|r| r.0);
+        let status = quality::dependence(&tab, &points, &ranks, &quality::perturb_point6, &build);
+        records = quality::general_map(&tab.meta.machs, &tab.meta.alphas_deg, &tab.meta.betas_deg, &cols, &status);
         report.axial = fill.axial.clone();
         report.table_kind = "general".into();
         report.filled = fill.filled.iter().map(|f| (f.0, f.1)).collect();
@@ -714,18 +718,26 @@ pub fn build_table_with_progress(
         report.fin_cant_ref_deg = cant_ref;
         tab
     } else {
-        let points: Vec<table::SolvedPoint> = results
+        let raw_points: Vec<table::SolvedPoint> = results
             .iter()
             .filter(|r| base_cfd(r))
             .map(|r| table::SolvedPoint { mach: r.spec.mach, alpha_deg: r.spec.alpha_deg, coeffs: r.result.as_ref().map(|x| x.coeffs) })
             .collect();
-        let (points, asymmetry) = table::apply_alpha_mode(&points, cfd.alpha_mode);
+        let (points, asymmetry) = table::apply_alpha_mode(&raw_points, cfd.alpha_mode);
         let (tab, mut fill) = table::build_from_points_roll(&points, &model, cfd.model, hash, extrapolation, &clp, base_from_cfd, cfd.surface_is_user_shape())
             .map_err(first_error)?;
         runner::write_cases_csv(&out_dir.join("cfd_cases.csv"), &results, &points, cfd.alpha_mode)?;
         let usable: Vec<f64> = fill.slopes.iter().map(|s| s.0).collect();
-        let cols = quality::axisym_columns(&results_raw, &points, cfd.alpha_mode, &usable);
-        records = quality::axisym_map(&tab.meta.machs, &tab.meta.alphas_deg, &cols);
+        let cols = quality::axisym_columns(&points, &usable);
+        // The cases a node depends on, measured through the builder (the alpha mode included).
+        let build = |p: &[table::SolvedPoint]| {
+            let (p, _) = table::apply_alpha_mode(p, cfd.alpha_mode);
+            table::build_from_points_roll(&p, &model, cfd.model, String::new(), extrapolation, &clp, base_from_cfd, cfd.surface_is_user_shape())
+                .ok()
+                .map(|r| r.0)
+        };
+        let status = quality::dependence(&tab, &raw_points, &ranks, &quality::perturb_point, &build);
+        records = quality::axisym_map(&tab.meta.machs, &tab.meta.alphas_deg, &cols, &status);
         report.axial = std::mem::take(&mut fill.axial);
         report.table_kind = "axisymmetric".into();
         report.filled = fill.filled;

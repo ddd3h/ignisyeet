@@ -1477,6 +1477,15 @@ impl AeroTable {
             TableData::General(d) => d.len(),
         }
     }
+
+    /// The stored coefficient columns of node `i` (row order of the CSV, Mach outermost), as the CSV holds them after the
+    /// grid coordinates. Used to compare two tables node by node.
+    pub fn node_values(&self, i: usize) -> &[f64] {
+        match &self.data {
+            TableData::Axisymmetric(d) => &d[i],
+            TableData::General(d) => &d[i],
+        }
+    }
 }
 
 /// Static margins of [`AeroTable::static_margins`] \[cal\]; positive is stable.

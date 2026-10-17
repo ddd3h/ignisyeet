@@ -601,6 +601,29 @@ IY-O033
 対処
     出力先の権限と空き容量を確認する。
 
+.. _IY-O034:
+
+IY-O034
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    ignisyeet: RESULTS NOT USABLE: [IY-O034] <n> of <total> aero lookups used table nodes that depend on CFD cases that did not converge (<classes>; Mach <lo> to <hi>, |alpha| up to <a> deg): ... (exit status 3)
+
+意味
+    飛行（分散計算では全ての実行）が、収束していない CFD ケースに依存する空力表のノードを使った（終了コード 3）。収束していないケースの係数には、表が評価しない反復誤差が含まれる。メッセージの括弧内は、参照が使った最も収束の悪いケースの状態ごとの参照数（``unfinished``、``stalled``、``limit_cycle``、``diverged``）と、その参照のマッハ数と迎角の範囲である。収束の判定が付かない ``unknown`` のケースは、この終了条件ではなく :ref:`IY-O552` のワーニングになる。
+
+主な原因
+    表の元になった CFD ケースの一部が反復の上限や打ち切りで収束していない。表の格子は CFD のケースより細かいので、収束していないケースは、それを囲むセルの中の全てのノードに影響する。
+
+対処
+    ``cfd_cases.csv`` と ``cfd_report.json`` の ``convergence`` で、収束していないケースのマッハ数と迎角を確認する。反復数を増やす、メッシュを見直すなどでそのケースを収束させて表を作り直すか、飛行がそのケースの近くを通らないようにする。
+
+関連
+    :ref:`IY-O550`、:ref:`IY-F528`、:ref:`sec-aero-quality`
+
 .. _IY-O040:
 
 IY-O040
@@ -1688,3 +1711,141 @@ IY-O546
 
 関連
     :ref:`cfg-output-html`、:ref:`sec-cli-report`
+
+.. _IY-O547:
+
+IY-O547
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O547]: <n> of <total> lookups beyond the aero table's Mach range (max Mach <value> > mach_max <mach_max>): coefficients are held at the edge; build the table up to at least Mach <need> (exit status 3, IY-O022)
+
+意味
+    :ref:`IY-O022` と同じ事象を ``summary.json`` と分散計算の出力の ``warnings`` に記録するもの。空力表のマッハ数の上限を超える参照があり、終了コードは 3 になる。
+
+主な原因
+    表の ``aero.mach_max`` が飛行の最大マッハ数より小さい。
+
+対処
+    メッセージが示すマッハ数まで表を作る。
+
+関連
+    :ref:`IY-O022`、:ref:`sec-aero-out-of-range`
+
+.. _IY-O548:
+
+IY-O548
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O548]: <n> of <total> lookups below the aero table's Mach range (first Mach <mach_min>): coefficients are held at the edge; build the table down to Mach 0 (exit status 3, IY-O023)
+
+意味
+    :ref:`IY-O023` と同じ事象を ``warnings`` に記録するもの。空力表のマッハ数の下限を下回る参照があり、終了コードは 3 になる。
+
+主な原因
+    表が 0 から始まっていない。
+
+対処
+    マッハ数 0 から表を作る。
+
+関連
+    :ref:`IY-O023`、:ref:`sec-aero-out-of-range`
+
+.. _IY-O549:
+
+IY-O549
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O549]: <n> of <total> lookups beyond the aero table's angle range (max |alpha| <a> deg > alpha_max <alpha_max> deg): the descent uses extrapolated coefficients; build the table up to 90 deg (exit status 3, IY-O024)
+
+意味
+    :ref:`IY-O024` と同じ事象を ``warnings`` に記録するもの。空力表の迎角の上限を超える参照があり、外挿した係数を使っている。終了コードは 3 になる。
+
+主な原因
+    表の ``aero.alpha_max_deg`` が小さい。弾道降下が大きな迎角になった。
+
+対処
+    メッセージの指示まで表を作る。
+
+関連
+    :ref:`IY-O024`、:ref:`sec-aero-out-of-range`
+
+.. _IY-O550:
+
+IY-O550
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O550]: <n> of <total> aero lookups used table nodes that depend on CFD cases that did not converge (<classes>; Mach <lo> to <hi>, |alpha| up to <a> deg): ... (exit status 3, IY-O034)
+
+意味
+    :ref:`IY-O034` と同じ事象を ``warnings`` に記録するもの。収束していない CFD ケースに依存する空力表のノードを飛行が使い、終了コードは 3 になる。
+
+主な原因
+    :ref:`IY-O034` を参照。
+
+対処
+    :ref:`IY-O034` を参照。
+
+関連
+    :ref:`IY-O034`、:ref:`sec-aero-quality`
+
+.. _IY-O551:
+
+IY-O551
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O551]: <n> of <total> aero lookups used table nodes outside the Mach range of the CFD cases (Mach <lo> to <hi>, |alpha| up to <a> deg; the CFD cases cover Mach <lo> to <hi>): the table holds the values of the nearest computed Mach number there ...
+
+意味
+    飛行が、CFD ケースのマッハ数の範囲の外にある空力表のノードを使った。範囲の外では、表は最も近い計算済みマッハ数の値を保っている（CFD の結果をマッハ数の方向には外挿しない）。終了コードには影響しない。
+
+主な原因
+    ``aero.cfd.machs`` が飛行のマッハ数の範囲を覆っていない。典型的には、ロケットが静止から発射するので、最小の計算マッハ数より低い領域を通る。
+
+対処
+    その領域が飛行に効くなら、マッハ数のケースを追加する。ワーニングの括弧内が、外挿した領域を使った参照のマッハ数と迎角の範囲である。
+
+関連
+    :ref:`IY-F507`、:ref:`sec-aero-quality`
+
+.. _IY-O552:
+
+IY-O552
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O552]: <n> of <total> aero lookups used table nodes of CFD cases whose convergence is unknown (Mach <lo> to <hi>, |alpha| up to <a> deg): ...
+
+意味
+    飛行が、収束の判定が付いていない CFD ケースに依存する空力表のノードを使った。収束しているとも、していないとも言えない。終了コードには影響しない。
+
+主な原因
+    収束の分類を記録していない実行から引き継いだケースを使っている。あるいは、履歴が短くて判定できなかった。
+
+対処
+    ``--force`` でケースを計算し直して分類を付ける。
+
+関連
+    :ref:`IY-F528`、:ref:`sec-aero-quality`

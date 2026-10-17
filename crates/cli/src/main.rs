@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke)
+mod aero_quality;
 mod config;
 mod kml;
 mod outfile;
@@ -269,8 +270,9 @@ fn run() -> Result<()> {
             let cfg = load_config(&config, &ov, &table)?;
             outfile::lock_dir(&cfg.out_dir())?;
             begin(&cfg, &config, Sub::Aero);
-            aero_table_for(&cfg, force, Sub::Aero)?;
+            let t = aero_table_for(&cfg, force, Sub::Aero)?;
             print_warnings(&grid_warnings(&cfg));
+            print_warnings(&quality_map_warning(&t).into_iter().collect::<Vec<_>>());
             auto_report = Some((cfg, config));
         }
         Cmd::Sim { config, descent, ov, table } => {
@@ -462,26 +464,60 @@ fn stored_geometry_warnings(cfg: &Config) -> Vec<String> {
     json.and_then(|j| j.get("warnings").cloned()).and_then(|w| serde_json::from_value(w).ok()).unwrap_or_default()
 }
 
+/// One way the lookups left the table's range: the exit-status-3 code of the reason and the code of its companion
+/// entry in the `warnings` array.
+struct RangeFinding {
+    exit: &'static str,
+    warn: &'static str,
+    /// The text after the code.
+    body: String,
+}
+
+impl RangeFinding {
+    /// The exit-status-3 message.
+    fn reason(&self) -> String {
+        format!("{NOT_USABLE}: [{}] {}", self.exit, self.body)
+    }
+
+    /// The entry of the `warnings` array.
+    fn warning(&self) -> String {
+        format!("[{}] {} (exit status 3, {})", self.warn, self.body, self.exit)
+    }
+}
+
+fn mach_range_findings(s: &aero::table::OutOfRangeStats, mach_min: f64, mach_max: f64) -> Vec<RangeFinding> {
+    let mut parts = Vec::new();
+    if s.mach_above > 0 {
+        let need = (s.max_mach * 10.0).ceil() / 10.0;
+        parts.push(RangeFinding {
+            exit: "IY-O022",
+            warn: "IY-O547",
+            body: format!(
+                "{} of {} lookups beyond the aero table's Mach range (max Mach {} > mach_max {mach_max:.2}): coefficients are held at the edge; build the table up to at least Mach {need:.1}",
+                s.mach_above,
+                s.lookups,
+                fmt_vs(s.max_mach, mach_max, 2)
+            ),
+        });
+    }
+    if s.mach_below > 0 {
+        parts.push(RangeFinding {
+            exit: "IY-O023",
+            warn: "IY-O548",
+            body: format!(
+                "{} of {} lookups below the aero table's Mach range (first Mach {mach_min:.2}): coefficients are held at the edge; build the table down to Mach 0",
+                s.mach_below, s.lookups
+            ),
+        });
+    }
+    parts
+}
+
 /// The exit-status-3 message when aero lookups went beyond the table's Mach range (`mach_max` is the last
 /// Mach of the table, `mach_min` the first): the coefficients are held at the edge, which for a table that
 /// stops below the flight Mach number changes the drag and the stability of the whole ascent.
 fn mach_range_reason(s: &aero::table::OutOfRangeStats, mach_min: f64, mach_max: f64) -> Option<String> {
-    let mut parts = Vec::new();
-    if s.mach_above > 0 {
-        let need = (s.max_mach * 10.0).ceil() / 10.0;
-        parts.push(format!(
-            "{NOT_USABLE}: [IY-O022] {} of {} lookups beyond the aero table's Mach range (max Mach {} > mach_max {mach_max:.2}): coefficients are held at the edge; build the table up to at least Mach {need:.1}",
-            s.mach_above,
-            s.lookups,
-            fmt_vs(s.max_mach, mach_max, 2)
-        ));
-    }
-    if s.mach_below > 0 {
-        parts.push(format!(
-            "{NOT_USABLE}: [IY-O023] {} of {} lookups below the aero table's Mach range (first Mach {mach_min:.2}): coefficients are held at the edge; build the table down to Mach 0",
-            s.mach_below, s.lookups
-        ));
-    }
+    let parts: Vec<String> = mach_range_findings(s, mach_min, mach_max).iter().map(RangeFinding::reason).collect();
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
@@ -492,17 +528,32 @@ fn range_reason(s: &aero::table::OutOfRangeStats, t: &aero::AeroTable) -> Option
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
+/// The entries of the `warnings` array for the lookups that left the table's range (the companions of
+/// [`range_reason`]: `IY-O549` for the angle range, `IY-O547` / `IY-O548` for the Mach range).
+fn range_warnings(s: &aero::table::OutOfRangeStats, t: &aero::AeroTable) -> Vec<String> {
+    let (lo, hi) = (t.meta.machs.first().copied().unwrap_or(0.0), t.meta.machs.last().copied().unwrap_or(0.0));
+    angle_range_finding(s, table_alpha_max(t)).into_iter().chain(mach_range_findings(s, lo, hi)).map(|f| f.warning()).collect()
+}
+
+fn angle_range_finding(s: &aero::table::OutOfRangeStats, alpha_max: f64) -> Option<RangeFinding> {
+    (s.angle_beyond > 0).then(|| {
+        let fix = if alpha_max < 90.0 { "build the table up to 90 deg" } else { "build the table up to 180 deg (aero.alpha_max_deg)" };
+        RangeFinding {
+            exit: "IY-O024",
+            warn: "IY-O549",
+            body: format!(
+                "{} of {} lookups beyond the aero table's angle range (max |alpha| {:.1} deg > alpha_max {alpha_max:.1} deg): the descent uses extrapolated coefficients; {fix}",
+                s.angle_beyond, s.lookups, s.max_abs_alpha_deg
+            ),
+        }
+    })
+}
+
 /// The exit-status-3 message when aero lookups went beyond the table's angle range (`alpha_max` \[deg\], the
 /// last angle of the table): those coefficients are extrapolated, which can create an artificial trim at a
 /// large angle of attack and change a ballistic descent completely.
 fn angle_range_reason(s: &aero::table::OutOfRangeStats, alpha_max: f64) -> Option<String> {
-    (s.angle_beyond > 0).then(|| {
-        let fix = if alpha_max < 90.0 { "build the table up to 90 deg" } else { "build the table up to 180 deg (aero.alpha_max_deg)" };
-        format!(
-            "{NOT_USABLE}: [IY-O024] {} of {} lookups beyond the aero table's angle range (max |alpha| {:.1} deg > alpha_max {alpha_max:.1} deg): the descent uses extrapolated coefficients; {fix}",
-            s.angle_beyond, s.lookups, s.max_abs_alpha_deg
-        )
-    })
+    angle_range_finding(s, alpha_max).map(|f| f.reason())
 }
 
 /// Largest angle of attack \[deg\] of a table.
@@ -1245,6 +1296,10 @@ fn general_axes() -> (Vec<f64>, Vec<f64>) {
 
 fn aero_table_for(cfg: &Config, force: bool, sub: Sub) -> Result<AeroTable> {
     let mut t = aero_table_inner(cfg, force, sub)?;
+    // A cached table of a component method written before the sidecar recorded its quality: every node is `model`.
+    if matches!(cfg.aero.method, config::AeroMethod::Barrowman | config::AeroMethod::Panel) && t.meta.quality.is_none() {
+        t.set_model_quality();
+    }
     if cfg.aero.method == config::AeroMethod::Table && !t.has_roll_terms() {
         // External table without roll data: use the Barrowman roll terms of the current geometry.
         match geometry(cfg) {
@@ -1356,7 +1411,10 @@ fn aero_table_inner(cfg: &Config, force: bool, sub: Sub) -> Result<AeroTable> {
     pb.set_message("Mach rows of the analytic table");
     let table = AeroTable::build_with_progress(&model, hash, cfg.aero.extrapolation, &|done, _| pb.set_position(done as u64));
     pb.finish_and_clear();
+    let mut table = table;
+    aero_quality::stamp(&mut table, "barrowman");
     table.save(&path)?;
+    remove_stale_cfd_drag(cfg);
 
     outfile::write_with(&out_path(cfg, "aero_drag.csv")?, |f| {
         writeln!(f, "mach,reynolds,friction,nose,base,fins,boattail,extra,cd_off,cd_on,cna,xcp")?;
@@ -1393,7 +1451,15 @@ fn aero_table_inner(cfg: &Config, force: bool, sub: Sub) -> Result<AeroTable> {
 }
 
 /// Files of the aero step that are copied with a reused table (the ones that exist).
-const AERO_SIDE_FILES: [&str; 6] = ["geometry.json", "profile.csv", "aero_drag.csv", "panel_cp.csv", "cfd_report.json", "cfd_cases.csv"];
+const AERO_SIDE_FILES: [&str; 7] = ["geometry.json", "profile.csv", "aero_drag.csv", "aero_drag_cfd.csv", "panel_cp.csv", "cfd_report.json", "cfd_cases.csv"];
+
+/// Removes the `aero_drag_cfd.csv` of an earlier CFD table from an output directory that now gets a table of another method.
+fn remove_stale_cfd_drag(cfg: &Config) {
+    let _ = std::fs::remove_file(cfg.out_dir().join(CFD_DRAG_FILE));
+}
+
+/// The split of the axial force of a CFD table into the CFD part and the empirical increments.
+const CFD_DRAG_FILE: &str = "aero_drag_cfd.csv";
 
 /// `--aero-table SRC`: loads the table at SRC (a file or a directory with aero_table.csv), checks that
 /// its cache key is `hash` and copies it with its sidecar and the aero side files to `dest`'s directory.
@@ -1475,8 +1541,10 @@ fn cfd_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std::t
     pb.finish_and_clear();
     let (mut table, report) = built?;
     fill_lag_terms(cfg, &g, &mut table)?;
+    aero_quality::stamp(&mut table, "cfd");
     table.save(path)?;
     outfile::write(&out_path(cfg, "cfd_report.json")?, serde_json::to_string_pretty(&report)?)?;
+    write_cfd_drag(cfg, &report)?;
     ui().record(&out_dir.join("cfd_cases.csv"));
     if u.plain() {
         println!(
@@ -1495,6 +1563,19 @@ fn cfd_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std::t
     print_warnings(&cfd::convergence::not_converged_warning(&report.convergence).into_iter().collect::<Vec<_>>());
     show_table(&table, Some(start.elapsed()), sub);
     Ok(table)
+}
+
+/// Writes `aero_drag_cfd.csv`: for every row the CFD axial coefficient and each empirical increment that makes the table's
+/// `ca_off` and `ca_on` (see `cfd::forces::AxialTerms`).
+fn write_cfd_drag(cfg: &Config, report: &cfd::CfdReport) -> Result<()> {
+    let path = out_path(cfg, CFD_DRAG_FILE)?;
+    outfile::write_with(&path, |f| {
+        writeln!(f, "{}", cfd::forces::AxialRow::CSV_HEADER)?;
+        for r in &report.axial {
+            writeln!(f, "{}", r.csv_line())?;
+        }
+        Ok(())
+    })
 }
 
 /// `cfd-check --mesh`: the resolved parallelism and the memory estimate against the budget.
@@ -1646,7 +1727,9 @@ fn panel_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std:
     pb.finish_and_clear();
     let (mut table, report) = built?;
     fill_lag_terms(cfg, &g, &mut table)?;
+    aero_quality::stamp(&mut table, "panel");
     table.save(path)?;
+    remove_stale_cfd_drag(cfg);
     outfile::write_via_path(&out_path(cfg, "panel_cp.csv")?, |tmp| panel::write_surface_cp(tmp, &report))?;
     outfile::write_with(&out_path(cfg, "aero_drag.csv")?, |f| {
         writeln!(f, "mach,cd_off,cd_on,cna,xcp")?;
@@ -1674,6 +1757,11 @@ fn panel_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std:
     Ok(table)
 }
 
+/// The warning when the quality map of the table's sidecar was not usable and was ignored.
+fn quality_map_warning(t: &AeroTable) -> Option<String> {
+    t.quality_problem().map(|p| format!("[IY-A502] {p}; the table is used without it (its quality is unknown)"))
+}
+
 struct Prepared {
     table: AeroTable,
     motor: Motor,
@@ -1692,6 +1780,7 @@ fn prepare(cfg: &Config) -> Result<Prepared> {
     if cfg.aero.method == config::AeroMethod::Table {
         geometry_warnings.extend(table.sanity_warnings());
     }
+    geometry_warnings.extend(quality_map_warning(&table));
     Ok(Prepared { table, motor, motor_aft_x, geometry_warnings })
 }
 
@@ -1860,13 +1949,18 @@ fn run_sim(cfg: &Config, descent: Option<Descent>) -> Result<Option<String>> {
     let s = &r.summary;
     let landed = s.landed();
     let range = p.table.out_of_range_stats();
+    let quality = p.table.quality_stats();
     let mut warnings = p.geometry_warnings.clone();
     warnings.extend(size_warnings(cfg, p.table.meta.length, p.table.meta.ref_diameter));
     warnings.extend(grid_warnings(cfg));
     warnings.extend(flight_warnings(cfg, s));
-    let angle = range_reason(&range, &p.table);
+    warnings.extend(range_warnings(&range, &p.table));
+    let found = aero_quality::findings(&quality, &p.table);
+    warnings.extend(found.warnings);
+    let angle = range_reason(&range, &p.table).or(found.not_usable);
     let mut json = summary_json(cfg, s, &warnings)?;
     json["aero_table_range"] = aero_range_json(&range);
+    json["aero_quality"] = aero_quality::json(&quality, &p.table, &method_name(cfg));
     if simu.wind.model == sim::WindModel::Profile {
         json["wind_at_ref_height"] = ref_height_wind_json(&simu.wind);
     }
@@ -1924,6 +2018,11 @@ fn run_sim(cfg: &Config, descent: Option<Descent>) -> Result<Option<String>> {
         }
         Ok(unstable.or_else(|| Some(format!("[IY-O027] the flight did not land within sim.max_time = {} s", cfg.sim.max_time))))
     }
+}
+
+/// `aero.method` as written in the configuration.
+fn method_name(cfg: &Config) -> String {
+    format!("{:?}", cfg.aero.method).to_lowercase()
 }
 
 /// The free-flight minimum static margin for the plain summary; it has none when the airspeed never
@@ -2375,12 +2474,17 @@ fn run_dispersion(cfg: &Config) -> Result<Option<String>> {
         p.table.reset_out_of_range_stats();
         sim::dispersion::replay_wind_grid_ok(&base, &cases, &errors);
     }
-    let angle = range_reason(&p.table.out_of_range_stats(), &p.table);
+    let range = p.table.out_of_range_stats();
+    let quality = p.table.quality_stats();
+    warnings.extend(range_warnings(&range, &p.table));
+    let found = aero_quality::findings(&quality, &p.table);
+    warnings.extend(found.warnings);
+    let angle = range_reason(&range, &p.table).or(found.not_usable);
     let instab = instability(cases.iter().zip(&results).zip(&errors).map(|((c, s), e)| (c.descent, e.is_none().then_some(s))));
     warnings.extend(instability_warnings(&instab, "wind-grid cases"));
     let path = out_path(cfg, "dispersion.csv")?;
     write_wind_grid_csv(&path, &results, &errors)?;
-    let mut meta = serde_json::json!({ "config_hash": run_hash(cfg, RunKind::WindGrid), "flight_config_hash": run_hash(cfg, RunKind::Flight), "cases": results.len(), "failed": failed, "errored": errored, "warnings": stored_warnings(cfg, &warnings), "aero_table_range": aero_range_json(&p.table.out_of_range_stats()) });
+    let mut meta = serde_json::json!({ "config_hash": run_hash(cfg, RunKind::WindGrid), "flight_config_hash": run_hash(cfg, RunKind::Flight), "cases": results.len(), "failed": failed, "errored": errored, "warnings": stored_warnings(cfg, &warnings), "aero_table_range": aero_range_json(&range), "aero_quality": aero_quality::json(&quality, &p.table, &method_name(cfg)) });
     meta.as_object_mut().unwrap().extend(stability_json(nominal.as_ref()).as_object().unwrap().clone());
     meta.as_object_mut().unwrap().extend(instability_json(&instab).as_object().unwrap().clone());
     meta.as_object_mut().unwrap().extend(wind_json(&base.wind));
@@ -2561,7 +2665,11 @@ fn run_monte_carlo(cfg: &Config, p: &Prepared, base: &Simulation, mut warnings: 
         warnings.push(format!("[IY-O538] {:?}: only {} landed samples: the statistics are rough", d.descent, d.landing.n));
     }
     let range = p.table.out_of_range_stats();
-    let angle = range_reason(&range, &p.table);
+    let quality = p.table.quality_stats();
+    warnings.extend(range_warnings(&range, &p.table));
+    let found = aero_quality::findings(&quality, &p.table);
+    warnings.extend(found.warnings);
+    let angle = range_reason(&range, &p.table).or(found.not_usable);
     let path = out_path(cfg, "dispersion_mc.csv")?;
     write_monte_carlo_csv(&path, &r.rows)?;
     let spath = out_path(cfg, "dispersion_summary.json")?;
@@ -2571,6 +2679,7 @@ fn run_monte_carlo(cfg: &Config, p: &Prepared, base: &Simulation, mut warnings: 
     json["flight_config_hash"] = run_hash(cfg, RunKind::Flight).into();
     json["warnings"] = stored_warnings(cfg, &warnings);
     json["aero_table_range"] = aero_range_json(&range);
+    json["aero_quality"] = aero_quality::json(&quality, &p.table, &method_name(cfg));
     json.as_object_mut().unwrap().extend(stability_json(nominal).as_object().unwrap().clone());
     json.as_object_mut().unwrap().extend(instability_json(&instab).as_object().unwrap().clone());
     json.as_object_mut().unwrap().extend(wind_json(&base.wind));

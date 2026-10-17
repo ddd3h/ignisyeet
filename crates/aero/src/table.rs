@@ -51,8 +51,8 @@ struct RangeCounters {
     /// the interpolation used; only tables with a quality map count.
     by_origin: [AtomicU64; 5],
     by_status: [AtomicU64; 7],
-    /// Smallest Mach requested (bits, `u64::MAX` unset) over all lookups of a table with a quality map.
-    min_mach: AtomicU64,
+    /// Smallest Mach requested over all lookups of a table with a quality map.
+    min_mach: MinBits,
     /// Extents of the lookups that used extrapolated nodes, nodes of an unconverged case and nodes of a case of
     /// unknown convergence ([`ExtentCounters`]).
     extrapolated: ExtentCounters,
@@ -75,6 +75,16 @@ impl Default for ExtentCounters {
 }
 
 const UNSET: u64 = u64::MAX;
+
+/// A non-negative f64 bit pattern that starts unset (`u64::MAX`).
+#[derive(Debug)]
+struct MinBits(AtomicU64);
+
+impl Default for MinBits {
+    fn default() -> Self {
+        Self(AtomicU64::new(UNSET))
+    }
+}
 
 /// A node whose interpolation weight is below this is not part of the stencil of a lookup.
 const STENCIL_EPS: f64 = 1e-9;
@@ -977,7 +987,7 @@ impl AeroTable {
         for a in c.by_origin.iter().chain(c.by_status.iter()) {
             a.store(0, Ordering::Relaxed);
         }
-        c.min_mach.store(UNSET, Ordering::Relaxed);
+        c.min_mach.0.store(UNSET, Ordering::Relaxed);
         for e in [&c.extrapolated, &c.unconverged, &c.unverified] {
             e.reset();
         }
@@ -998,7 +1008,7 @@ impl AeroTable {
         let by_status: [u64; 7] = std::array::from_fn(|k| load(&c.by_status[k]));
         let lookups: u64 = by_origin.iter().sum();
         let unconverged: u64 = by_status[Convergence::Unfinished.rank() as usize..].iter().sum();
-        let min = load(&c.min_mach);
+        let min = load(&c.min_mach.0);
         let all = Extent {
             lookups,
             mach_min: if min == UNSET { f64::NAN } else { f64::from_bits(min) },
@@ -1069,7 +1079,7 @@ impl AeroTable {
             c.by_origin[origin as usize].fetch_add(1, Ordering::Relaxed);
             c.by_status[status as usize].fetch_add(1, Ordering::Relaxed);
             if m.is_finite() {
-                c.min_mach.fetch_min(m.max(0.0).to_bits(), Ordering::Relaxed);
+                c.min_mach.0.fetch_min(m.max(0.0).to_bits(), Ordering::Relaxed);
             }
             if origin == Origin::Extrapolated.rank() {
                 c.extrapolated.add(m, alpha_deg);

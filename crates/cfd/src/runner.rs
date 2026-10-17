@@ -819,6 +819,8 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
         return run_rans_case(setup, i, spec, hash, warm, tx);
     }
     let warm_flag = warm.is_some();
+    // Cold-start peaks along the warm chain (only the classification uses them).
+    let chain_peaks = warm.as_ref().map(|w| w.peaks.clone()).unwrap_or_default();
     let kind = StabilityKind::of(&spec);
     let fail = |msg: String| CaseOutcome { spec, result: None, error: Some(msg), cached: false, warm: warm_flag, assessment: Classification::default() };
     let files = CaseFiles {
@@ -928,8 +930,9 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
         yplus_p95: None,
         axial,
         warnings,
-        // Post-run assessment of the history up to the judged row; the density is measured from its own peak.
-        convergence: classify(&h, h.rows.len(), &assessed_run(setup, &spec, ratio, Reference::default(), false), &Criteria::default()),
+        // Post-run assessment of the history up to the judged row. Every equation is measured from its peak in the cold
+        // start the case descends from: its own history, or the chain's peaks when it restarts from a neighbour.
+        convergence: classify(&h, h.rows.len(), &assessed_run(setup, &spec, ratio, chain_peaks, false), &Criteria::default()),
     };
     for w in &result.warnings {
         eprintln!("{}", crate::coded_line("warning", &format!("aero.cfd: case {}:", spec.dir_name()), w));
@@ -1397,7 +1400,8 @@ mod tests {
     }
 
     /// Mock SU2: parses MACH_NUMBER / AOA / RESTART_SOL from case.cfg, writes a fake history.csv.
-    /// MODE (first line of `mode` file next to the script): ok | fail | stall | slow
+    /// MODE (first line of `mode` file next to the script): ok | fail | stall | slow | ewarm (100 rows: a cold start falls from
+    /// -1 to -10.9, a warm start from -4 to -6.5)
     const MOCK: &str = r#"#!/bin/sh
 cfg=$1
 mach=$(grep '^MACH_NUMBER' $cfg | cut -d' ' -f2)
@@ -1453,10 +1457,12 @@ if [ "$mode" = eflip ]; then
 fi
 echo '"Inner_Iter","rms[Rho]","CFx","CFz","CMy"' > history.part
 i=0
-while [ $i -lt 30 ]; do
+n=30; [ "$mode" = ewarm ] && n=100
+while [ $i -lt $n ]; do
   case $mode in
     stall) r=$(echo "-1.0 - 0.02*$i" | bc -l);;
     unstable) r=$(echo "-1.0 - 0.2*$i" | bc -l);;
+    ewarm) if [ "$restart" = YES ]; then r=$(echo "-4.0 - 0.025*$i" | bc -l); else r=$(echo "-1.0 - 0.1*$i" | bc -l); fi;;
     *) r=$(echo "-1.0 - 0.25*$i" | bc -l);;
   esac
   fx=0.3; fz=$(echo "$aoa * 0.05" | bc -l); my=$(echo "0 - $aoa * 0.08" | bc -l)
@@ -1573,6 +1579,26 @@ exit 0
     }
 
     #[test]
+    fn an_euler_warm_start_is_classified_against_the_cold_start_of_its_chain() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let e = env("ewarm", "ewarm");
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        assert!(out.iter().all(|o| o.result.as_ref().is_some_and(|r| r.converged)), "{out:?}");
+        let cold = &out[0].result.as_ref().unwrap().convergence;
+        let warm = &out[1].result.as_ref().unwrap().convergence;
+        assert!(!out[0].warm && out[1].warm);
+        // The cold start peaks at -1 and drops 8 orders.
+        assert_eq!((cold.status, cold.equations[0].peak), (crate::convergence::Status::Converged, Some(-1.0)), "{cold:?}");
+        // The warm start begins at -4 and ends at -6.5: 2 orders from its own peak, 5 from the cold start of the chain.
+        let rho = &warm.equations[0];
+        assert_eq!(rho.peak, Some(-1.0), "{warm:?}");
+        assert!((rho.drop.unwrap() - 5.0).abs() < 1e-9 && rho.dropped_enough(), "{rho:?}");
+        assert_eq!(warm.status, crate::convergence::Status::Converged, "{}", warm.reason);
+        // The chain goes on: the next warm case inherits the same peak.
+        assert_eq!(out[2].result.as_ref().unwrap().convergence.equations[0].peak, Some(-1.0));
+    }
+
+    #[test]
     fn mirror_mode_runs_negative_angles() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let mut e = env("mirror", "ok");
@@ -1625,6 +1651,53 @@ exit 0
         e.opt.cfl = 3.0;
         run_all(&e.setup(), &|_| {}).unwrap();
         assert_eq!(e.calls().len(), n0 + 12);
+    }
+
+    #[test]
+    fn a_failed_case_is_classified_from_the_history_and_the_log_it_left() {
+        use crate::convergence::Status;
+        let e = env("assess", "ok");
+        let setup = e.setup();
+        let spec = CaseSpec::new(0.5, 4.0);
+        let dir = spec.dir(&setup.work);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Nothing written: nothing to say.
+        let c = assess_failed(&setup, &spec);
+        assert!(c.status == Status::Unknown && c.reason.contains("no history"), "{c:?}");
+        // A converged Euler history (real SU2 output, Basic Finner M 2 alpha 4) of a case that failed for another reason.
+        let history = include_str!("../tests/data/convergence/euler_converged.csv");
+        std::fs::write(dir.join("history.csv"), history).unwrap();
+        std::fs::write(dir.join("su2.log"), "Iteration 150 done\nExit Success (SU2_CFD)\n").unwrap();
+        let c = assess_failed(&setup, &spec);
+        assert_eq!((c.status, c.rows_judged), (Status::Converged, 152), "{}", c.reason);
+        // SU2 stopping on a diverging solution decides, whatever the history shows.
+        std::fs::write(dir.join("su2.log"), "Iteration 151\nSU2 has diverged. (Residual > 10^20 or NaN)\n").unwrap();
+        let c = assess_failed(&setup, &spec);
+        assert!(c.status == Status::Diverged && c.reason.contains("SU2 stopped on a diverging solution"), "{c:?}");
+        assert_eq!(c.rows_judged, 152);
+        assert!(!c.equations.is_empty(), "the evidence is kept");
+        // Only the RANS startup stage left a history: classified from it, with the log of the startup.
+        std::fs::remove_file(dir.join("history.csv")).unwrap();
+        std::fs::write(dir.join("history_startup.csv"), include_str!("../tests/data/convergence/rans_sa_falling_startup.csv")).unwrap();
+        std::fs::write(dir.join("su2_startup.log"), "Residual > 10^20\n").unwrap();
+        let c = assess_failed(&setup, &spec);
+        assert!(c.status == Status::Diverged && c.rows_judged == 500, "{c:?}");
+        // The final stage is measured from the peaks of the startup stage it started from.
+        std::fs::write(dir.join("history.csv"), include_str!("../tests/data/convergence/rans_sa_falling.csv")).unwrap();
+        std::fs::write(dir.join("su2.log"), "Maximum number of iterations reached\n").unwrap();
+        let c = assess_failed(&setup, &spec);
+        assert!(c.status.is_unconverged() && c.rows_judged == 605, "{c:?}");
+        // A final stage that starts low is measured from the peak of the startup stage it was restarted from.
+        let rows = |from: f64, to: f64| {
+            let head = "\"Inner_Iter\",\"rms[Rho]\",\"CFx\",\"CFz\",\"CMy\"\n".to_string();
+            (0..60).fold(head, |t, i| t + &format!("{i},{},0.3,0.2,-0.3\n", from + (to - from) * i as f64 / 59.0))
+        };
+        std::fs::write(dir.join("history.csv"), rows(-5.0, -9.0)).unwrap();
+        std::fs::write(dir.join("history_startup.csv"), rows(0.0, -5.0)).unwrap();
+        let c = assess_failed(&setup, &spec);
+        assert_eq!(c.equations[0].peak, Some(0.0), "{c:?}");
+        std::fs::remove_file(dir.join("history_startup.csv")).unwrap();
+        assert_eq!(assess_failed(&setup, &spec).equations[0].peak, Some(-5.0));
     }
 
     #[test]

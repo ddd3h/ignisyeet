@@ -494,6 +494,7 @@
 確認は ``out/summary.json`` の ``aero_table_range`` で行う。``machs_in_range`` と ``angles_in_range`` がともに ``true`` なら、飛翔中の全引き出しが表の格子の中に収まっている。
 上の例では ``lookups`` が 54209 回、``max_abs_alpha_deg`` が 5.82 deg、``max_mach`` が 1.54 で、範囲外は 0 である。
 表の範囲を外れると、``sim`` と ``dispersion`` は ``RESULTS NOT USABLE: [IY-O024] …`` を書き、終了ステータス 3 で終わる（:ref:`IY-O024`、:ref:`sec-exit-status`）。迎角の上限を 90 deg 以上にして表を作り直す。軸対称の表では範囲外の引き出しは起きない。
+外部の表に出所と品質の記録（付随ファイルの ``provenance`` と ``quality``）がなければ、``aero_quality`` の ``known`` は ``false`` で、品質についての報告はない（:ref:`sec-aero-quality`）。
 ロール項（``cl_delta`` と ``clp``）がすべて 0 の表は、機体の入力から抽出したフィンの寸法で補われ、端末に注意書きが出る。ロール項を含む表はそのまま使われる。
 表の値の定義（座標系、モーメントの基準点、減衰の和）は :ref:`sec-aero-table-format-external` に従う。
 

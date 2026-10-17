@@ -653,9 +653,10 @@ impl<'a> Simulation<'a> {
         Quat::from_mat(&Mat3::from_cols(xb, yb, zb))
     }
 
-    /// Table lookup with the dispersion multipliers applied.
-    fn lookup(&self, mach: f64, alpha: f64) -> AeroCoeffs {
-        let mut c = self.table.lookup(mach, alpha);
+    /// Table lookup with the dispersion multipliers applied. `q` is the dynamic pressure of the state [Pa]; the table keeps
+    /// the largest one of each class of lookups (see `AeroTable::lookup_q`).
+    fn lookup(&self, mach: f64, alpha: f64, q: f64) -> AeroCoeffs {
+        let mut c = self.table.lookup_q(mach, alpha, q);
         let AeroScale { cn, ca, cl, clp, lag, magnus, damp, cnq: _ } = self.aero_scale;
         c.cn *= cn;
         c.cna *= cn;
@@ -674,8 +675,8 @@ impl<'a> Simulation<'a> {
 
     /// General-table lookup with the dispersion multipliers applied (`cn` scales every normal-force
     /// and moment coefficient and the damping sums, `ca` the axial force).
-    fn lookup6(&self, mach: f64, alpha: f64, beta: f64) -> Coeffs6 {
-        let mut c = self.table.lookup6(mach, alpha, beta);
+    fn lookup6(&self, mach: f64, alpha: f64, beta: f64, q: f64) -> Coeffs6 {
+        let mut c = self.table.lookup6_q(mach, alpha, beta, q);
         let AeroScale { cn, ca, cl, clp, lag, magnus, damp, cnq: _ } = self.aero_scale;
         c.cl *= cl;
         c.cl_delta *= cl;
@@ -698,13 +699,13 @@ impl<'a> Simulation<'a> {
     /// Effective centre of pressure [m aft of the nose] of the transverse force of a general table:
     /// from Cm = x_cp Cz / d and Cn = -x_cp Cy / d. Near zero transverse force the value at 0.5 deg
     /// angle of attack is used.
-    fn eff_xcp(&self, c: &Coeffs6, mach: f64) -> Option<f64> {
+    fn eff_xcp(&self, c: &Coeffs6, mach: f64, q: f64) -> Option<f64> {
         let d = self.table.meta.ref_diameter;
         let of = |c: &Coeffs6| {
             let t2 = c.cy * c.cy + c.cz * c.cz;
             (t2 > 1e-12).then(|| d * (c.cm * c.cz - c.cn * c.cy) / t2)
         };
-        of(c).or_else(|| of(&self.lookup6(mach, 0.5f64.to_radians(), 0.0)))
+        of(c).or_else(|| of(&self.lookup6(mach, 0.5f64.to_radians(), 0.0, q)))
     }
 
     /// Pitch and yaw static margins [cal] at a free-flight state (`aux` from [`deriv`](Self::deriv)):
@@ -814,14 +815,14 @@ impl<'a> Simulation<'a> {
                 let d = cx.rail;
                 let v = s.vel.dot(d);
                 let mach = v.abs() / atm.sound_speed;
+                let qd = 0.5 * atm.density * v * v;
                 let (ca, x_cp) = if self.table.kind() == TableKind::General {
-                    let c = self.lookup6(mach, 0.0, 0.0);
-                    (-(if powered { c.cx_on } else { c.cx_off }), self.eff_xcp(&c, mach).unwrap_or(f64::NAN))
+                    let c = self.lookup6(mach, 0.0, 0.0, qd);
+                    (-(if powered { c.cx_on } else { c.cx_off }), self.eff_xcp(&c, mach, qd).unwrap_or(f64::NAN))
                 } else {
-                    let c = self.lookup(mach, 0.0);
+                    let c = self.lookup(mach, 0.0, qd);
                     (if powered { c.ca_on } else { c.ca_off }, c.xcp)
                 };
-                let qd = 0.5 * atm.density * v * v;
                 let mut a = (thrust * self.thrust_line.direction().x - ca * qd * s_ref * v.signum()) / mass + g.dot(d);
                 if v <= 0.0 && a < 0.0 {
                     a = 0.0;
@@ -878,8 +879,8 @@ impl<'a> Simulation<'a> {
                         // Six body-axis coefficients of (alpha, beta); no tail-first mirroring.
                         let (alpha_g, beta_g) = aero_angles(ub.x, ub.y, ub.z);
                         let mach = v / atm.sound_speed;
-                        let c = self.lookup6(mach, alpha_g, beta_g);
                         let qd = 0.5 * atm.density * v * v;
+                        let c = self.lookup6(mach, alpha_g, beta_g, qd);
                         let qs = qd * s_ref;
                         let cx = if powered { c.cx_on } else { c.cx_off };
                         let f_aero = Vec3::new(cx, c.cy, c.cz) * qs;
@@ -907,7 +908,7 @@ impl<'a> Simulation<'a> {
                         }
                         // Effective centre of pressure of the transverse force at the current angles (the
                         // trajectory's `stability_cal` display; the summary margins use `margins`).
-                        let x_cp = self.eff_xcp(&c, mach).unwrap_or(f64::NAN);
+                        let x_cp = self.eff_xcp(&c, mach, qd).unwrap_or(f64::NAN);
                         if c.cnpa != 0.0 && lat > 1e-12 {
                             // Magnus force C_N = cnpa p_hat sin(alpha) along u_b x e_x, at the centre of
                             // pressure of the static transverse force.
@@ -927,8 +928,8 @@ impl<'a> Simulation<'a> {
                         aux = Aux { airspeed: v, mach, alpha, qdyn: qd, cn: c.cy.hypot(c.cz), ca: -cx, x_cp, beta, cl, cy: c.cy, ..aux };
                     } else {
                         let mach = v / atm.sound_speed;
-                        let c = self.lookup(mach, alpha_eff);
                         let qd = 0.5 * atm.density * v * v;
+                        let c = self.lookup(mach, alpha_eff, qd);
                         let ca = if powered { c.ca_on } else { c.ca_off };
                         let axial = Vec3::new(-ca * qd * s_ref * ub.x.signum(), 0.0, 0.0);
                         f_body += axial;

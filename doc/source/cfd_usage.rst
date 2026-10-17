@@ -156,6 +156,8 @@ CFD で係数表を作る
 RANS の 1 ケースの見積もりは、そのケースの Mach 数のメッシュによる。Mach 数ごとにメッシュが違うので、``aero`` は全 Mach 数のメッシュのうち最も大きい見積もりで同時ケース数を決める。ケースはどの Mach 数のものも同時に動くからである。1 つのケースが読むメッシュは自分の Mach 数の 1 つだけである。
 ``ranks_per_case`` と ``parallel_cases`` の積は、使えるスレッド数以内にする。どちらも 0 にすると自動になる。資源の考え方は :ref:`sec-cost-cfd` にある。
 
+.. _sec-cfd-resume:
+
 係数表の作成と中断からの再開
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -171,6 +173,7 @@ RANS の 1 ケースの見積もりは、そのケースの Mach 数のメッシ
 
 途中で止めた（Ctrl-C、SIGTERM、時間切れ）あと、同じ設定で ``ignisyeet aero`` をもう一度実行すると、終わったケースは解き直さず、残りだけが解かれる。
 最初からやり直すには、出力先の下の ``cfd`` ディレクトリ（``workdir`` で変えられる）を削除する。
+一部のケースだけを解き直すには、そのケースのディレクトリ（``m0.600_a04.00`` の形の名前）の ``done.json`` を削除して、``ignisyeet aero`` を実行し直す。
 RANS では、Mach 数を足して実行し直すと、足した Mach 数のメッシュだけが作られ、ほかの Mach 数のメッシュとケースの結果は使い回される。
 
 解いたケースを確かめる
@@ -547,7 +550,7 @@ Euler の摩擦抗力は STL の形状から求めるので、細部の摩擦抗
 CFD の出力ファイル
 ------------------
 
-``aero.method = "cfd"`` は、係数表に加えて次のファイルを出力先に書く（``aero_drag.csv`` は書かない）。値の意味は :ref:`page-theory-cfd-choose` と :ref:`page-theory-cfd-coefficients` にある。
+``aero.method = "cfd"`` は、係数表に加えて次のファイルを出力先に書く（``aero_drag.csv`` は書かず、軸力の内訳は ``aero_drag_cfd.csv``、:ref:`sec-file-drag-cfd`）。値の意味は :ref:`page-theory-cfd-choose` と :ref:`page-theory-cfd-coefficients` にある。
 
 .. _sec-file-cfd:
 
@@ -884,7 +887,7 @@ Mach 数の刻みは、作り方で異なる。部品積み上げ法は ``aero.g
      - 内容
    * - ``format_version``
      - 任意
-     - 形式のバージョン。書き出すときは常に 4。読み込み時はこの値を使わず、CSV の列数で形式を判定する
+     - 形式のバージョン。書き出すときは常に 5。読み込み時はこの値を使わず、CSV の列数で形式を判定する
    * - ``kind``
      - 任意
      - ``"axisymmetric"``\ （既定）または ``"general"``
@@ -924,6 +927,19 @@ Mach 数の刻みは、作り方で異なる。部品積み上げ法は ``aero.g
    * - ``extrapolation``
      - 必須
      - 迎角と横滑り角が表の範囲外のときの扱い。``"linear"``\ （線形外挿。符号と範囲を制限する）または ``"clamp"``\ （端の値で一定）。Mach 数は、この値にかかわらず端の値で一定（:ref:`sec-aero-interp`）
+   * - ``provenance``
+     - 任意
+     - 表の出所。手法 ``method``、``ignisyeet_version``、``ignisyeet_commit``、表の識別子 ``config_hash``\ （``source_hash`` と同じ値）、CFD の表では ``cfd`` を持つ。
+       ``cfd`` は、解法 ``solver`` とそのバージョン ``solver_version``、流れのモデル ``model``、乱流モデル ``turbulence_model``、壁面 ``surface``、
+       メッシュ ``mesh``\ （``size_factor`` ``wall_size`` ``cells`` ``nodes``。RANS は Mach 数ごとにメッシュが違うので、``cells`` と ``nodes`` は最大の Mach 数のもので、全 Mach 数のメッシュを ``per_mach`` に ``mach``、``mesh_hash``、``cells``、``nodes`` の並びで持つ）、ケース数 ``cases``\ （全数 ``total``、結果のないケース ``failed``、収束の状態ごとの件数）を持つ。
+       外部の表は書かなくてよく、書かなければ出所不明として扱う（:ref:`sec-aero-quality`）
+   * - ``computed_hull``
+     - 任意
+     - CFD のケースが覆う範囲。``mach`` に最小と最大を持つ。軸対称表の ``alpha_deg`` は 0 から解いた最大の迎角まで、一般表は ``alpha_deg`` と ``beta_deg`` の最小と最大を持つ
+   * - ``quality``
+     - 任意
+     - ノードごとの由来の記録（:ref:`sec-aero-quality`）。``states`` に、現れる状態を重複なく ``{"origin": …, "convergence": …}`` の形で並べる（CFD のケースに依存しないノードの状態は ``convergence`` を持たない）。
+       ``runs`` は ``[状態の番号, ノード数]`` の組の並びで、CSV の行と同じ順（Mach 数が最も外側、次に迎角、一般表は最後に横滑り角）に、同じ状態が続くノードの数を数える。組のノード数の合計は、格子点の数に一致する
 
 部品積み上げ法、パネル法、CFD の軸対称表の ``fin_cant_ref_deg`` は、設定したカントである。CFD の一般表では、``stl`` と ``step`` のとき設定したカント、``panel_mesh`` のとき 0 である（形状にカントがないため）。この値は ``cfd_report.json`` の ``fin_cant_ref_deg`` にも出る。
 
@@ -942,6 +958,9 @@ Mach 数の刻みは、作り方で異なる。部品積み上げ法は ``aero.g
 * 各行の格子の座標が、付随ファイルの格子から決まる位置の値に一致すること。並びが違う行は、行番号と期待される格子点を示してエラーにする（比較の許容は相対 :math:`10^{-6}`）。
 * 格子の座標の列を含むすべてのセルが有限であること。``NaN`` と ``inf`` は、行と列の位置を示してエラーにする。
 * 値が数として読めない行、列数が合わない行がないこと。
+
+``provenance``、``computed_hull``、``quality`` は表の係数に影響しないので、読めない形式の記録は、ないものとして読む。
+``quality`` が格子の点の数と合わないときも無視し、品質不明の表として読み込む（:ref:`IY-A502`）。
 
 CSV の見出しは、列の名前と順序が上の見出しと一致していなければならない（大文字小文字と前後の空白は無視する）。違うとエラーになる（:ref:`IY-A044`）。
 
@@ -977,7 +996,7 @@ CSV の見出しは、列の名前と順序が上の見出しと一致してい�
      - 21
      - ``cmpa``
 
-見出しは、``format_version`` 4 の見出しの先頭から、その列数までと一致しなければならない。
+見出しは、現在の形式（``format_version`` 5）の見出しの先頭から、その列数までと一致しなければならない。
 
 ``aero.method = "table"`` で読み込んだ表のロール項がすべて 0 のとき（``format_version`` 1 の表を含む）は、``aero``、``sim``、``dispersion`` のどれでも、現在の STL のフィンから部品積み上げ法のロール項（:math:`C_{l\delta}` と :math:`C_{lp}`）を求めて表に補い、端末に注意書きを表示する。
 形状を抽出できないときは、注意書きを表示してロール項を 0 のままにし、機体はロールしない。フィンがなければ補う値も 0 で、注意書きは出ない。
@@ -1030,6 +1049,58 @@ Mach 数ごとの抗力の内訳である。``method = "barrowman"`` と ``"pane
 ``cd_off`` と ``cd_on`` は燃焼後と燃焼中の合計である。``cna``\ （1/rad）と ``xcp``\ （m、ノーズ先端から）は :math:`\alpha=0` での値である。
 
 ``method = "panel"`` では内訳を持たず、見出しは ``mach,cd_off,cd_on,cna,xcp`` である。``cd_off`` と ``cd_on`` は、表の :math:`\alpha=0` の軸力係数 ``ca_off`` と ``ca_on`` である。
+
+.. _sec-file-drag-cfd:
+
+``aero_drag_cfd.csv``
+~~~~~~~~~~~~~~~~~~~~~
+
+CFD の表の軸力係数の内訳である。``method = "cfd"`` の ``aero`` が書く。
+CFD の表の ``ca_off`` と ``ca_on`` は、CFD のケースの軸力係数に、CFD が与えない項の増分を足した値である（:ref:`page-theory-cfd-coefficients`）。このファイルは、その和の各項を書く。見出しは次のとおりである。
+
+.. code-block:: text
+
+   mach,alpha_deg,ca_cfd,friction,base,fin_edges,fin_te_base,boattail,extra,roughness,nozzle_removed,floor_off,floor_on,ca_off,ca_on
+
+各項は、次の式で表の値になる。
+
+.. code-block:: text
+
+   ca_off = ca_cfd + friction + base + fin_edges + fin_te_base + boattail + extra + roughness + floor_off
+   ca_on  = ca_cfd + friction + base + fin_edges + fin_te_base + boattail + extra + roughness - nozzle_removed + floor_on
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
+
+   * - 列
+     - 内容
+   * - ``mach`` ``alpha_deg``
+     - 表のノード。軸対称表では全迎角 :math:`\alpha_t`
+   * - ``ca_cfd``
+     - CFD のケースの軸力係数を、迎角と Mach 数について内挿した値（増分を足す前）
+   * - ``friction`` ``base`` ``boattail``
+     - 部品積み上げ法の摩擦抗力、底面抗力、ボートテールの抗力。Euler の表が足す。RANS は摩擦とボートテールを壁面の解が持つので 0 である。底面は、RANS で CFD から取る場合（``rans_base = "cfd"``）は 0 である
+   * - ``fin_edges``
+     - フィンの前縁と後縁の抗力。CFD の壁面が実際のフィンの縁を持つ場合（STL、STEP）は 0。RANS で再構築した形状では、再構築した縁がすでに持つ分を引いた値
+   * - ``fin_te_base``
+     - 底面と面一のフィン後縁の底面抗力（STL、STEP の壁面で、底面をモデルから取る場合）
+   * - ``extra``
+     - ``rocket.extra_cd``
+   * - ``roughness``
+     - 設定した表面粗さによる摩擦の増分（RANS。壁面は滑らかに解いているので足す）
+   * - ``nozzle_removed``
+     - 燃焼中の値で除く、ノズルが占める底面の抗力
+   * - ``floor_off`` ``floor_on``
+     - 和が負になって 0 にしたときの差。ふつうは 0 である
+   * - ``ca_off`` ``ca_on``
+     - 表の軸力係数（燃焼後と燃焼中）
+
+増分の項（``ca_cfd`` と ``floor_*`` を除く）には、部品積み上げ法の迎角による軸力の変化の係数がすでに掛かっている。
+数値は、読み戻すと同じ値になる最短の表記で書くので、和は表の値と丸めの範囲で一致する。
+
+軸対称表では、表のすべてのノードを ``aero_table.csv`` と同じ順（Mach 数、迎角）に書く。
+一般表では、解いた Mach 数ごとに、横滑り角 0、CFD の領域の内側の迎角 0 以上のノードを書く。領域の外は部品積み上げ法の値との差を足し、解いた Mach 数の間は合計値を内挿するので、これらは内訳に収まらない。
 
 .. _sec-file-panel-cp:
 

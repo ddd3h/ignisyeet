@@ -17,7 +17,7 @@
 //! added and the pitch-damping sums are scaled to the CFD slope and centroid.
 
 use crate::config::{AlphaMode, FlowModel};
-use crate::forces::{hybrid_axial, scale_damping, BodyCoeffs};
+use crate::forces::{axial_terms, scale_damping, AxialRow, AxialTerms, BodyCoeffs};
 use aero::table::{AeroCoeffs, TableMeta};
 use aero::{AeroModel, AeroTable, Extrapolation};
 use anyhow::{bail, Result};
@@ -118,6 +118,10 @@ pub struct TableFill {
     pub filled: Vec<(f64, f64)>,
     /// Per usable solved Mach: `(mach, CNa [1/rad], xcp at alpha -> 0 [m])`.
     pub slopes: Vec<(f64, f64, f64)>,
+    /// The CFD axial coefficient and every empirical increment of every table node (Mach outermost, then alpha),
+    /// as [`crate::forces::axial_terms`] computed them; `ca_on` / `ca_off` are the table values.
+    #[serde(default)]
+    pub axial: Vec<AxialRow>,
 }
 
 /// Monotone cubic (Fritsch-Carlson) interpolant with selectable extrapolation.
@@ -373,16 +377,17 @@ pub fn build_from_points_roll(
         let damp = scale_damping(model.damping_sums(m), cna, xcp0);
         let (cl_delta, _) = model.roll_terms(m);
         let clp = crate::general::clp_at(roll, model, m);
-        let row = alphas
+        let (row, terms): (Vec<AeroCoeffs>, Vec<AxialTerms>) = alphas
             .iter()
             .enumerate()
             .map(|(j, &a)| {
                 let (cn, mom) = if a == 0.0 { (0.0, 0.0) } else { (cn_p[j].eval(m, false), mom_p[j].eval(m, false)) };
                 let xcp = if cn.abs() > 1e-9 { mom / cn } else { xcp0 };
-                let (ca_on, ca_off) = hybrid_axial(flow, fin_edges_in_cfd, base_from_cfd, model, m, a.to_radians(), ca_p[j].eval(m, false));
-                AeroCoeffs { cn, ca_on, ca_off, xcp, cna, damp, cl_delta, clp, ..Default::default() }
+                let t = axial_terms(flow, fin_edges_in_cfd, base_from_cfd, model, m, a.to_radians(), ca_p[j].eval(m, false));
+                (AeroCoeffs { cn, ca_on: t.ca_on, ca_off: t.ca_off, xcp, cna, damp, cl_delta, clp, ..Default::default() }, t)
             })
-            .collect();
+            .unzip();
+        fill.axial.extend(alphas.iter().zip(terms).map(|(&alpha_deg, terms)| AxialRow { mach: m, alpha_deg, terms }));
         rows.push(row);
     }
     let g = &model.geom;
@@ -436,6 +441,39 @@ mod tests {
             }
         }
         v
+    }
+
+    #[test]
+    fn axial_terms_add_up_to_the_table_drag_at_every_node() {
+        let m = model();
+        for flow in [FlowModel::Euler, FlowModel::Rans] {
+            let (t, fill) = build_from_points(&points(&MACHS, &ALPHAS), &m, flow, "h".into(), Extrapolation::Linear).unwrap();
+            assert_eq!(fill.axial.len(), t.meta.machs.len() * t.meta.alphas_deg.len(), "one row per table node, Mach outermost");
+            for (k, row) in fill.axial.iter().enumerate() {
+                let (mach, alpha) = (t.meta.machs[k / t.meta.alphas_deg.len()], t.meta.alphas_deg[k % t.meta.alphas_deg.len()]);
+                assert_eq!((row.mach, row.alpha_deg), (mach, alpha));
+                let c = t.lookup(mach, alpha.to_radians());
+                let x = &row.terms;
+                assert!((x.ca_off - c.ca_off).abs() < 1e-9 && (x.ca_on - c.ca_on).abs() < 1e-9, "{flow:?} M {mach} a {alpha}: {x:?} vs {c:?}");
+                let sum = x.ca_cfd + x.friction + x.base + x.fin_edges + x.fin_te_base + x.boattail + x.extra + x.roughness;
+                assert!((sum + x.floor_off - c.ca_off).abs() < 1e-9, "{flow:?} M {mach} a {alpha}");
+                assert!((sum - x.nozzle_removed + x.floor_on - c.ca_on).abs() < 1e-9, "{flow:?} M {mach} a {alpha}");
+            }
+            // The CFD part of the synthetic field is the analytic axial coefficient at the solved nodes.
+            let at = fill.axial.iter().find(|r| r.mach == 1.0 && r.alpha_deg == 4.0).unwrap();
+            assert!((at.terms.ca_cfd - ca(1.0, 4.0)).abs() < 1e-9);
+            assert_eq!(flow == FlowModel::Euler, at.terms.friction > 0.0);
+        }
+    }
+
+    #[test]
+    fn axial_csv_lines_read_back_and_have_one_value_per_header_column() {
+        let (_, fill) = build_from_points(&points(&MACHS, &ALPHAS), &model(), FlowModel::Euler, "h".into(), Extrapolation::Linear).unwrap();
+        let cols = AxialRow::CSV_HEADER.split(',').count();
+        let row = &fill.axial[10];
+        let fields: Vec<f64> = row.csv_line().split(',').map(|v| v.parse().unwrap()).collect();
+        assert_eq!(fields.len(), cols);
+        assert_eq!((fields[0], fields[1], fields[2], fields[cols - 1]), (row.mach, row.alpha_deg, row.terms.ca_cfd, row.terms.ca_on));
     }
 
     const MACHS: [f64; 6] = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0];

@@ -81,6 +81,9 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
 結果が不完全のまま終わった実行（終了ステータス 3）でもレポートを書き、不完全な状態をそのまま示す。エラーで終わった実行では書かない。
 レポートを書けなかったときは、警告 :ref:`IY-O546` を出して、実行は失敗にしない。``report`` コマンドは ``output.html`` によらず、常に書く。
 
+収束していない CFD のケースに依存するノードや、CFD のケースの Mach 数の範囲の外のノードを、空力の効く（動圧が最大の 5 % 以上の）引き出しで使ったときは、レポートの冒頭に、その引き出しの回数と範囲を注意として書く。
+付随ファイルに出所の記録がない表は、「記録なし」と表示する。
+
 レポートは、出力先にあるファイルだけを読んで作る。計算し直さないので、数秒で終わる。
 ファイルがない項目は、その節を省く。``sim`` だけを実行した出力先でも、``dispersion`` だけを実行した出力先でも作れる。
 出力先がない、結果のファイルが 1 つもない、結果のファイルを読めないときは、エラーで終わる（:ref:`IY-O041`、:ref:`IY-O042`、:ref:`IY-O043`）。
@@ -100,13 +103,13 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
      - 寸法、ノーズ、フィン。輪郭の図に、点火時の重心と圧力中心を重ねる
    * - Aerodynamics
      - ``aero_table.json``、``aero_drag.csv``\ （なければ ``aero_table.csv``）
-     - 係数表の範囲と、抗力係数、CN\ :sub:`α`、圧力中心の Mach 数による変化
+     - 係数表の範囲と、抗力係数、CN\ :sub:`α`、圧力中心の Mach 数による変化。表の出所（手法、バージョンとコミット、CFD の解法・流れのモデル・メッシュ・ケースの収束状態ごとの件数）、CFD のケースが覆う範囲、ノードの由来の件数と、Mach 数と迎角の図（:ref:`sec-aero-quality`）
    * - Flight
      - ``summary.json``、``trajectory.csv``
-     - 頂点、最大速度、静安定余裕、開傘、着地の数値。高度、速度、Mach 数、静安定余裕の時刻歴と地上の航跡
+     - 頂点、最大速度、静安定余裕、開傘、着地の数値。高度、速度、Mach 数、静安定余裕の時刻歴と地上の航跡。係数表のどのノードを引いたか（``aero_quality``）
    * - Landing dispersion
      - ``dispersion.csv``、``dispersion_meta.json``、``dispersion_mc.csv``、``dispersion_summary.json``
-     - 風の格子の着地点と風速ごとの最大距離。モンテカルロの着地点、楕円、百分位の距離
+     - 風の格子の着地点と風速ごとの最大距離。モンテカルロの着地点、楕円、百分位の距離。全実行が引いた係数表のノード（``aero_quality``）
    * - Warnings
      - 上の各 JSON の ``warnings``
      - 記録された警告。コードは、この文書のコード一覧へのリンクになる
@@ -390,6 +393,8 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
      - ``false`` なら着地しなかった。着地に関する項目は ``null`` になる。
    * - ``aero_table_range``
      - ``angles_in_range`` と ``machs_in_range`` が ``true`` であること。``false`` なら、係数表の範囲外の係数を使った結果で、使えない。
+   * - ``aero_quality``
+     - ``nodes_converged`` が ``false`` でないこと。``false`` なら、収束していない CFD のケースに依存する係数を空力の効く引き出しで使った結果で、使えない。``within_mach_range`` が ``false`` なら、CFD のケースの Mach 数の範囲の外の係数（端の値で一定）を、空力の効く引き出しで使っている。``null`` は、表に品質の記録がないことを示す。
    * - ``warnings``
      - 警告の配列。各文字列は ``[IY-O514] …`` のようにコードを角括弧で先頭に付ける。空でなければ、すべて読む。
 
@@ -476,11 +481,15 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - 係数表の迎角の範囲を超えて係数を引いた。
      - ``RESULTS NOT USABLE``
      - :ref:`IY-O024`
+   * - 収束していない CFD のケースに依存する係数表のノードを、動圧が最大の 5 % 以上の引き出しで使った（``dispersion`` は全実行のうち 1 回でも）。
+     - ``RESULTS NOT USABLE``
+     - :ref:`IY-O034`
 
 標準エラー出力に書く行は 1 つである。理由が重なったときは、次の順に優先する。
 
 #. （公称の）飛翔が不安定か、判定できない。
-#. 係数表の迎角の範囲外。
+#. 係数表の迎角と Mach 数の範囲外。
+#. 収束していない CFD のケースに依存するノードの使用。
 #. ケースやサンプルの不安定と、判定できないこと。
 #. 着地しなかったこと。
 
@@ -507,6 +516,10 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    迎角は、表の端の区間からの外挿になる。Mach 数は外挿せず、表の端の値で一定とする（:ref:`sec-aero-interp`）。
    飛翔計算は全迎角を :math:`\min(\alpha_t,\,180^\circ-\alpha_t)` に折り返して表を引くので（:ref:`sec-aero-table`）、軸対称の表では ``aero.alpha_max_deg = 90`` で迎角の範囲を超えない。
 
+収束していない CFD のケースに依存するノードの使用
+   係数を引くときに補間に使ったノードの中に、収束していない CFD のケース（``unfinished``、``stalled``、``limit_cycle``、``diverged``）に依存するものがあり、その引き出しの動圧が、飛行（``dispersion`` は全実行）の最大動圧の 5 % 以上に達したこと。空気力が小さい発進直後や遅い降下だけで使ったときは数えない（:ref:`sec-aero-quality`）。
+   ノードがケースに依存するかは、付随ファイルの記録で決まる（:ref:`sec-aero-quality`）。記録のない表（外部の表など）には適用しない。収束の状態が ``unknown`` のケースは、終了ステータスを変えず、警告だけにする（:ref:`IY-O552`）。
+
 着地しなかった飛翔
    着地点が存在しない。``summary.json`` の ``landed`` が ``false`` になり、着地に関する項目は ``null`` になる（:ref:`sec-file-summary`）。
 
@@ -526,6 +539,8 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
      - 降下モードごとの、判定できないケースとサンプルの数。
    * - ``aero_table_range`` の ``angles_in_range`` と ``machs_in_range``
      - 係数表の範囲外の引き出しがあったとき ``false`` になる。
+   * - ``aero_quality`` の ``nodes_converged`` と ``within_mach_range``
+     - 動圧が最大の 5 % 以上の引き出しが、収束していない CFD のケースに依存するノードを使ったとき ``nodes_converged`` が ``false``\ （終了ステータス 3）、計算した Mach 数の範囲の外のノードを使ったとき ``within_mach_range`` が ``false``\ （警告だけ）になる。記録のない表では ``null``\ （:ref:`sec-aero-quality`）。
    * - ``ignisyeet.kml``
      - 着地しなかった結果は入れない。``sim`` が着地しなかったときは、飛翔の層を除いたファイルを書き直す（``output.kml = true`` のとき）。モンテカルロの誤差楕円は、着地したサンプルが 2 つ未満の降下モードでは入れない。
 
@@ -565,6 +580,9 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - ``aero_drag.csv``
      - ``aero``
      - ``method = "barrowman"`` と ``"panel"``。Mach 数ごとの抗力の内訳（:ref:`sec-file-drag`）
+   * - ``aero_drag_cfd.csv``
+     - ``aero``
+     - ``method = "cfd"``。軸力係数の、CFD の部分と経験式の増分への内訳（:ref:`sec-file-drag-cfd`）
    * - ``panel_cp.csv``
      - ``aero``
      - ``method = "panel"``。表面パネルの圧力係数（:ref:`sec-file-panel-cp`）
@@ -699,7 +717,18 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - ``warnings``
      - 警告の文字列の配列（空のこともある）。各文字列は、画面の ``warning[IY-O514]: …`` の形ではなく、コードを角括弧のまま先頭に付けた ``[IY-O514] …`` の形で書く（:ref:`errors`）。設定の読み込み時の警告（``profile`` で使わない ``wind.speed`` と ``wind.direction_deg``、2 回以上指定した ``--set`` のキー）が先頭で、計算中の警告が続く。``dispersion_meta.json`` と ``dispersion_summary.json`` の ``warnings`` も同じ順である
    * - ``aero_table_range``
-     - 係数表の範囲外の引き出しの集計。全引き出しの回数 ``lookups``、Mach 数が表の最小値未満・最大値超の回数 ``mach_below`` ``mach_above``、迎角または横滑り角が格子の外の回数 ``angle_beyond``、要求された最大の Mach 数 ``max_mach`` と最大の迎角 ``max_abs_alpha_deg`` [deg]（軸対称表では引いた全迎角、一般表では :math:`\alpha` と :math:`\beta` から求めた全迎角 :math:`\arccos(\cos\alpha\cos\beta)`）、範囲外が 1 回でもあったか ``out_of_range``\ （真偽値）、迎角の範囲外がなかったか ``angles_in_range`` と Mach 数の範囲外がなかったか ``machs_in_range``\ （真偽値。どちらかが ``false`` のときは結果を使えず、終了ステータス 3 で終わる。:ref:`sec-exit-status`）
+     - 係数表の範囲外の引き出しの集計。全引き出しの回数 ``lookups``、Mach 数が表の最小値未満・最大値超の回数 ``mach_below`` ``mach_above``、迎角または横滑り角が格子の外の回数 ``angle_beyond``、要求された最大の Mach 数 ``max_mach`` と最大の迎角 ``max_abs_alpha_deg`` [deg]（軸対称表では引いた全迎角、一般表では :math:`\alpha` と :math:`\beta` から求めた全迎角 :math:`\arccos(\cos\alpha\cos\beta)`）、範囲外が 1 回でもあったか ``out_of_range``\ （真偽値）、迎角の範囲外がなかったか ``angles_in_range`` と Mach 数の範囲外がなかったか ``machs_in_range``\ （真偽値。どちらかが ``false`` のときは結果を使えず、終了ステータス 3 で終わる。:ref:`sec-exit-status`）。範囲外の引き出しの内容は ``warnings`` にも、:ref:`IY-O547`、:ref:`IY-O548`、:ref:`IY-O549` として残る
+   * - ``aero_quality``
+     - 引き出しが使った係数表のノードの由来と収束の状態の集計（:ref:`sec-aero-quality`）。
+       ``known``\ （表に品質の記録があるか。``false`` のときは ``known``、``method``、``provenance`` と、``null`` の ``nodes_converged`` と ``within_mach_range`` だけを持つ）、
+       ``method``\ （``aero.method``）、``provenance`` と ``computed_hull``\ （付随ファイルの記録）、
+       数えた引き出しの回数 ``lookups``、由来ごとの回数 ``by_origin``\ （``model`` ``computed`` ``interpolated`` ``empirical`` ``extrapolated``）、
+       収束の状態ごとの回数 ``by_status``\ （``none``\ （CFD のケースに依存しない）と、``converged`` ``unfinished`` ``stalled`` ``limit_cycle`` ``diverged`` ``unknown``）、
+       全引き出しの Mach 数の範囲と最大の迎角 ``extent``\ （``mach`` に最小と最大、``alpha_deg_max``）を持つ。
+       そのほか、計算した Mach 数の範囲の外のノードを使った引き出し ``extrapolated``、収束していないケースに依存するノードを使った引き出し ``unconverged``、収束の状態が ``unknown`` のケースに依存するノードを使った引き出し ``unverified`` が、それぞれ回数 ``lookups`` と Mach 数の範囲 ``mach``、最大の迎角 ``alpha_deg_max`` を持つ（なければ ``null``）。
+       ``nodes_converged``\ （収束していないケースに依存するノードを、空力の効く引き出しで使わなかったか。``false`` のときは結果を使えず、終了ステータス 3 で終わる）と ``within_mach_range``\ （計算した Mach 数の範囲の外のノードを、空力の効く引き出しで使わなかったか）は真偽値である。
+       空力の効く引き出しとは、動圧が最大の 5 % 以上に達した分類の引き出しである。``q_max_pa``\ （引き出しの最大の動圧 [Pa]）、``q_significance``\ （5 % を表す 0.05）、``q_fraction``\ （``by_origin`` と ``by_status`` の分類ごとの最大動圧の比。引き出しのない分類は ``null``）を持ち、``extrapolated`` ``unconverged`` ``unverified`` は ``q_fraction`` と ``significant``\ （比が 5 % 以上か）も持つ。
+       ``empirical`` は、解いた最大の迎角より大きい迎角のノードを使った引き出しの集計（回数、Mach 数と迎角の範囲）で、所見にはしない
 
 ``sim`` の実行が失敗したとき（積分の発散、``launch.elevation_deg`` が範囲外、ランチャを離れないなど）は、
 ``summary.json`` を失敗の印 ``{"failed": true, "error": "…"}`` だけで書き、``error`` にエラーの文を入れる。``trajectory.csv`` は書かない。``ignisyeet.kml`` があれば、飛翔の層を除いて書き直す（:ref:`sec-kml`）。
@@ -838,8 +867,8 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
      - 着地しなかったケースの数と、そのうち積分がエラーで止まったケースの数
    * - ``warnings``
      - 警告の文字列の配列
-   * - ``aero_table_range``
-     - 係数表の範囲外の引き出しの集計。項目は :ref:`sec-file-summary` と同じで、エラーで止まったケースは数えない
+   * - ``aero_table_range`` / ``aero_quality``
+     - 係数表の範囲外の引き出しの集計と、使ったノードの由来と収束の状態の集計。項目は :ref:`sec-file-summary` と同じで、全ケースを合わせて数える。エラーで止まったケースは数えない。収束していない CFD のケースに依存するノードを 1 回でも使うと、終了ステータスは 3 になる（:ref:`IY-O034`）
    * - ``static_margin_min_cal`` / ``stable``
      - 公称の飛翔の最小の静安定余裕 [cal] と、それが 0 以上かを示す真偽値（公称の飛翔は、設定した風での弾道落下）。公称の飛翔が失敗して余裕が求まらないときと、静的な安定を判定できないときは、``stable`` が ``null`` である
    * - ``unstable`` / ``unstable_min_static_margin_cal``
@@ -893,8 +922,8 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
      - 降下モードごとの配列（下表）
    * - ``config_hash`` / ``flight_config_hash``
      - どの設定で計算した結果かを示す識別子
-   * - ``warnings`` / ``aero_table_range``
-     - 警告の配列と、係数表の範囲外の引き出しの集計（項目は :ref:`sec-file-summary` と同じ。失敗したサンプルは数えない）
+   * - ``warnings`` / ``aero_table_range`` / ``aero_quality``
+     - 警告の配列と、係数表の範囲外の引き出しの集計、使ったノードの由来と収束の状態の集計（項目は :ref:`sec-file-summary` と同じ。全サンプルを合わせて数え、失敗したサンプルは数えない）
    * - ``static_margin_min_cal`` / ``stable``
      - 公称の飛翔の最小の静安定余裕 [cal] とその判定。``dispersion_meta.json`` と同じで、公称の飛翔が失敗したときは ``null``
    * - ``unstable`` / ``unstable_min_static_margin_cal``
@@ -1001,11 +1030,11 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - 見出し（帯の色）
      - 条件
    * - ``RESULTS NOT USABLE``\ （赤）
-     - 静的に不安定（``stable`` が ``false``）、静的な安定を判定できない（``stable`` が ``null``）、係数表の迎角の範囲外の引き出しがある（``aero_table_range`` の ``angles_in_range`` が ``false``）、Mach 数の範囲外の引き出しがある（``machs_in_range`` が ``false``）。落下分散では、公称の飛翔のほか、不安定または判定できない飛翔を含む降下モードも数える
+     - 静的に不安定（``stable`` が ``false``）、静的な安定を判定できない（``stable`` が ``null``）、係数表の迎角の範囲外の引き出しがある（``aero_table_range`` の ``angles_in_range`` が ``false``）、Mach 数の範囲外の引き出しがある（``machs_in_range`` が ``false``）、収束していない CFD のケースに依存するノードを使った（``aero_quality`` の ``nodes_converged`` が ``false``）。落下分散では、公称の飛翔のほか、不安定または判定できない飛翔を含む降下モードも数える
    * - ``INCOMPLETE``\ （橙）
      - 飛翔が着地しなかった（``landed`` が ``false``）、失敗または着地しなかったケースやサンプルがある
    * - ``CAUTION``\ （橙）
-     - 弾道落下が横向きに落ちた（``fell_broadside`` が ``true``、または ``broadside_runs`` が 1 以上）。``large-angle aerodynamics, not validated`` と書く
+     - 弾道落下が横向きに落ちた（``fell_broadside`` が ``true``、または ``broadside_runs`` が 1 以上）。``large-angle aerodynamics, not validated`` と書く。CFD のケースの Mach 数の範囲の外のノードを使った（``aero_quality`` の ``within_mach_range`` が ``false``）
 
 条件が重なるときは、最も重い見出し（``RESULTS NOT USABLE``、``INCOMPLETE``、``CAUTION`` の順）を出し、理由はすべて並べる。
 これらの項目を持たない JSON では帯を描かない。

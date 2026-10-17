@@ -509,6 +509,43 @@ class Usability(unittest.TestCase):
             ("CAUTION", ["the ballistic descent fell broadside for 42 s (large-angle aerodynamics, not validated)"]),
         )
 
+    def test_mach_range_and_cfd_quality(self):
+        ok = {"landed": True, "stable": True, "fell_broadside": False, "aero_table_range": {"angles_in_range": True, "machs_in_range": True}}
+        self.assertEqual(plot.trajectory_usability(ok), (None, []))
+        # The Mach range banner (the CLI exits with status 3 as for the angle range).
+        mach = {**ok, "aero_table_range": {"angles_in_range": True, "machs_in_range": False, "mach_above": 7, "mach_below": 0, "max_mach": 1.54}}
+        self.assertEqual(plot.trajectory_usability(mach), ("RESULTS NOT USABLE", ["aero table Mach range exceeded (coefficients held at the edge) (7 lookups, max Mach 1.54)"]))
+        # Lookups of CFD nodes that did not converge: not usable (exit status 3).
+        bad = {"known": True, "nodes_converged": False, "within_mach_range": True, "unconverged": {"lookups": 120, "mach": [0.9, 1.1], "alpha_deg_max": 3.5}}
+        self.assertEqual(
+            plot.trajectory_usability({**ok, "aero_quality": bad}),
+            ("RESULTS NOT USABLE", ["aero lookups used CFD nodes that did not converge (120 lookups, Mach 0.90 to 1.10)"]),
+        )
+        # With the dynamic pressure of the class (as a fraction of the run's maximum) the line says where it matters.
+        bad_q = {**bad, "unconverged": {**bad["unconverged"], "q_fraction": 0.54, "significant": True}}
+        self.assertEqual(
+            plot.trajectory_usability({**ok, "aero_quality": bad_q}),
+            ("RESULTS NOT USABLE", ["aero lookups used CFD nodes that did not converge (120 lookups, Mach 0.90 to 1.10, dynamic pressure up to 54 % of the maximum)"]),
+        )
+        # Below the significance line the CLI reports nodes_converged true: no banner, whatever the object lists.
+        low = {"known": True, "nodes_converged": True, "within_mach_range": True, "unconverged": {"lookups": 9, "q_fraction": 0.02, "significant": False}}
+        self.assertEqual(plot.trajectory_usability({**ok, "aero_quality": low}), (None, []))
+        # Lookups outside the Mach range of the CFD cases: a caution only.
+        hull = {"known": True, "nodes_converged": True, "within_mach_range": False, "extrapolated": {"lookups": 40, "mach": [0.0, 0.2], "alpha_deg_max": 1.0}}
+        self.assertEqual(
+            plot.trajectory_usability({**ok, "aero_quality": hull}),
+            ("CAUTION", ["aero lookups outside the Mach range of the CFD cases (values held at the edge) (40 lookups, Mach 0.00 to 0.20)"]),
+        )
+        # A table without a quality map, a clean one, and results that predate the object: nothing.
+        for q in ({"known": False, "nodes_converged": None, "within_mach_range": None}, {"known": True, "nodes_converged": True, "within_mach_range": True}, None):
+            self.assertEqual(plot.trajectory_usability({**ok, **({"aero_quality": q} if q else {})}), (None, []))
+        # Dispersion files carry the same objects; the unusable lines come before the incomplete ones.
+        disp = {**self.CLEAN, "aero_table_range": {"angles_in_range": True, "machs_in_range": True}, "aero_quality": bad, "failed": 1, "cases": 4}
+        head, lines = plot.dispersion_usability(disp)
+        self.assertEqual(head, "RESULTS NOT USABLE")
+        self.assertEqual(lines, ["aero lookups used CFD nodes that did not converge (120 lookups, Mach 0.90 to 1.10)", "1 of 4 cases failed or did not land"])
+        self.assertEqual(plot.dispersion_usability({**self.CLEAN, "aero_quality": hull})[0], "CAUTION")
+
     def mc_csv(self, out):
         rows = []
         for i, (stable, broad) in enumerate([("true", 0.0), ("true", 0.0), ("false", 0.0), ("", 0.0), ("true", 30.0), ("true", 0.0)]):

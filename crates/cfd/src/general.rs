@@ -42,7 +42,7 @@
 
 use crate::config::FlowModel;
 use crate::config::ShapeSymmetry;
-use crate::forces::{hybrid_axial, scale_damping, BodyCoeffs6};
+use crate::forces::{axial_terms, scale_damping, AxialRow, BodyCoeffs6};
 use crate::table::{grid, odd_slope, Pchip};
 use aero::table::{angle_axis, Coeffs6, TableMeta};
 use aero::{AeroModel, AeroTable, Extrapolation};
@@ -155,6 +155,11 @@ pub struct GeneralFill {
     pub slopes: Vec<Slopes>,
     pub yaw_from_pitch: bool,
     pub clp: Vec<ClpEntry>,
+    /// The CFD axial coefficient and every empirical increment at the solved Mach numbers, zero sideslip and the
+    /// angles of attack inside the CFD region (`alpha >= 0`), as [`crate::forces::axial_terms`] computed them.
+    /// The table holds the values at these Mach numbers (`cx = -ca`); between them it interpolates the totals.
+    #[serde(default)]
+    pub axial: Vec<AxialRow>,
 }
 
 /// Inputs of [`build_general`].
@@ -179,6 +184,28 @@ pub struct GeneralInput<'a> {
     pub fin_edges_in_cfd: bool,
     /// RANS: the base-cap force is in the CFD axial coefficient; otherwise the Barrowman base drag is added.
     pub base_from_cfd: bool,
+}
+
+impl GeneralInput<'_> {
+    /// The same input with other `points`: the dependence of the table on a case is measured by building it again with
+    /// the case changed ([`crate::quality::dependence`]).
+    pub fn with_points<'b>(&'b self, points: &'b [SolvedPoint6]) -> GeneralInput<'b> {
+        GeneralInput {
+            points,
+            roll: self.roll,
+            model: self.model,
+            flow: self.flow,
+            source_hash: String::new(),
+            extrapolation: self.extrapolation,
+            shape: self.shape,
+            average: self.average,
+            offset: self.offset,
+            mach_step: self.mach_step,
+            fin_cant_ref_deg: self.fin_cant_ref_deg,
+            fin_edges_in_cfd: self.fin_edges_in_cfd,
+            base_from_cfd: self.base_from_cfd,
+        }
+    }
 }
 
 fn key(a: f64, b: f64) -> (i64, i64) {
@@ -371,8 +398,27 @@ fn slopes_of(mach: f64, map: &BTreeMap<(i64, i64), BodyCoeffs6>, d: f64) -> Opti
     Some(Slopes { mach, cna_pitch, xcp_pitch, cna_yaw, xcp_yaw })
 }
 
+/// The Barrowman model expanded to the grid of the general table (total angle up to 90 deg): the part of the table that
+/// does not depend on the cases, which [`build_general_with`] can be given when a table is built again and again.
+pub fn model_table(inp: &GeneralInput) -> AeroTable {
+    let model = inp.model;
+    let o = &model.opt;
+    let step = if inp.mach_step > 0.0 { inp.mach_step } else { o.mach_step };
+    let mut mo = o.clone();
+    mo.mach_step = step;
+    mo.alpha_max_deg = 90.0;
+    mo.alpha_step_deg = 1.0;
+    let mm = AeroModel::new(model.geom.clone(), mo);
+    AeroTable::build(&mm, String::new(), inp.extrapolation).to_general(angle_axis(180.0, 30.0, 2.0, 10.0), angle_axis(90.0, 30.0, 2.0, 10.0))
+}
+
 /// Builds the general table (see the module documentation).
 pub fn build_general(inp: &GeneralInput) -> Result<(AeroTable, GeneralFill)> {
+    build_general_with(inp, None)
+}
+
+/// [`build_general`] with the model table of [`model_table`] already made for `inp` (`None`: made here).
+pub fn build_general_with(inp: &GeneralInput, model_tab: Option<&AeroTable>) -> Result<(AeroTable, GeneralFill)> {
     let model = inp.model;
     let o = &model.opt;
     let step = if inp.mach_step > 0.0 { inp.mach_step } else { o.mach_step };
@@ -382,12 +428,14 @@ pub fn build_general(inp: &GeneralInput) -> Result<(AeroTable, GeneralFill)> {
     let d = 2.0 * model.geom.ref_radius;
 
     // Barrowman model expanded to the grid (total angle up to 90 deg).
-    let mut mo = o.clone();
-    mo.mach_step = step;
-    mo.alpha_max_deg = 90.0;
-    mo.alpha_step_deg = 1.0;
-    let mm = AeroModel::new(model.geom.clone(), mo);
-    let mt = AeroTable::build(&mm, String::new(), inp.extrapolation).to_general(alphas.clone(), betas.clone());
+    let made;
+    let mt = match model_tab {
+        Some(t) => t,
+        None => {
+            made = model_table(inp);
+            &made
+        }
+    };
 
     let mut solved: Vec<f64> = inp.points.iter().map(|p| p.mach).collect();
     solved.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -428,7 +476,11 @@ pub fn build_general(inp: &GeneralInput) -> Result<(AeroTable, GeneralFill)> {
                 let f = field.eval(a, b);
                 let (t, th) = (at(a, b), at(ah, bh));
                 let total = (ah.to_radians().cos() * bh.to_radians().cos()).clamp(-1.0, 1.0).acos();
-                let (ca_on, ca_off) = hybrid_axial(inp.flow, inp.fin_edges_in_cfd, inp.base_from_cfd, model, m, total.min(std::f64::consts::PI - total), -f[0]);
+                let terms = axial_terms(inp.flow, inp.fin_edges_in_cfd, inp.base_from_cfd, model, m, total.min(std::f64::consts::PI - total), -f[0]);
+                let (ca_on, ca_off) = (terms.ca_on, terms.ca_off);
+                if b == 0.0 && a >= 0.0 && ah == a && bh == b {
+                    fill.axial.push(AxialRow { mach: m, alpha_deg: a, terms });
+                }
                 nodes.push([
                     -ca_on + t.cx_on - th.cx_on,
                     -ca_off + t.cx_off - th.cx_off,
@@ -705,6 +757,21 @@ mod tests {
         assert!(!fill.yaw_from_pitch);
         let c = t.lookup6(1.0, 0.0, 0.0);
         assert!((c.sq[0] - 2.3).abs() < 0.02 && (c.sq[1] / c.sq[0] - 1.05).abs() < 0.01 && (c.sr[0] - c.sq[0]).abs() < 0.02);
+        // The axial terms at the solved Mach numbers (zero sideslip, alpha 0 to 12 deg in 2 deg steps): the table holds -ca there.
+        assert_eq!(fill.axial.len(), 4 * 7);
+        for r in &fill.axial {
+            let c = t.lookup6(r.mach, r.alpha_deg.to_radians(), 0.0);
+            assert!((-c.cx_off - r.terms.ca_off).abs() < 1e-9 && (-c.cx_on - r.terms.ca_on).abs() < 1e-9, "{r:?} vs {c:?}");
+            let sum = r.terms.ca_cfd
+                + r.terms.friction
+                + r.terms.base
+                + r.terms.fin_edges
+                + r.terms.fin_te_base
+                + r.terms.boattail
+                + r.terms.extra
+                + r.terms.roughness;
+            assert!((sum + r.terms.floor_off - r.terms.ca_off).abs() < 1e-12);
+        }
     }
 
     #[test]

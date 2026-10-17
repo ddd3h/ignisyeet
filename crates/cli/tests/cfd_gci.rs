@@ -25,6 +25,8 @@ struct Spec {
     mach_cfg: &'static str,
     /// RANS: per-marker axial coefficients, wall part in the table, and the slope and centre of pressure per Mach number.
     rans: bool,
+    /// The case at M 2, alpha 4 failed on this level: no result, no values.
+    failed_a4: bool,
     /// RANS: the cases left no `history.csv` (a work directory cleaned up).
     no_history: bool,
     /// One mesh per Mach number (`cfd/mesh-M2.000`, `mach_meshes` in the report); the top-level `mesh_stats` of the report then
@@ -44,6 +46,7 @@ fn spec(i: i32) -> Spec {
         with_size_factor: true,
         mach_cfg: "MACH_NUMBER= 2.000000",
         rans: false,
+        failed_a4: false,
         no_history: false,
         per_mach: false,
     }
@@ -52,11 +55,14 @@ fn spec(i: i32) -> Spec {
 thread_local! {
     /// The order of the power laws of the quantities of the thread's test.
     static ORDER: std::cell::Cell<f64> = const { std::cell::Cell::new(2.0) };
+    /// Added to the value of the middle level (size factor 0.7), in units of c: a sequence that goes up and down.
+    static BUMP: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }
 
 /// Quantity f = f0 + c h^p with h the size factor (p = 2 unless the test sets another order).
 fn law(f0: f64, c: f64, h: f64) -> f64 {
-    f0 + c * h.powf(ORDER.get())
+    let bump = if (h - 0.7).abs() < 1e-9 { BUMP.get() * c } else { 0.0 };
+    f0 + c * h.powf(ORDER.get()) + bump
 }
 
 fn classification(cfz: f64, cfx: f64, xcp: f64, rel: f64) -> Value {
@@ -85,11 +91,15 @@ fn level_dir(root: &Path, name: &str, s: &Spec) -> PathBuf {
         "mach,alpha_deg,status,iterations,residual_first,residual_last,cn_raw,ca_cfd,nose_moment_raw,xcp_raw_m,cn,nose_moment,xcp_m,wall_seconds,warm_start,beta_deg,roll_hat,cx,cy,cz,cl,cm,cn_yaw,residual_reference,residual_drop,rans_verdict,convergence,worst_equation,worst_equation_drop,coefficient_half_range_max\n",
     );
     csv += &format!("2,0,converged,300,-1,-8,0,{ca0:e},0,,,,,10,false,0,0,,,,,,,,,,converged,rms[Rho],6,1e-6\n");
-    csv += &format!(
-        "2,4,{},300,-1,-8,{cn:e},{ca4:e},{mom:e},{xcp:e},,,,10,true,0,0,,,,,,,,,,{},rms[Rho],6,1e-6\n",
-        if s.convergence_a4 == "converged" { "converged" } else { "unconverged" },
-        s.convergence_a4
-    );
+    if s.failed_a4 {
+        csv += "2,4,failed,0,,,,,,,,,,10,true,0,0,,,,,,,,,,diverged,rms[Rho],0,\n";
+    } else {
+        csv += &format!(
+            "2,4,{},300,-1,-8,{cn:e},{ca4:e},{mom:e},{xcp:e},,,,10,true,0,0,,,,,,,,,,{},rms[Rho],6,1e-6\n",
+            if s.convergence_a4 == "converged" { "converged" } else { "unconverged" },
+            s.convergence_a4
+        );
+    }
     csv += "2,4,combined,,,,,3.0e-1,,,5.0e-1,1.0e-1,2.0e-1,,,,,,,,,,,,,,,,,\n";
     write(&dir.join("cfd_cases.csv"), csv);
     let bands = |m: [f64; 3]| {
@@ -156,7 +166,9 @@ fn level_dir(root: &Path, name: &str, s: &Spec) -> PathBuf {
         if s.rans {
             done["axial"] = json!({"wall_cfx": ca, "base_cfx": 0.37, "base_in_cfx": false, "markers_missing": false});
         }
-        write(&work.join(case).join("done.json"), done.to_string());
+        if !(s.failed_a4 && alpha == 4.0) {
+            write(&work.join(case).join("done.json"), done.to_string());
+        }
         write(
             &work.join(case).join("case.cfg"),
             format!(
@@ -392,6 +404,17 @@ fn a_ratio_below_1_3_warns() {
     let (out, err) = text(&o);
     assert_eq!(o.status.code(), Some(0), "{out}\n{err}");
     assert!(out.contains("warning[IY-F540]") && out.contains("1.26"), "{out}");
+    // the factors of the recipe in cfd_usage.rst: both ratios are 1.302 and the cell counts follow the cube of the sizes: no warning
+    let td2 = TempDir::new("gci_recipe");
+    let dirs: Vec<PathBuf> = [0.59, 0.768, 1.0]
+        .iter()
+        .enumerate()
+        .map(|(i, &sf)| level_dir(&td2, &format!("l{i}"), &Spec { size_factor: sf, cells: (2.0e6 * (0.59f64 / sf).powi(3)).round() as u64, ..spec(0) }))
+        .collect();
+    let o = run(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>());
+    let (out, err) = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{out}\n{err}");
+    assert!(!out.contains("IY-F540") && out.contains("nominal 1.302 1.302"), "{out}");
 }
 
 #[test]
@@ -589,4 +612,156 @@ fn an_order_outside_0_5_to_3_is_reported_with_a_warning_and_without_the_gci_of_c
     assert_eq!(r["computed"], false);
     assert!(r["result"].as_str().unwrap().starts_with("not computed: G6 order"), "{r}");
     assert!(r["gci_fine"].is_null() && r["gci_celik"].is_null());
+}
+
+/// RFC 4180: records of comma-separated fields, a field in double quotes may hold commas, quotes (doubled) and newlines.
+fn parse_csv(text: &str) -> Vec<Vec<String>> {
+    let (mut rows, mut row, mut field) = (Vec::new(), Vec::new(), String::new());
+    let (mut quoted, mut chars) = (false, text.chars().peekable());
+    while let Some(c) = chars.next() {
+        match (c, quoted) {
+            ('"', true) if chars.peek() == Some(&'"') => {
+                field.push('"');
+                chars.next();
+            }
+            ('"', _) => quoted = !quoted,
+            (',', false) => row.push(std::mem::take(&mut field)),
+            ('\n', false) => {
+                row.push(std::mem::take(&mut field));
+                rows.push(std::mem::take(&mut row));
+            }
+            _ => field.push(c),
+        }
+    }
+    assert!(!quoted, "an unterminated quoted field");
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
+}
+
+/// Every record of the CSV has the header's number of fields, and the gate columns of every record are the verdicts of the JSON.
+fn assert_csv_matches_json(csv: &Path, json: &Path) {
+    let rows = parse_csv(&std::fs::read_to_string(csv).unwrap());
+    let head = &rows[0];
+    for (i, r) in rows.iter().enumerate() {
+        assert_eq!(r.len(), head.len(), "record {i} ({}) has {} fields against {} in the header", r[0], r.len(), head.len());
+    }
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(json).unwrap()).unwrap();
+    let results = results(&j);
+    assert_eq!(rows.len() - 1, results.len());
+    for (r, res) in rows[1..].iter().zip(results) {
+        let at = |c: &str| &r[head.iter().position(|h| h == c).unwrap_or_else(|| panic!("no column {c}"))];
+        assert_eq!(at("quantity"), res["quantity"].as_str().unwrap());
+        for g in res["gates"].as_array().unwrap() {
+            let col = format!("{}_{}", g["gate"].as_str().unwrap().to_lowercase(), g["name"].as_str().unwrap());
+            assert_eq!(at(&col), g["verdict"].as_str().unwrap(), "{} {}: column {col}", res["quantity"], res["case"]);
+        }
+        assert_eq!(at("computed"), &res["computed"].to_string());
+        assert_eq!(at("result"), res["result"].as_str().unwrap());
+        assert_eq!(at("gci_fine_pct").is_empty(), res["gci_fine_percent"].is_null());
+    }
+}
+
+#[test]
+fn the_csv_of_failed_missing_and_oscillating_families_is_aligned_with_its_header_and_the_json() {
+    // a case that failed on the coarsest level: no values, a verdict per gate
+    let td = TempDir::new("gci_csv_failed");
+    let dirs = family(&td, |i, s| s.failed_a4 = i == 2);
+    let (csv, js) = (td.join("g.csv"), td.join("g.json"));
+    let paths: Vec<&Path> = dirs.iter().map(|d| d.as_path()).collect();
+    let o = run_with(&paths, &["--out", csv.to_str().unwrap(), "--json", js.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o).0);
+    assert_csv_matches_json(&csv, &js);
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
+    let cn = find(&j, "cn", "alpha 4");
+    assert_eq!(cn["gates"][3]["verdict"], "fail");
+    assert!(cn["gates"][3]["detail"].as_str().unwrap().contains("has no result"), "{cn}");
+    // an oscillating family: the middle level goes up and comes back
+    BUMP.set(0.5);
+    let td2 = TempDir::new("gci_csv_oscillating");
+    let dirs = family(&td2, |_, _| {});
+    BUMP.set(0.0);
+    let (csv2, js2) = (td2.join("g.csv"), td2.join("g.json"));
+    let o = run_with(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>(), &["--out", csv2.to_str().unwrap(), "--json", js2.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(3));
+    assert_csv_matches_json(&csv2, &js2);
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(&js2).unwrap()).unwrap();
+    let cn = find(&j, "cn", "alpha 4");
+    assert_eq!(cn["gates"][4]["verdict"], "fail", "{cn}");
+    assert!(cn["gates"][4]["detail"].as_str().unwrap().contains("oscillatory"), "{cn}");
+    // a diverging sequence (the finer pair changes more than the coarser pair)
+    ORDER.set(-0.5);
+    let td3 = TempDir::new("gci_csv_diverging");
+    let dirs = family(&td3, |_, _| {});
+    ORDER.set(2.0);
+    let (csv3, js3) = (td3.join("g.csv"), td3.join("g.json"));
+    let o = run_with(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>(), &["--out", csv3.to_str().unwrap(), "--json", js3.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(3));
+    assert_csv_matches_json(&csv3, &js3);
+}
+
+#[test]
+fn the_reported_gci_in_the_units_of_the_quantity_and_the_flag_for_a_gci_above_the_value() {
+    let td = TempDir::new("gci_abs");
+    let dirs = family(&td, |_, _| {});
+    let (csv, js) = (td.join("g.csv"), td.join("g.json"));
+    let paths: Vec<&Path> = dirs.iter().map(|d| d.as_path()).collect();
+    let o = run_with(&paths, &["--out", csv.to_str().unwrap(), "--json", js.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o).0);
+    assert!(text(&o).0.contains("GCI_fine abs"));
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
+    let r = find(&j, "cn", "alpha 4");
+    let (pct, abs) = (r["gci_fine_percent"].as_f64().unwrap(), r["gci_fine_abs"].as_f64().unwrap());
+    assert!((abs - pct / 100.0 * 0.51).abs() < 1e-12, "{abs} against {pct} % of 0.51");
+    let rows = parse_csv(&std::fs::read_to_string(&csv).unwrap());
+    let col = rows[0].iter().position(|h| h == "gci_fine_abs").unwrap();
+    assert!((rows.iter().find(|r| r[0] == "cn").unwrap()[col].parse::<f64>().unwrap() - abs).abs() < 1e-9 * abs);
+    // a value that is small against its change between the levels: the uncertainty exceeds the value; the row stays computed
+    BUMP.set(0.0);
+    let td2 = TempDir::new("gci_unresolved");
+    ORDER.set(2.0);
+    let dirs = family(&td2, |_, _| {});
+    // rewrite the finest value of cn to nearly 0 in the table of every level: 0.51 -> 0.52 -> 0.538 becomes 0.001 -> 0.4 -> 0.9
+    for (d, v) in dirs.iter().zip(["1e-3", "4e-1", "9e-1"]) {
+        let path = d.join("cfd_cases.csv");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<String> = text
+            .lines()
+            .map(|l| {
+                let mut f: Vec<String> = l.split(',').map(str::to_string).collect();
+                if f.get(1).is_some_and(|a| a == "4") && f.get(2).is_some_and(|st| st != "combined") && f[0] == "2" {
+                    f[6] = v.to_string();
+                }
+                f.join(",")
+            })
+            .collect();
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    }
+    let js2 = td2.join("g.json");
+    let o = run_with(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>(), &["--json", js2.to_str().unwrap()]);
+    let (out, _) = text(&o);
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(&js2).unwrap()).unwrap();
+    let r = find(&j, "cn", "alpha 4");
+    assert_eq!(r["computed"], true, "{r}");
+    assert!(r["gci_fine"].as_f64().unwrap() > 1.0, "{r}");
+    assert!(r["flags"].as_array().unwrap().iter().any(|f| f == "GCI above 100 % of f1: not resolved"), "{r}");
+    assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("[IY-F545] the reported GCI is ")), "{r}");
+    assert!(out.contains("warning[IY-F545]") && out.contains("computed (GCI above 100 % of f1: not resolved"), "{out}");
+}
+
+#[test]
+fn quiet_still_prints_the_conditional_estimate_statement() {
+    let td = TempDir::new("gci_quiet");
+    let dirs = family(&td, |_, _| {});
+    let paths: Vec<&Path> = dirs.iter().map(|d| d.as_path()).collect();
+    let o = Command::new(env!("CARGO_BIN_EXE_ignisyeet")).arg("-q").arg("cfd-gci").args(&paths).output().unwrap();
+    let (out, _) = text(&o);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(
+        out.contains("The GCI is a conditional estimate of the discretisation error under the gates G1-G7 listed here, not a bound on the error."),
+        "{out}"
+    );
+    assert!(!out.contains("Gates of the levels"), "{out}");
 }

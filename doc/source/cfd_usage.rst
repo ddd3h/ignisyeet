@@ -406,24 +406,26 @@ Basic Finner の層の外側の帯は、倍率の 4 % 以内である。層の�
 
 .. code-block:: console
 
-   $ ignisyeet aero cfd.toml --set aero.cfd.size_factor=0.592 --out out_l1
-   $ ignisyeet aero cfd.toml --set aero.cfd.size_factor=0.769 --out out_l2
+   $ ignisyeet aero cfd.toml --set aero.cfd.size_factor=0.59 --out out_l1
+   $ ignisyeet aero cfd.toml --set aero.cfd.size_factor=0.768 --out out_l2
    $ ignisyeet aero cfd.toml --set aero.cfd.size_factor=1.0   --out out_l3
    $ ignisyeet cfd-gci out_l1 out_l2 out_l3 --out gci.csv --json gci.json
 
-上の倍率は、隣り合う段の比が :math:`1/0.769=1.30` で、セル数が段ごとに約 2.2 倍になる。
+上の倍率は、隣り合う段の比が :math:`0.768/0.59=1.302` と :math:`1/0.768=1.302` で、セル数が段ごとに約 2.2 倍になる。
 前の節の :math:`2^{-1/3}` ずつの倍率は比が 1.26 で、1.3 を下回るという警告（:ref:`IY-F540 <IY-F540>`）が出る。
 4 つ以上の段を渡すと、連続する 3 段ごとに求め、漸近範囲（:ref:`sec-cfd-gci`）も確かめる。
 
 読むのは、各段の出力先の ``cfd_cases.csv``、``cfd_report.json``、``aero_table.json`` と、作業ディレクトリのメッシュの統計（``mesh/mesh_stats.json``。Mach 数ごとにメッシュを作る実行では ``mesh-M<Mach 数>/mesh_stats.json``、または ``cfd_report.json`` の ``mach_meshes``）、遠方境界の記録（各メッシュの ``params.json``）、ケースごとの ``done.json``、``case.cfg``、``history.csv``\ （RANS の壁と底面の力の反復の不確かさに使う）である。
 作業ディレクトリを消した出力先では、反復の不確かさや遠方境界を確かめられず、その条件（G4、G2）は ``not_tested`` になって GCI は出ない。
-``size_factor`` や収束の分類を記録しない版で作った出力先は、:ref:`IY-O045 <IY-O045>` で止まる。作り直す。
+出力先に ``size_factor`` の記録がないと、:ref:`IY-O045 <IY-O045>` で止まる。その段を作り直す。
+``cfd_cases.csv`` に収束の分類（``convergence`` の列）がないケースは ``unclassified`` として扱われ、G4 を満たさないので、終了ステータスは 3 になる。
 
-画面には、段（``size_factor``、セル数）、細かさの比（公称と実測）、段の条件の結果、量ごとの表が出る。表の列は、量、ケース、最も細かい段の値 ``f1``、次数 ``p``\ （公称の比と実測の比）、外挿値 ``f_ext``、報告する GCI ``GCI_fine``\ （%。保守的な規則）、Celik らの GCI ``GCI_Celik``\ （%。観測された次数が 0.5 から 3 の外では ``not computed (G6)``）、結果 ``result`` である。
+画面には、段（``size_factor``、セル数）、細かさの比（公称と実測）、段の条件の結果、量ごとの表が出る。表の列は、量、ケース、最も細かい段の値 ``f1``、次数 ``p``\ （公称の比と実測の比）、外挿値 ``f_ext``、報告する GCI ``GCI_fine``\ （%。保守的な規則）と、その絶対値 ``GCI_fine abs``\ （量の単位）、Celik らの GCI ``GCI_Celik``\ （%。観測された次数が 0.5 から 3 の外では ``not computed (G6)``）、結果 ``result`` である。
 結果は ``computed``、``computed (asymptotic range not tested)``、``not computed: G5 monotone (oscillatory)`` のような形で、求められなかった量は、条件の説明が表の後ろにまとめて出る。
-最後に、求めた量の数と、GCI が条件付きの推定で誤差の上限ではないという 1 行が出る。
+最後に、求めた量の数と、GCI が条件付きの推定で誤差の上限ではないという 1 行が出る。この 1 行は ``-q`` でも出る。
+報告する GCI が最も細かい段の値の 100 % を超える量は、``result`` に ``GCI above 100 % of f1: not resolved`` が付き、警告（:ref:`IY-F545 <IY-F545>`）が出る。結果は求まったままで、終了ステータスは変わらない。
 
-``--out`` の CSV は、量と連続する 3 段の組ごとに 1 行で、値、不確かさ、差、比、公称と実測のそれぞれの次数、外挿値、:math:`e_a`、:math:`e_\mathrm{ext}`、Celik らの GCI（``gci_celik_pct``）、規則が選んだ安全係数と次数（``fs``、``p_gci``）、報告する GCI（``gci_fine_pct``）、Celik らの GCI の状態（``gci_celik_status``。``computed`` か ``not computed (G6)``）、7 つの条件の結果、判定の理由と警告を持つ。
+``--out`` の CSV は、量と連続する 3 段の組ごとに 1 行で、値、不確かさ、差、比、公称と実測のそれぞれの次数、外挿値、:math:`e_a`、:math:`e_\mathrm{ext}`、Celik らの GCI（``gci_celik_pct``）、規則が選んだ安全係数と次数（``fs``、``p_gci``）、報告する GCI（``gci_fine_pct``、量の単位では ``gci_fine_abs``）、Celik らの GCI の状態（``gci_celik_status``。``computed`` か ``not computed (G6)``）、7 つの条件の結果、判定の理由と警告を持つ。
 求められなかった行では、GCI と外挿値は空にする。``--json`` は同じ内容に、段の条件（G1 から G3）の結果と、使った閾値を加える。
 
 終了ステータスは、すべての量で最も細かい 3 段の GCI を求められたときだけ 0 である。求められない量があると 3（:ref:`IY-O048 <IY-O048>`）で、入力の誤りは 1（:ref:`IY-O044 <IY-O044>` から :ref:`IY-O047 <IY-O047>`）である。

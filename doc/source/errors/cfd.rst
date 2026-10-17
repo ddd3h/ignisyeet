@@ -2648,13 +2648,36 @@ IY-F544
     warning[IY-F544]: observed order <p> (<nominal|measured> ratios) is outside 0.5 to 3; the conservative rule uses p = <p'>, Fs = 3
 
 意味
-    観測された次数が 0.5 から 3 の範囲の外にある（0.1 から 10 の内側）。報告する GCI は出る。保守的な規則（安全係数 3、次数は 0.5 以上 2 以下）がその次数と安全係数を決めるためである。Celik らの GCI（``GCI_Celik``）は、この範囲の外では ``not computed (G6)`` とし、値を出さない。
+    観測された次数が 0.5 から 3 の範囲の外にある（0.25 から 10 の内側）。報告する GCI は出る。保守的な規則（安全係数 3、次数は 0.5 以上 2 以下）がその次数と安全係数を決めるためである。Celik らの GCI（``GCI_Celik``）は、この範囲の外では ``not computed (G6)`` とし、値を出さない。
 
 主な原因
     衝撃波や特異点に支配された量、メッシュが漸近範囲に入っていない段、差が小さく反復の誤差の影響を受けやすい量。
 
 対処
     報告する GCI は条件付きの推定のままである。さらに細かい段を加えて、次数と漸近範囲（G7）を確かめる。
+
+関連
+    :ref:`sec-cfd-gci`
+
+.. _IY-F545:
+
+IY-F545
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F545]: the reported GCI is <g> % of |f1|: the discretisation uncertainty exceeds the value itself, so this family does not establish even the sign of the quantity; refine further or treat the quantity as unresolved
+
+意味
+    報告する GCI が最も細かい段の値の 100 % を超える。離散化の不確かさが値そのものより大きく、この段の組では値の符号も定まらない。この量は求まっていないものとして扱う。結果は ``computed`` のまま残り、``result`` の欄に ``GCI above 100 % of f1: not resolved`` が付く。終了ステータスは変わらない。
+
+主な原因
+    値が段の間の変化に比べて小さい量（0 に近い量）。次数が小さく、安全係数 3 と合わせて GCI が大きくなる。
+
+対処
+    さらに細かい段を加える。値が 0 に近い量は、絶対値の GCI（``gci_fine_abs``）で扱う。
 
 関連
     :ref:`sec-cfd-gci`

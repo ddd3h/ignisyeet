@@ -722,13 +722,13 @@ IY-O045
 
 メッセージ::
 
-    error[IY-O045]: cfd-gci: <DIR> records no size_factor of the mesh (neither a mesh_stats.json of the mesh directories nor `mesh_stats` or `mach_meshes` of cfd_report.json): it was made before the refinement level was recorded; run `ignisyeet aero` again for this level
+    error[IY-O045]: cfd-gci: <DIR> records no size_factor of the mesh (neither a mesh_stats.json of the mesh directories nor `mesh_stats` or `mach_meshes` of cfd_report.json): the output has no size_factor record; run `ignisyeet aero` again for this level
 
 意味
     ディレクトリの結果に、メッシュの細かさの倍率（``size_factor``）が記録されていない。段の順序と細かさの比が決まらないので、格子収束指標を求めない。
 
 主な原因
-    倍率を記録しない版の IgnisYeet で作った出力先である。
+    出力先の ``cfd_report.json`` とメッシュの統計に ``size_factor`` の記録がない。
 
 対処
     この段を ``ignisyeet aero --force`` で作り直す。
@@ -794,10 +794,10 @@ IY-O048
     ignisyeet: INCOMPLETE RESULTS: [IY-O048] cfd-gci: the GCI of <n> of <N> quantities was not computed (<k> computed); the gate that failed is in the result column, the numbers are in the CSV and JSON (exit status 3)
 
 意味
-    格子収束指標を求められない量がある（終了コード 3）。適用条件（G1 から G6）のどれかが満たされなかったか、確かめるための情報が出力先になかった。表の ``result`` の欄に、量ごとに、満たされなかった条件が出る。段が 3 つに満たないときは ``no GCI was computed: …`` の形で、その理由が出る。
+    格子収束指標を求められない量がある（終了コード 3）。適用条件（G1 から G7）のどれかが満たされなかったか、確かめるための情報が出力先になかった。表の ``result`` の欄に、量ごとに、満たされなかった条件が出る。段が 3 つに満たないときは ``no GCI was computed: …`` の形で、その理由が出る。
 
 主な原因
-    ケースが収束していない。反復の不確かさが差に比べて大きい。差が単調に小さくならない。観測された次数が 0.1 未満か 10 を超える。メッシュが相似でない。
+    ケースが収束していない。反復の不確かさが差に比べて大きい。差が単調に小さくならない。観測された次数が 0.25 未満か 10 を超える。メッシュが相似でない。
 
 対処
     ``result`` の欄の条件を読む。それぞれの意味と対処は :ref:`sec-cfd-gci` の表にある。求められない量は、段を変えるか反復を増やして作り直す。

@@ -133,6 +133,14 @@ fn is_default_roll_rate(v: &f64) -> bool {
     *v == 0.01
 }
 
+fn default_size_factor() -> f64 {
+    1.0
+}
+
+fn is_default_size_factor(v: &f64) -> bool {
+    *v == 1.0
+}
+
 fn default_general_mach_step() -> f64 {
     0.1
 }
@@ -243,6 +251,12 @@ pub const RANS_DEFAULT_STABLE_WINDOW: usize = 200;
 pub const RANS_DEFAULT_WALL_SIZE: f64 = 0.005;
 /// RANS `wall_size` below which [`CfdOptions::warnings`] warns about the memory of a case.
 pub const RANS_FINE_WALL_SIZE: f64 = 0.004;
+/// Smallest `size_factor`: five times finer in every direction, about 100 times the cells.
+pub const SIZE_FACTOR_MIN: f64 = 0.2;
+/// Largest `size_factor` of Euler (five times coarser) and of RANS, where the growth ratio `1.2^size_factor` of the prism
+/// layer must stay well below 2.
+pub const SIZE_FACTOR_MAX_EULER: f64 = 5.0;
+pub const SIZE_FACTOR_MAX_RANS: f64 = 3.0;
 /// RANS `yplus` ranges: resolved wall (no wall function) up to this value ...
 pub const RANS_YPLUS_RESOLVED_MAX: f64 = 5.0;
 /// ... or the log layer of the standard wall function.
@@ -357,6 +371,13 @@ pub struct CfdOptions {
     /// thickness remove it (see [`crate::asymmetry`]).
     #[serde(skip_serializing_if = "is_default")]
     pub fin_size: FinSize,
+    /// Refinement level of the whole mesh: every target length of the mesh (`wall_size`, `fin_size`, the growth of the
+    /// size away from the wall, the largest size, the size of the curvature refinement and, for RANS, the first
+    /// layer height and the size at the layer top) is multiplied by it, so `0.5` is twice as fine in every direction.
+    /// The far field (`farfield`), the geometry and the total thickness of the prism layer are unchanged, and so are
+    /// the gates on the geometry (they use `wall_size` as given). 1 is the mesh of `wall_size` and `fin_size` alone.
+    #[serde(default = "default_size_factor", skip_serializing_if = "is_default_size_factor")]
+    pub size_factor: f64,
     /// RANS: target y+ of the first layer. At most 5: the boundary layer is resolved down to the wall (no wall
     /// function); 30..150: the standard wall function bridges the inner layer.
     pub yplus: f64,
@@ -434,6 +455,7 @@ impl Default for CfdOptions {
             farfield: 20.0,
             wall_size: 0.002,
             fin_size: FinSize::Auto,
+            size_factor: 1.0,
             yplus: 1.0,
             iterations: 3000,
             multigrid: None,
@@ -529,6 +551,32 @@ impl CfdOptions {
         if self.wall_size.is_nan() {
             self.wall_size = d.wall_size;
         }
+    }
+
+    /// The range of `size_factor` for this model: the same lower bound, and an upper bound that depends on the model.
+    pub fn size_factor_range(&self) -> (f64, f64) {
+        (SIZE_FACTOR_MIN, if self.model == FlowModel::Rans { SIZE_FACTOR_MAX_RANS } else { SIZE_FACTOR_MAX_EULER })
+    }
+
+    /// `length` of the mesh of the unscaled options on the level of `size_factor`: the one place where a mesh length is
+    /// multiplied by the factor (see `mesh::LevelSizes`, which resolves all lengths of a mesh with it).
+    pub fn level_length(&self, length: f64) -> f64 {
+        length * self.size_factor
+    }
+
+    /// `wall_size` on the level of `size_factor`. The gates on the geometry use `wall_size` itself.
+    pub fn level_wall_size(&self) -> f64 {
+        self.level_length(self.wall_size)
+    }
+
+    /// `fin_size_for(thickness)` on the level of `size_factor`.
+    pub fn level_fin_size(&self, thickness: Option<f64>) -> f64 {
+        self.level_length(self.fin_size_for(thickness))
+    }
+
+    /// Target y+ of the first prism layer on the level of `size_factor`: the first layer height follows the level.
+    pub fn level_yplus(&self) -> f64 {
+        self.level_length(self.yplus)
     }
 
     /// Surface element size on the fin faces for fins of `thickness` \[m\] (`None`: no fins): an explicit `fin_size`;
@@ -662,6 +710,28 @@ impl CfdOptions {
                 self.yplus
             );
         }
+        let (lowest, highest) = self.size_factor_range();
+        if !(lowest..=highest).contains(&self.size_factor) {
+            bail!(
+                "[IY-C138] aero.cfd.size_factor = {} is outside {lowest} to {highest} for model = \"{}\": it multiplies every mesh length, so 0.5 is twice as fine in every direction",
+                self.size_factor,
+                if self.model == FlowModel::Rans { "rans" } else { "euler" }
+            );
+        }
+        if self.model == FlowModel::Rans && self.size_factor != 1.0 {
+            // The first layer height follows the level, so the target y+ of the first layer is yplus x size_factor: it must stay
+            // in the regime that yplus selected (a resolved wall, or the log layer of the wall function).
+            let eff = self.level_yplus();
+            let ok = if self.yplus <= RANS_YPLUS_RESOLVED_MAX { eff <= RANS_YPLUS_RESOLVED_MAX } else { RANS_YPLUS_WALL_FUNCTION.contains(&eff) };
+            if !ok {
+                bail!(
+                    "[IY-C139] aero.cfd.size_factor = {} moves the first layer to y+ = {eff} (yplus = {} x size_factor), outside the range of the regime yplus selects: \
+                     use y+ <= 5 for a resolved wall or 30..150 for the wall function",
+                    self.size_factor,
+                    self.yplus
+                );
+            }
+        }
         if self.rans_base == RansBase::Cfd && self.model != FlowModel::Rans {
             bail!("[IY-C124] aero.cfd.rans_base = \"cfd\" needs model = \"rans\" (the inviscid base pressure is not used)");
         }
@@ -712,12 +782,16 @@ impl CfdOptions {
         if self.ranks_per_case > 0 && self.parallel_cases > 0 && need > available {
             w.push(format!("[IY-C510] aero.cfd: ranks_per_case x parallel_cases = {need} exceeds the {available} available cores; cases will be slowed down"));
         }
-        if self.model == FlowModel::Rans && self.wall_size < RANS_FINE_WALL_SIZE {
+        if self.model == FlowModel::Rans && self.level_wall_size() < RANS_FINE_WALL_SIZE {
+            let size = if self.size_factor == 1.0 {
+                format!("{}", self.wall_size)
+            } else {
+                format!("{} x size_factor {} = {}", self.wall_size, self.size_factor, self.level_wall_size())
+            };
             w.push(format!(
-                "[IY-C511] aero.cfd: model = \"rans\" with wall_size = {} m, finer than the RANS default {RANS_DEFAULT_WALL_SIZE} m: a half-model case of the \
+                "[IY-C511] aero.cfd: model = \"rans\" with wall_size = {size} m, finer than the RANS default {RANS_DEFAULT_WALL_SIZE} m: a half-model case of the \
                  sample rocket needs about 7.5 GB at 5 mm and 19 GB at 3 mm, and more on a finer mesh; check the estimate with \
-                 `ignisyeet cfd-check <config> --mesh` (an explicit wall_size overrides the RANS default)",
-                self.wall_size
+                 `ignisyeet cfd-check <config> --mesh` (an explicit wall_size overrides the RANS default)"
             ));
         }
         if self.wall_function() {
@@ -894,6 +968,66 @@ mod tests {
         })
         .contains("min_iterations"));
         assert!(serde_json::from_str::<CfdOptions>(r#"{"multigrid_cycle":"f"}"#).is_err());
+    }
+
+    #[test]
+    fn size_factor_is_not_serialised_at_one_and_is_validated() {
+        let o = CfdOptions::default();
+        assert_eq!(o.size_factor, 1.0);
+        assert!(!serde_json::to_string(&o).unwrap().contains("size_factor"));
+        // An explicit 1 is the default: the same serialised options (so the same configuration hash and cache keys).
+        let one: CfdOptions = serde_json::from_str(r#"{"size_factor":1.0}"#).unwrap();
+        assert_eq!(serde_json::to_string(&one).unwrap(), serde_json::to_string(&o).unwrap());
+        let p: CfdOptions = serde_json::from_str(r#"{"size_factor":0.794}"#).unwrap();
+        p.validate().unwrap();
+        let j = serde_json::to_string(&p).unwrap();
+        assert!(j.contains("\"size_factor\":0.794"), "{j}");
+        assert_eq!(serde_json::from_str::<CfdOptions>(&j).unwrap().size_factor, 0.794);
+        // Euler up to 5, RANS up to 3 (the growth ratio 1.2^size_factor of the prism layer stays well below 2).
+        for (v, euler, rans) in [
+            (0.2, true, true),
+            (3.0, true, true),
+            (3.1, true, false),
+            (5.0, true, false),
+            (0.19, false, false),
+            (5.1, false, false),
+            (0.0, false, false),
+            (-1.0, false, false),
+            (f64::NAN, false, false),
+            (f64::INFINITY, false, false),
+        ] {
+            for (opt, ok) in [(CfdOptions::default(), euler), (CfdOptions::rans(), rans)] {
+                let r = CfdOptions { size_factor: v, ..opt }.validate();
+                assert_eq!(r.is_ok(), ok, "{v}");
+                if let Err(e) = r {
+                    assert!(e.to_string().starts_with("[IY-C138]") && e.to_string().contains("size_factor"), "{e}");
+                }
+            }
+        }
+        let o = CfdOptions { size_factor: 0.5, wall_size: 0.004, yplus: 2.0, ..Default::default() };
+        assert_eq!((o.level_wall_size(), o.level_yplus(), o.level_length(0.01)), (0.002, 1.0, 0.005));
+    }
+
+    #[test]
+    fn size_factor_keeps_the_first_layer_in_its_yplus_regime() {
+        let rans = |yplus: f64, f: f64| CfdOptions { yplus, size_factor: f, ..CfdOptions::rans() }.validate();
+        // A resolved wall stays resolved: y+ 1 at 5 times coarser is 5, 2 at 3 times coarser is 6.
+        assert!(rans(1.0, 0.63).is_ok() && rans(1.0, 3.0).is_ok() && rans(1.0, 0.2).is_ok());
+        let e = rans(2.0, 3.0).unwrap_err().to_string();
+        assert!(e.starts_with("[IY-C139]") && e.contains("y+ = 6"), "{e}");
+        // A wall function stays in the log layer: 30 at 0.63 is 18.9, 100 at 3 is 300.
+        assert!(rans(50.0, 1.0).is_ok() && rans(50.0, 0.7).is_ok() && rans(100.0, 1.4).is_ok());
+        assert!(rans(30.0, 0.63).unwrap_err().to_string().starts_with("[IY-C139]"));
+        assert!(rans(100.0, 3.0).unwrap_err().to_string().starts_with("[IY-C139]"));
+        // Euler has no layer.
+        assert!(CfdOptions { yplus: 2.0, size_factor: 3.0, ..Default::default() }.validate().is_ok());
+    }
+
+    #[test]
+    fn rans_memory_warning_uses_the_scaled_wall_size() {
+        let w = CfdOptions { size_factor: 0.5, ..CfdOptions::rans() }.warnings_for(64);
+        assert!(w.len() == 1 && w[0].contains("wall_size = 0.005 x size_factor 0.5 = 0.0025 m"), "{w:?}");
+        assert!(CfdOptions { wall_size: 0.003, size_factor: 2.0, ..CfdOptions::rans() }.warnings_for(64).is_empty());
     }
 
     #[test]

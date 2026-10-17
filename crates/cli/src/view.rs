@@ -227,7 +227,8 @@ pub fn config_panel(cfg: &Config, config_path: &std::path::Path, sub: Sub, motor
             let ms: Vec<String> = c.machs.iter().map(|m| format!("{m}")).collect();
             let al: Vec<String> = c.alphas_deg.iter().map(|m| format!("{m}")).collect();
             p.row("cfd cases", format!("Mach [{}]{s}alpha [{}] deg", ms.join(", "), al.join(", ")));
-            p.row("cfd mesh", format!("wall {}{s}farfield {} L{s}y+ {}", val(c.wall_size * 1e3, "mm"), val(c.farfield, ""), val(c.yplus, "")));
+            let level = if c.size_factor == 1.0 { String::new() } else { format!("{s}size factor {}", val(c.size_factor, "")) };
+            p.row("cfd mesh", format!("wall {}{s}farfield {} L{s}y+ {}{level}", val(c.wall_size * 1e3, "mm"), val(c.farfield, ""), val(c.yplus, "")));
             p.row(
                 "cfd solver",
                 format!(

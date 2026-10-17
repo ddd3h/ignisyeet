@@ -1,0 +1,874 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke)
+//! `ignisyeet cfd-gci DIR DIR DIR [DIR...]`: the grid convergence index of the quantities of finished CFD runs that differ only
+//! in `aero.cfd.size_factor`, computed only where its applicability conditions hold ([`cfd::gci`]).
+//!
+//! Each DIR is the output directory of `ignisyeet aero`. This module reads what the run left there, builds the
+//! [`cfd::gci::LevelInfo`] and the [`cfd::gci::QuantityInput`]s for [`cfd::gci::assess_study`] and writes the table, the CSV and
+//! the JSON.
+//!
+//! Read from a level directory `DIR`:
+//!
+//! * `cfd_cases.csv` (by column name): the cases with `cn_raw`, `ca_cfd`, `nose_moment_raw`, `xcp_raw_m`, the status and the
+//!   `convergence` classification. Rows with `status = combined` are not cases.
+//! * `cfd_report.json`: `family_hash` (the configuration hash without `size_factor`), `mesh_stats` (`size_factor`, `cells`,
+//!   `size_bands`), `axial_breakdown` (wall and base part of the axial force of RANS cases), `diagnostics` (`cna_pitch`,
+//!   `xcp_pitch` per Mach number of a general table), and the descriptors of the table.
+//! * `aero_table.json`: the reference dimensions.
+//! * the work directory `DIR/<workdir>` (the subdirectory with `mesh/params.json` or case directories; `cfd` by default):
+//!   `mesh/mesh_stats.json`, `mesh/params.json` (far field), and per case `done.json` (iterative uncertainty) and `case.cfg`
+//!   (solver settings).
+//!
+//! The quantities of a case are `cn`, `ca_cfd` (the axial coefficient the table takes from CFD), `nose_moment` (the moment
+//! about the nose tip, `CN xcp`) and `xcp`; `cn`, `nose_moment` and `xcp` only for `alpha != 0`, because at zero incidence
+//! they are zero by symmetry and what the solver returns is an offset. RANS cases whose report has the per-marker axial
+//! coefficients add `ca_wall`, `ca_base` and `ca_total` (wall plus base, the monitored total). Per Mach number: `cna` and
+//! `xcp_alpha0`, the slope and the centre of pressure of the pitch plane at zero incidence, where the report holds them.
+//!
+//! The iterative uncertainty is that of the convergence classification of the case (`done.json`, [`cfd::convergence`]) in
+//! relative terms (uncertainty over mean of the series `CFz`, `CFx`, `xcp`) times the value, so no unit conversion enters:
+//! `cn` from `CFz`, `ca_cfd` and `ca_total` from `CFx`, `xcp` from `xcp`, `nose_moment` from both. It is not known for the wall
+//! and base parts of a RANS case, for `ca_cfd` of a RANS case that takes the wall part only (the monitored `CFx` is the sum),
+//! and not at all for a run without `done.json`; G4 is then `not_tested`. For `cna` and `xcp_alpha0` the largest relative
+//! uncertainty of the cases they derive from is used.
+
+use anyhow::{bail, Context, Result};
+use cfd::case::{CaseResult, CaseSpec};
+use cfd::convergence::{Classification, CoefficientEvidence};
+use cfd::gci::{
+    assess_study, Assessment, CaseState, Gate, GateResult, GciCriteria, Iterative, LevelBand, LevelInfo, ProblemFingerprint, QuantityInput, QuantityKey, Row,
+    Sample, CONDITIONAL_STATEMENT,
+};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+const CASES_CSV: &str = "cfd_cases.csv";
+const REPORT_JSON: &str = "cfd_report.json";
+
+/// Order of the quantities in the output.
+const QUANTITY_ORDER: [&str; 9] = ["cn", "ca_cfd", "ca_total", "ca_wall", "ca_base", "nose_moment", "xcp", "cna", "xcp_alpha0"];
+
+/// Runs the command. Returns the message of exit status 3 when a quantity could not be computed.
+pub fn run(dirs: &[PathBuf], csv: Option<&Path>, json: Option<&Path>) -> Result<Option<String>> {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    for d in dirs {
+        let canon = d.canonicalize().unwrap_or_else(|_| d.clone());
+        if seen.contains(&canon) {
+            bail!("[IY-F142] cfd-gci: the directory {} is given twice; every level needs its own output directory", d.display());
+        }
+        seen.push(canon);
+    }
+    let levels: Vec<Level> = dirs.iter().map(|d| read_level(d)).collect::<Result<_>>()?;
+    let (infos, quantities) = build_inputs(&levels);
+    let a = assess_study(infos, quantities, &GciCriteria::default());
+    let (ok, all) = a.counts();
+    let quiet = crate::ui::ui().mode == crate::ui::Mode::Quiet;
+    if !quiet {
+        print!("{}", table_text(&a));
+    }
+    super::print_warnings(&warning_lines(&a));
+    if let Some(p) = csv {
+        crate::outfile::write(p, csv_text(&a))?;
+        crate::ui::ui().record(p);
+    }
+    if let Some(p) = json {
+        crate::outfile::write(p, serde_json::to_string_pretty(&json_value(&a))?)?;
+        crate::ui::ui().record(p);
+    }
+    Ok((!a.all_computed()).then(|| {
+        if a.levels_gate.passed() {
+            format!("[IY-F144] cfd-gci: the GCI of {} of {all} quantities was not computed ({ok} computed); the gate that failed is in the result column, the numbers are in the CSV and JSON", all - ok)
+        } else {
+            format!("[IY-F144] cfd-gci: no GCI was computed: {}", a.levels_gate.detail)
+        }
+    }))
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Reading a level
+
+/// One case of `cfd_cases.csv`.
+struct CaseRow {
+    spec: CaseSpec,
+    status: String,
+    convergence: String,
+    cn: Option<f64>,
+    ca_cfd: Option<f64>,
+    nose_moment: Option<f64>,
+    xcp: Option<f64>,
+}
+
+impl CaseRow {
+    fn dir_name(&self) -> String {
+        self.spec.dir_name()
+    }
+}
+
+/// One level: its identity for the gates and what its cases hold.
+struct Level {
+    info: LevelInfo,
+    rows: Vec<CaseRow>,
+    workdir: Option<PathBuf>,
+    report: Value,
+}
+
+fn num(s: &str) -> Option<f64> {
+    s.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn read_json(path: &Path) -> Result<Value> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("[IY-F140] cfd-gci: cannot read {}: is it the output directory of a finished `ignisyeet aero` CFD run?", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("[IY-F143] cfd-gci: {} is not valid JSON", path.display()))
+}
+
+/// The cases of `cfd_cases.csv` (without the `combined` rows of the mirror mode).
+fn read_cases(path: &Path) -> Result<Vec<CaseRow>> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("[IY-F140] cfd-gci: cannot read {}: is it the output directory of a finished `ignisyeet aero` CFD run?", path.display()))?;
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let head: Vec<&str> = lines.next().with_context(|| format!("[IY-F143] cfd-gci: {} is empty", path.display()))?.split(',').collect();
+    let col = |n: &str| head.iter().position(|h| *h == n);
+    for need in ["mach", "alpha_deg", "status", "cn_raw", "ca_cfd", "nose_moment_raw", "xcp_raw_m"] {
+        if col(need).is_none() {
+            bail!("[IY-F143] cfd-gci: {} has no column `{need}`", path.display());
+        }
+    }
+    let (mach, alpha, status) = (col("mach").unwrap(), col("alpha_deg").unwrap(), col("status").unwrap());
+    let (beta, roll, conv) = (col("beta_deg"), col("roll_hat"), col("convergence"));
+    let (cn, ca, mom, xcp) = (col("cn_raw").unwrap(), col("ca_cfd").unwrap(), col("nose_moment_raw").unwrap(), col("xcp_raw_m").unwrap());
+    let mut out = Vec::new();
+    for (i, l) in lines.enumerate() {
+        let f: Vec<&str> = l.split(',').collect();
+        if f.len() != head.len() {
+            bail!("[IY-F143] cfd-gci: {} line {} has {} fields, the header {}", path.display(), i + 2, f.len(), head.len());
+        }
+        if f[status] == "combined" {
+            continue;
+        }
+        let get = |c: Option<usize>| c.and_then(|c| num(f[c])).unwrap_or(0.0);
+        let spec = CaseSpec {
+            mach: num(f[mach]).with_context(|| format!("[IY-F143] cfd-gci: {} line {}: bad mach", path.display(), i + 2))?,
+            alpha_deg: num(f[alpha]).with_context(|| format!("[IY-F143] cfd-gci: {} line {}: bad alpha_deg", path.display(), i + 2))?,
+            beta_deg: get(beta),
+            roll_hat: get(roll),
+        };
+        out.push(CaseRow {
+            spec,
+            status: f[status].to_string(),
+            convergence: conv.map(|c| f[c].to_string()).unwrap_or_default(),
+            cn: num(f[cn]),
+            ca_cfd: num(f[ca]),
+            nose_moment: num(f[mom]),
+            xcp: num(f[xcp]),
+        });
+    }
+    Ok(out)
+}
+
+/// The work directory of a run: `cfd` if it exists, otherwise the one subdirectory that holds `mesh/params.json` or case
+/// directories.
+fn find_workdir(dir: &Path) -> Option<PathBuf> {
+    let looks_like = |d: &Path| {
+        d.join("mesh").join("params.json").exists()
+            || std::fs::read_dir(d)
+                .is_ok_and(|rd| rd.flatten().any(|e| e.path().is_dir() && (e.path().join("done.json").exists() || e.path().join("case.cfg").exists())))
+    };
+    let default = dir.join("cfd");
+    if default.is_dir() && looks_like(&default) {
+        return Some(default);
+    }
+    let mut subs: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    subs.sort();
+    subs.into_iter().find(|p| looks_like(p))
+}
+
+fn digest(text: &str) -> String {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in text.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// The SU2 configuration of a case without the lines that follow the warm-start chain and the mesh file.
+fn solver_digest(cfg_text: &str) -> String {
+    let keep: Vec<&str> = cfg_text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('%'))
+        .filter(|l| !["RESTART_SOL", "SOLUTION_FILENAME", "MESH_FILENAME"].iter().any(|k| l.starts_with(&format!("{k}=")) || l.starts_with(&format!("{k} ="))))
+        .collect();
+    digest(&keep.join("\n"))
+}
+
+fn json_f64(v: &Value, key: &str) -> Option<f64> {
+    v.get(key).and_then(Value::as_f64)
+}
+
+/// Far-field descriptor of a mesh from its `params.json`.
+fn far_field_text(p: &Value) -> Option<String> {
+    let r = json_f64(p, "farfield_radius")?;
+    Some(format!(
+        "radius {:.9e} m, centre x {:.9e} m, body length {:.9e} m, domain {}, kind {}, symmetry {}",
+        r,
+        json_f64(p, "center_x").unwrap_or(f64::NAN),
+        json_f64(p, "length").unwrap_or(f64::NAN),
+        p.get("domain").and_then(Value::as_str).unwrap_or("?"),
+        p.get("kind").and_then(Value::as_str).unwrap_or("?"),
+        p.get("symmetry").map_or("?".to_string(), |s| s.to_string())
+    ))
+}
+
+/// Descriptors of the table that must agree between the levels (from the report and the sidecar).
+fn descriptor_text(report: &Value, sidecar: Option<&Value>) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for k in ["alpha_mode", "table_kind", "shape_symmetry", "domain", "betas_deg", "base_treatment", "fin_cant_ref_deg", "clp_source"] {
+        if let Some(v) = report.get(k).filter(|v| !v.is_null()) {
+            parts.push(format!("{k}={v}"));
+        }
+    }
+    if let Some(s) = sidecar {
+        for k in ["ref_area", "ref_diameter", "length", "moment_ref", "fin_count", "fin_roll_deg", "kind"] {
+            if let Some(v) = s.get(k).filter(|v| !v.is_null()) {
+                parts.push(format!("table.{k}={v}"));
+            }
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+fn bands_of(stats: &Value) -> Vec<LevelBand> {
+    let Some(arr) = stats.get("size_bands").and_then(Value::as_array) else { return Vec::new() };
+    arr.iter()
+        .filter_map(|b| {
+            Some(LevelBand {
+                name: b.get("name")?.as_str()?.to_string(),
+                from_m: json_f64(b, "from_m")?,
+                to_m: json_f64(b, "to_m"),
+                cells: b.get("cells").and_then(Value::as_u64).unwrap_or(0) as usize,
+                median_m: json_f64(b, "median_m"),
+            })
+        })
+        .collect()
+}
+
+fn read_level(dir: &Path) -> Result<Level> {
+    let rows = read_cases(&dir.join(CASES_CSV))?;
+    let report = read_json(&dir.join(REPORT_JSON))?;
+    let sidecar = std::fs::read_to_string(dir.join("aero_table.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let workdir = find_workdir(dir);
+    // the mesh statistics: the mesh directory (they hold the bands), else the report
+    let mesh_stats_file = workdir
+        .as_ref()
+        .map(|w| w.join("mesh").join("mesh_stats.json"))
+        .filter(|p| p.exists())
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let from_report = report.get("mesh_stats").filter(|v| v.is_object()).cloned();
+    let with_factor = [mesh_stats_file.as_ref(), from_report.as_ref()].into_iter().flatten().find(|s| s.get("size_factor").and_then(Value::as_f64).is_some());
+    let Some(stats) = with_factor else {
+        bail!(
+            "[IY-F141] cfd-gci: {} records no size_factor of the mesh (neither mesh/mesh_stats.json nor `mesh_stats` of {REPORT_JSON}): it was made before the refinement level was recorded; run `ignisyeet aero` again for this level",
+            dir.display()
+        );
+    };
+    let size_factor = stats.get("size_factor").and_then(Value::as_f64).unwrap();
+    let cells = stats.get("cells").and_then(Value::as_u64).or_else(|| report.get("mesh_cells").and_then(Value::as_u64)).unwrap_or(0);
+    let mut bands = bands_of(stats);
+    if bands.is_empty() {
+        bands = [mesh_stats_file.as_ref(), from_report.as_ref()].into_iter().flatten().map(bands_of).find(|b| !b.is_empty()).unwrap_or_default();
+    }
+    // the problem
+    let cases: BTreeSet<String> = rows.iter().map(CaseRow::dir_name).collect();
+    let far_field = workdir.as_ref().and_then(|w| {
+        let mut m = BTreeMap::new();
+        for e in std::fs::read_dir(w).ok()?.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with("mesh") && e.path().is_dir() {
+                if let Some(p) = std::fs::read_to_string(e.path().join("params.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+                    m.insert(name, far_field_text(&p)?);
+                }
+            }
+        }
+        (!m.is_empty()).then_some(m)
+    });
+    let solver_settings = workdir.as_ref().and_then(|w| {
+        let m: BTreeMap<String, String> =
+            cases.iter().filter_map(|c| std::fs::read_to_string(w.join(c).join("case.cfg")).ok().map(|t| (c.clone(), solver_digest(&t)))).collect();
+        (!m.is_empty()).then_some(m)
+    });
+    let problem = ProblemFingerprint {
+        family_hash: report.get("family_hash").and_then(Value::as_str).map(str::to_string),
+        cases,
+        far_field,
+        solver_settings,
+        descriptors: descriptor_text(&report, sidecar.as_ref()),
+    };
+    let info = LevelInfo { label: dir.display().to_string(), size_factor, cells, bands, problem };
+    Ok(Level { info, rows, workdir, report })
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Quantities and their iterative uncertainty
+
+fn read_done(level: &Level, row: &CaseRow) -> Option<CaseResult> {
+    let p = level.workdir.as_ref()?.join(row.dir_name()).join("done.json");
+    serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+}
+
+fn series<'a>(c: &'a Classification, names: &[&str]) -> Option<&'a CoefficientEvidence> {
+    names.iter().find_map(|n| c.coefficients.iter().find(|k| k.name == *n))
+}
+
+/// Uncertainty over |mean| of a series.
+fn relative(c: &Classification, names: &[&str]) -> Result<f64, String> {
+    let k = series(c, names).ok_or_else(|| format!("the classification of the case has no {} series", names[0]))?;
+    match (k.uncertainty, k.mean) {
+        (Some(u), Some(m)) if u.is_finite() && m.is_finite() && m != 0.0 => Ok(u / m.abs()),
+        _ => Err(format!("the uncertainty of the {} series is not defined", k.name)),
+    }
+}
+
+fn state_of(row: &CaseRow) -> CaseState {
+    if row.status == "failed" {
+        return CaseState::NoResult(format!("the case failed, classified {}", if row.convergence.is_empty() { "unknown" } else { &row.convergence }));
+    }
+    match row.convergence.as_str() {
+        "converged" => CaseState::Converged,
+        "" => CaseState::NotConverged("unclassified (the run predates the convergence classification)".into()),
+        other => CaseState::NotConverged(other.to_string()),
+    }
+}
+
+fn sample(value: Option<f64>, state: CaseState, rel: Result<f64, String>) -> Sample {
+    match value {
+        None => Sample { value: f64::NAN, state: CaseState::NoResult("not reported".into()), iterative: Iterative::Unavailable("no value".into()) },
+        Some(v) => Sample { value: v, state, iterative: rel.map_or_else(Iterative::Unavailable, |r| Iterative::Known(r * v.abs())) },
+    }
+}
+
+fn key(q: &str, spec: &CaseSpec) -> QuantityKey {
+    QuantityKey { quantity: q.into(), mach: spec.mach, alpha_deg: Some(spec.alpha_deg), beta_deg: spec.beta_deg, roll_hat: spec.roll_hat }
+}
+
+fn mach_key(m: f64) -> i64 {
+    (m * 1e6).round() as i64
+}
+
+/// Identity of a quantity across levels.
+fn id_of(k: &QuantityKey) -> String {
+    format!(
+        "{}|{}|{:?}|{}|{}",
+        k.quantity,
+        mach_key(k.mach),
+        k.alpha_deg.map(|a| (a * 1e6).round() as i64),
+        (k.beta_deg * 1e6).round(),
+        (k.roll_hat * 1e9).round()
+    )
+}
+
+/// The samples of one level, by quantity identity.
+fn level_samples(level: &Level) -> BTreeMap<String, (QuantityKey, Sample)> {
+    let mut out: BTreeMap<String, (QuantityKey, Sample)> = BTreeMap::new();
+    let mut put = |k: QuantityKey, s: Sample| {
+        out.insert(id_of(&k), (k, s));
+    };
+    let axial: BTreeMap<(i64, i64), (Option<f64>, Option<f64>)> = level
+        .report
+        .get("axial_breakdown")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| {
+                    Some((
+                        (mach_key(json_f64(e, "mach")?), (json_f64(e, "alpha_deg")? * 1e6).round() as i64),
+                        (json_f64(e, "cfd_wall_ca"), json_f64(e, "cfd_base_ca")),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut pitch: BTreeMap<i64, Vec<&CaseRow>> = BTreeMap::new();
+    for row in &level.rows {
+        let state = state_of(row);
+        let done = read_done(level, row);
+        let cls = done.as_ref().map(|d| &d.convergence);
+        let rel = |names: &[&str]| -> Result<f64, String> {
+            match cls {
+                Some(c) => relative(c, names),
+                None => Err("the done.json of the case is missing".into()),
+            }
+        };
+        let k = |q: &str| key(q, &row.spec);
+        // the axial force of the table: its uncertainty is that of CFx where CFx is what the table takes
+        let ca_rel = || {
+            match done.as_ref().and_then(|d| d.axial) {
+            Some(a) if !a.base_in_cfx && !a.markers_missing => {
+                Err("the axial coefficient of the table is the wall part of a RANS case; the iterative uncertainty is known for the monitored total (wall and base)".to_string())
+            }
+            _ => rel(&["CFx", "CD"]),
+        }
+        };
+        put(k("ca_cfd"), sample(row.ca_cfd, state.clone(), ca_rel()));
+        if row.spec.alpha_deg != 0.0 {
+            put(k("cn"), sample(row.cn, state.clone(), rel(&["CFz", "CL"])));
+            put(k("xcp"), sample(row.xcp, state.clone(), rel(&["xcp"])));
+            let mom_rel = match (rel(&["CFz", "CL"]), rel(&["xcp"])) {
+                (Ok(a), Ok(b)) => Ok((a * a + b * b).sqrt()),
+                _ => rel(&["CMy"]),
+            };
+            put(k("nose_moment"), sample(row.nose_moment, state.clone(), mom_rel));
+        }
+        if let Some(&(wall, base)) = axial.get(&(mach_key(row.spec.mach), (row.spec.alpha_deg * 1e6).round() as i64)) {
+            if row.spec.beta_deg == 0.0 && row.spec.roll_hat == 0.0 {
+                let none = |what: &str| Err(format!("the iterative uncertainty of the {what} marker is not recorded"));
+                put(k("ca_wall"), sample(wall, state.clone(), none("wall")));
+                put(k("ca_base"), sample(base, state.clone(), none("base")));
+                put(k("ca_total"), sample(wall.zip(base).map(|(w, b)| w + b), state.clone(), rel(&["CFx", "CD"])));
+            }
+        }
+        if row.spec.beta_deg == 0.0 && row.spec.roll_hat == 0.0 && row.spec.alpha_deg != 0.0 && row.status != "combined" {
+            pitch.entry(mach_key(row.spec.mach)).or_default().push(row);
+        }
+    }
+    // per Mach number: the slope and the centre of pressure of the table at zero incidence
+    for d in level.report.get("diagnostics").and_then(Value::as_array).into_iter().flatten() {
+        let Some(m) = json_f64(d, "mach") else { continue };
+        let rows = pitch.get(&mach_key(m)).cloned().unwrap_or_default();
+        let state = if rows.is_empty() {
+            CaseState::NoResult("no pitch-plane case at this Mach number".into())
+        } else if let Some(bad) = rows.iter().map(|r| (r, state_of(r))).find(|(_, s)| *s != CaseState::Converged) {
+            match bad.1 {
+                CaseState::NoResult(w) => CaseState::NoResult(format!("case {}: {w}", bad.0.dir_name())),
+                CaseState::NotConverged(w) => CaseState::NotConverged(format!("{} (case {})", w, bad.0.dir_name())),
+                CaseState::Converged => unreachable!(),
+            }
+        } else {
+            CaseState::Converged
+        };
+        let worst = |names: &[&str]| -> Result<f64, String> {
+            let mut w = 0.0f64;
+            for r in &rows {
+                let done = read_done(level, r).ok_or_else(|| format!("the done.json of case {} is missing", r.dir_name()))?;
+                w = w.max(relative(&done.convergence, names)?);
+            }
+            if rows.is_empty() {
+                Err("no case".into())
+            } else {
+                Ok(w)
+            }
+        };
+        let mk = |q: &str| QuantityKey { quantity: q.into(), mach: m, alpha_deg: None, beta_deg: 0.0, roll_hat: 0.0 };
+        put(mk("cna"), sample(json_f64(d, "cna_pitch"), state.clone(), worst(&["CFz", "CL"])));
+        put(mk("xcp_alpha0"), sample(json_f64(d, "xcp_pitch"), state, worst(&["xcp"])));
+    }
+    out
+}
+
+/// The levels and the quantities for [`assess_study`], in the order of the arguments.
+fn build_inputs(levels: &[Level]) -> (Vec<LevelInfo>, Vec<QuantityInput>) {
+    let per_level: Vec<BTreeMap<String, (QuantityKey, Sample)>> = levels.iter().map(level_samples).collect();
+    let mut keys: BTreeMap<String, QuantityKey> = BTreeMap::new();
+    for m in &per_level {
+        for (id, (k, _)) in m {
+            keys.entry(id.clone()).or_insert_with(|| k.clone());
+        }
+    }
+    let rank = |q: &str| QUANTITY_ORDER.iter().position(|x| *x == q).unwrap_or(QUANTITY_ORDER.len());
+    let mut ids: Vec<&String> = keys.keys().collect();
+    ids.sort_by(|a, b| {
+        let (ka, kb) = (&keys[*a], &keys[*b]);
+        (rank(&ka.quantity), ka.mach, ka.alpha_deg.unwrap_or(f64::NEG_INFINITY), ka.beta_deg, ka.roll_hat)
+            .partial_cmp(&(rank(&kb.quantity), kb.mach, kb.alpha_deg.unwrap_or(f64::NEG_INFINITY), kb.beta_deg, kb.roll_hat))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let quantities = ids
+        .into_iter()
+        .map(|id| QuantityInput {
+            key: keys[id].clone(),
+            samples: per_level
+                .iter()
+                .map(|m| {
+                    m.get(id).map(|(_, s)| s.clone()).unwrap_or(Sample {
+                        value: f64::NAN,
+                        state: CaseState::NoResult("the case is not in this level".into()),
+                        iterative: Iterative::Unavailable("no case".into()),
+                    })
+                })
+                .collect(),
+        })
+        .collect();
+    (levels.iter().map(|l| l.info.clone()).collect(), quantities)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Output
+
+fn sig(x: f64, digits: usize) -> String {
+    if !x.is_finite() {
+        return "-".into();
+    }
+    if x == 0.0 {
+        return "0".into();
+    }
+    let e = x.abs().log10().floor() as i32;
+    if (-3..=5).contains(&e) {
+        format!("{:.*}", (digits as i32 - 1 - e).max(0) as usize, x)
+    } else {
+        format!("{:.*e}", digits - 1, x)
+    }
+}
+
+fn pct_text(x: Option<f64>) -> String {
+    x.map_or("-".into(), |g| sig(100.0 * g, 3))
+}
+
+fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+fn e10(x: f64) -> String {
+    if x.is_finite() {
+        format!("{x:.10e}")
+    } else {
+        String::new()
+    }
+}
+
+fn p6(x: f64) -> String {
+    if x.is_finite() {
+        format!("{x:.6}")
+    } else {
+        String::new()
+    }
+}
+
+fn gate_line(g: &GateResult) -> String {
+    format!("  {} {:<14} {:<10} {}", g.gate.id(), g.gate.name(), g.verdict.name(), g.detail)
+}
+
+/// The text printed to standard output.
+fn table_text(a: &Assessment) -> String {
+    let mut s = String::new();
+    s += &format!("Grid convergence index of {} levels (finest first)\n", a.levels.len());
+    for (i, l) in a.levels.iter().enumerate() {
+        s += &format!("  L{}  size_factor {:<8} {:>12} cells  {}\n", i + 1, l.size_factor, l.cells, l.label);
+    }
+    let fmt_r = |v: &[f64]| v.iter().map(|r| format!("{r:.3}")).collect::<Vec<_>>().join(" ");
+    s += &format!("  refinement ratios: nominal {}", fmt_r(&a.ratios.nominal));
+    match &a.ratios.measured {
+        Some(m) => s += &format!(", measured {}\n", fmt_r(m)),
+        None => s += ", measured: cell counts not recorded\n",
+    }
+    s += "\nGates of the levels\n";
+    if !a.levels_gate.passed() {
+        s += &gate_line(&a.levels_gate);
+        s += "\n";
+    }
+    for f in &a.families {
+        if a.families.len() > 1 {
+            s += &format!(" triplet L{}-L{}\n", f.first_level + 1, f.first_level + 3);
+        }
+        for g in &f.gates {
+            s += &gate_line(g);
+            s += "\n";
+        }
+    }
+    if a.rows.is_empty() {
+        s += "\nno quantity to assess\n";
+    } else {
+        s += "\nQuantities (p: observed order, nominal/measured ratios; GCI_fine: the larger of the two, in percent of the finest-level value)\n";
+        let mut lines: Vec<[String; 7]> =
+            vec![["quantity".into(), "case".into(), "f1".into(), "p".into(), "f_ext".into(), "GCI_fine %".into(), "result".into()]];
+        let multi = a.families.len() > 1;
+        for r in &a.rows {
+            let t = &r.triplet;
+            let p = |b: &cfd::gci::BasisResult| b.estimate.map_or("-".into(), |e| sig(e.p, 3));
+            let p_text = match &t.measured {
+                Some(m) => format!("{}/{}", p(&t.nominal), p(m)),
+                None => p(&t.nominal),
+            };
+            let f_ext = if t.computed { t.nominal.estimate.map_or("-".into(), |e| sig(e.extrapolated, 5)) } else { "-".into() };
+            let mut case = r.key.case_label();
+            if multi {
+                case += &format!(" [L{}-L{}]", t.first_level + 1, t.first_level + 3);
+            }
+            let result = match t.decisive_gate() {
+                None if t.flags.is_empty() => "computed".to_string(),
+                None => format!("computed ({})", t.flags.join(", ")),
+                Some(g) => {
+                    format!("not computed: {} {}{}", g.gate.id(), g.gate.name(), if g.reason.is_empty() { String::new() } else { format!(" ({})", g.reason) })
+                }
+            };
+            lines.push([r.key.quantity.clone(), case, sig(t.values[0], 5), p_text, f_ext, pct_text(t.gci_fine), result]);
+        }
+        let w: Vec<usize> = (0..7).map(|c| lines.iter().map(|l| l[c].chars().count()).max().unwrap_or(0)).collect();
+        for l in &lines {
+            let cells: Vec<String> =
+                (0..7).map(|c| if c == 0 || c == 1 || c == 6 { format!("{:<w$}", l[c], w = w[c]) } else { format!("{:>w$}", l[c], w = w[c]) }).collect();
+            s += &format!("  {}\n", cells.join("  ").trim_end());
+        }
+        let notes: Vec<&Row> = a.rows.iter().filter(|r| !r.triplet.computed).collect();
+        if !notes.is_empty() {
+            s += "\nNot computed\n";
+            for r in notes.iter().take(40) {
+                s += &format!("  {} {}: {}\n", r.key.quantity, r.key.case_label(), r.triplet.status().trim_start_matches("not computed: "));
+            }
+            if notes.len() > 40 {
+                s += &format!("  ... and {} more (all of them are in the CSV and JSON output)\n", notes.len() - 40);
+            }
+        }
+    }
+    let (ok, all) = a.counts();
+    s += &format!("\n{ok} of {all} quantities computed.\n{CONDITIONAL_STATEMENT}\n");
+    s
+}
+
+/// The distinct warnings of all rows, a few per code.
+fn warning_lines(a: &Assessment) -> Vec<String> {
+    let mut by_code: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut gate_warnings: Vec<&String> = a.families.iter().flat_map(|f| f.gates.iter().flat_map(|g| g.warnings.iter())).collect();
+    gate_warnings.extend(a.rows.iter().flat_map(|r| r.triplet.warnings.iter()));
+    for w in gate_warnings {
+        let code = w.split(']').next().unwrap_or("").to_string();
+        let list = by_code.entry(code).or_default();
+        if !list.contains(w) {
+            list.push(w.clone());
+        }
+    }
+    let mut out = Vec::new();
+    for list in by_code.values() {
+        out.extend(list.iter().take(3).cloned());
+        if list.len() > 3 {
+            let code = list[0].split(']').next().unwrap_or("");
+            out.push(format!("{}] and {} more warnings of this kind (all of them are in the CSV and JSON output)", code, list.len() - 3));
+        }
+    }
+    out
+}
+
+fn row_labels(r: &Row) -> String {
+    r.labels.join(" ")
+}
+
+/// One CSV row per quantity and triplet. Percentages are in percent; the GCI, the extrapolated value and the errors are empty
+/// where the GCI was not computed.
+fn csv_text(a: &Assessment) -> String {
+    let mut s = String::new();
+    let mut head: Vec<String> = [
+        "quantity",
+        "case",
+        "mach",
+        "alpha_deg",
+        "beta_deg",
+        "roll_hat",
+        "triplet",
+        "levels",
+        "size_factors",
+        "f1",
+        "f2",
+        "f3",
+        "u1",
+        "u2",
+        "u3",
+        "eps21",
+        "eps32",
+        "R",
+    ]
+    .iter()
+    .map(|h| h.to_string())
+    .collect();
+    for b in ["nominal", "measured"] {
+        for c in ["r21", "r32", "p", "f_ext", "e_a_pct", "e_ext_pct", "gci_fine_pct", "gci_coarse_pct"] {
+            head.push(format!("{c}_{b}"));
+        }
+    }
+    for g in Gate::ALL {
+        head.push(format!("{}_{}", g.id().to_lowercase(), g.name()));
+    }
+    head.extend(["computed", "gci_fine_pct", "result", "flags", "gate_details", "warnings"].iter().map(|h| h.to_string()));
+    s += &head.join(",");
+    s += "\n";
+    for r in &a.rows {
+        let t = &r.triplet;
+        let mut f: Vec<String> = vec![
+            r.key.quantity.clone(),
+            csv_field(&r.key.case_label()),
+            r.key.mach.to_string(),
+            r.key.alpha_deg.map_or(String::new(), |x| x.to_string()),
+            r.key.beta_deg.to_string(),
+            r.key.roll_hat.to_string(),
+            format!("L{}-L{}", t.first_level + 1, t.first_level + 3),
+            csv_field(&row_labels(r)),
+            r.size_factors.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" "),
+        ];
+        f.extend(t.values.iter().map(|v| e10(*v)));
+        f.extend(t.iterative.iter().map(|u| u.map_or(String::new(), e10)));
+        let first = t.nominal.estimate.as_ref().or(t.measured.as_ref().and_then(|m| m.estimate.as_ref()));
+        let (eps21, eps32) = (t.values[1] - t.values[0], t.values[2] - t.values[1]);
+        f.push(e10(eps21));
+        f.push(e10(eps32));
+        f.push(first.map_or(e10(eps21 / eps32), |e| e10(e.ratio)));
+        for b in [Some(&t.nominal), t.measured.as_ref()] {
+            match b {
+                Some(b) => {
+                    f.push(p6(b.r21));
+                    f.push(p6(b.r32));
+                    match &b.estimate {
+                        Some(e) => {
+                            f.push(e10(e.p));
+                            for v in [e.extrapolated, 100.0 * e.e_a, 100.0 * e.e_ext, 100.0 * e.gci_fine, 100.0 * e.gci_coarse] {
+                                f.push(if t.computed { e10(v) } else { String::new() });
+                            }
+                        }
+                        None => f.extend(std::iter::repeat_n(String::new(), 6)),
+                    }
+                }
+                None => f.extend(std::iter::repeat_n(String::new(), 8)),
+            }
+        }
+        f.extend(t.gates.iter().map(|g| g.verdict.name().to_string()));
+        f.push(t.computed.to_string());
+        f.push(t.gci_fine.map_or(String::new(), |g| e10(100.0 * g)));
+        f.push(csv_field(&t.status()));
+        f.push(csv_field(&t.flags.join("; ")));
+        f.push(csv_field(&t.gates.iter().map(|g| format!("{} {}: {}", g.gate.id(), g.verdict.name(), g.detail)).collect::<Vec<_>>().join(" | ")));
+        f.push(csv_field(&t.warnings.join(" | ")));
+        s += &f.join(",");
+        s += "\n";
+    }
+    s
+}
+
+fn gate_json(g: &GateResult) -> Value {
+    json!({"gate": g.gate.id(), "name": g.gate.name(), "verdict": g.verdict.name(), "reason": g.reason, "detail": g.detail, "warnings": g.warnings})
+}
+
+/// An estimate as JSON; the GCI-related values only for a computed row.
+fn basis_json(b: &cfd::gci::BasisResult, computed: bool) -> Value {
+    let mut v = json!({"basis": b.basis, "r21": b.r21, "r32": b.r32, "error": b.error});
+    if let Some(e) = &b.estimate {
+        v["p"] = json!(e.p);
+        v["R"] = json!(e.ratio);
+        v["eps21"] = json!(e.eps21);
+        v["eps32"] = json!(e.eps32);
+        if computed {
+            v["f_ext"] = json!(e.extrapolated);
+            v["e_a"] = json!(e.e_a);
+            v["e_ext"] = json!(e.e_ext);
+            v["gci_fine"] = json!(e.gci_fine);
+            v["gci_coarse"] = json!(e.gci_coarse);
+        }
+    }
+    v
+}
+
+fn json_value(a: &Assessment) -> Value {
+    let (ok, all) = a.counts();
+    let rows: Vec<Value> = a
+        .rows
+        .iter()
+        .map(|r| {
+            let t = &r.triplet;
+            json!({
+                "quantity": r.key.quantity,
+                "case": r.key.case_label(),
+                "mach": r.key.mach,
+                "alpha_deg": r.key.alpha_deg,
+                "beta_deg": r.key.beta_deg,
+                "roll_hat": r.key.roll_hat,
+                "triplet": format!("L{}-L{}", t.first_level + 1, t.first_level + 3),
+                "levels": r.labels,
+                "size_factors": r.size_factors,
+                "values": t.values,
+                "iterative_uncertainty": t.iterative,
+                "nominal": basis_json(&t.nominal, t.computed),
+                "measured": t.measured.as_ref().map(|m| basis_json(m, t.computed)),
+                "gates": t.gates.iter().map(gate_json).collect::<Vec<_>>(),
+                "computed": t.computed,
+                "gci_fine": t.gci_fine,
+                "gci_fine_percent": t.gci_fine.map(|g| 100.0 * g),
+                "result": t.status(),
+                "flags": t.flags,
+                "warnings": t.warnings,
+            })
+        })
+        .collect();
+    json!({
+        "tool": "ignisyeet cfd-gci",
+        "version": env!("CARGO_PKG_VERSION"),
+        "statement": CONDITIONAL_STATEMENT,
+        "method": "Celik, Ghia, Roache, Freitas, Coleman and Raad, J. Fluids Eng. 130 (2008) 078001; safety factor 1.25",
+        "criteria": a.criteria,
+        "levels": a.levels,
+        "ratios": a.ratios,
+        "gates": {
+            "levels": gate_json(&a.levels_gate),
+            "triplets": a.families.iter().map(|f| json!({"triplet": format!("L{}-L{}", f.first_level + 1, f.first_level + 3), "levels": f.labels, "size_factors": f.size_factors, "gates": f.gates.iter().map(gate_json).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+        },
+        "summary": {"quantities": all, "computed": ok, "not_computed": all - ok, "all_computed": a.all_computed(), "rows": a.rows.len()},
+        "results": rows,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_solver_digest_ignores_the_warm_start_lines_and_comments() {
+        let a = "SOLVER= EULER\nRESTART_SOL= NO\nMACH_NUMBER= 2.0\nMESH_FILENAME= ../mesh.su2\n% a comment\n";
+        let b = "SOLVER= EULER\nRESTART_SOL= YES\nSOLUTION_FILENAME= ../m1/restart.dat\nMACH_NUMBER= 2.0\nMESH_FILENAME= mesh.su2\n";
+        let c = "SOLVER= EULER\nRESTART_SOL= NO\nMACH_NUMBER= 2.1\nMESH_FILENAME= mesh.su2\n";
+        assert_eq!(solver_digest(a), solver_digest(b));
+        assert_ne!(solver_digest(a), solver_digest(c));
+    }
+
+    #[test]
+    fn numbers_are_printed_with_significant_digits() {
+        assert_eq!(sig(0.40384, 5), "0.40384");
+        assert_eq!(sig(123.456, 4), "123.5");
+        assert_eq!(sig(1.5e-7, 3), "1.50e-7");
+        assert_eq!(sig(f64::NAN, 3), "-");
+        assert_eq!(csv_field("a,b"), "\"a,b\"");
+        assert_eq!(csv_field("say \"x\""), "\"say \"\"x\"\"\"");
+    }
+
+    #[test]
+    fn relative_uncertainty_needs_a_mean() {
+        let c = Classification {
+            coefficients: vec![
+                CoefficientEvidence { name: "CFz".into(), mean: Some(-0.4), uncertainty: Some(0.002), ..Default::default() },
+                CoefficientEvidence { name: "xcp".into(), mean: Some(0.0), uncertainty: Some(0.002), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        assert!((relative(&c, &["CFz", "CL"]).unwrap() - 0.005).abs() < 1e-15);
+        assert!(relative(&c, &["xcp"]).is_err());
+        assert!(relative(&c, &["CFx", "CD"]).unwrap_err().contains("no CFx series"));
+    }
+
+    #[test]
+    fn a_failed_case_has_no_result_and_an_unclassified_one_is_not_converged() {
+        let row = |status: &str, conv: &str| CaseRow {
+            spec: CaseSpec::new(2.0, 2.0),
+            status: status.into(),
+            convergence: conv.into(),
+            cn: None,
+            ca_cfd: None,
+            nose_moment: None,
+            xcp: None,
+        };
+        assert!(matches!(state_of(&row("failed", "diverged")), CaseState::NoResult(w) if w.contains("diverged")));
+        assert_eq!(state_of(&row("converged", "converged")), CaseState::Converged);
+        assert!(matches!(state_of(&row("converged", "")), CaseState::NotConverged(w) if w.contains("unclassified")));
+        assert!(matches!(state_of(&row("unconverged", "stalled")), CaseState::NotConverged(w) if w == "stalled"));
+    }
+}

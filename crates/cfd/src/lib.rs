@@ -112,6 +112,10 @@ pub struct CfdReport {
     /// status, the weakest equation, the largest coefficient half-range and the reason. Failed cases are classified
     /// from the history they left.
     pub convergence: convergence::ConvergenceSummary,
+    /// The cache key of the configuration without `aero.cfd.size_factor`, set by the caller that knows the configuration. It is
+    /// the same for the levels of a grid study, which `ignisyeet cfd-gci` checks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub family_hash: Option<String>,
     pub wall_seconds: f64,
     pub mesh_nodes: usize,
     pub mesh_cells: usize,

@@ -1987,6 +1987,121 @@ IY-F123
 関連
     :ref:`sec-cfd-native`
 
+.. _IY-F140:
+
+IY-F140
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-F140]: cfd-gci: cannot read <DIR>/cfd_cases.csv: is it the output directory of a finished `ignisyeet aero` CFD run?
+
+意味
+    ``cfd-gci`` に渡したディレクトリに、CFD の実行の結果（``cfd_cases.csv`` と ``cfd_report.json``）がない、または読めない。
+
+主な原因
+    ディレクトリが CFD の出力先ではない。``aero.method`` が ``"cfd"`` でない実行の出力先を指した。実行がまだ終わっていない。
+
+対処
+    ``ignisyeet aero`` で ``aero.method = "cfd"`` の実行を終えた出力先を渡す。
+
+関連
+    :ref:`sec-cfd-gci-run`
+
+.. _IY-F141:
+
+IY-F141
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-F141]: cfd-gci: <DIR> records no size_factor of the mesh (neither mesh/mesh_stats.json nor `mesh_stats` of cfd_report.json): it was made before the refinement level was recorded; run `ignisyeet aero` again for this level
+
+意味
+    ディレクトリの結果に、メッシュの細かさの倍率（``size_factor``）が記録されていない。段の順序と細かさの比が決まらないので、格子収束指標を求めない。
+
+主な原因
+    倍率を記録しない版の IgnisYeet で作った出力先である。
+
+対処
+    この段を ``ignisyeet aero --force`` で作り直す。
+
+関連
+    :ref:`sec-cfd-size-factor`
+
+.. _IY-F142:
+
+IY-F142
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-F142]: cfd-gci: the directory <DIR> is given twice; every level needs its own output directory
+
+意味
+    同じディレクトリを 2 回渡した。同じ段を 2 回数えても、別の段にはならない。
+
+主な原因
+    コマンドのディレクトリの書き間違い。
+
+対処
+    段ごとの出力先を一つずつ渡す。
+
+関連
+    :ref:`sec-cfd-gci-run`
+
+.. _IY-F143:
+
+IY-F143
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-F143]: cfd-gci: <file> has no column `<name>`
+
+意味
+    ``cfd_cases.csv`` または ``cfd_report.json`` を読めない。列がない、行の欄の数が見出しと合わない、数値が読めない、JSON として正しくない、のいずれかである。
+
+主な原因
+    ファイルが途中で切れている、手で編集された、または別の形式である。
+
+対処
+    その段を ``ignisyeet aero --force`` で作り直す。
+
+関連
+    :ref:`sec-cfd-gci-run`
+
+.. _IY-F144:
+
+IY-F144
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    ignisyeet: INCOMPLETE RESULTS: [IY-F144] cfd-gci: the GCI of <n> of <N> quantities was not computed (<k> computed); the gate that failed is in the result column, the numbers are in the CSV and JSON (exit status 3)
+
+意味
+    格子収束指標を求められない量がある（終了コード 3）。適用条件（G1 から G6）のどれかが満たされなかったか、確かめるための情報が出力先になかった。表の ``result`` の欄に、量ごとに、満たされなかった条件が出る。段が 3 つに満たないときは ``no GCI was computed: …`` の形で、その理由が出る。
+
+主な原因
+    ケースが収束していない。反復の不確かさが差に比べて大きい。差が単調に小さくならない。観測された次数が範囲外である。メッシュが相似でない。
+
+対処
+    ``result`` の欄の条件を読む。それぞれの意味と対処は :ref:`sec-cfd-gci` の表にある。求められない量は、段を変えるか反復を増やして作り直す。
+
+関連
+    :ref:`sec-cfd-gci`
+
 .. _IY-F501:
 
 IY-F501
@@ -2540,3 +2655,95 @@ IY-F528
 
 関連
     :ref:`sec-cfd-int-classification`
+
+.. _IY-F540:
+
+IY-F540
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F540]: refinement ratio <name> = <r> is below 1.3: Celik et al. recommend a ratio of at least 1.3 for an observed order to be reliable
+
+意味
+    隣り合う 2 つの段の細かさの比が 1.3 を下回る。1.1 以上なので格子収束指標は求めるが、差が小さく、反復の誤差や丸めの影響を受けやすいので、観測された次数の信頼性が下がる。
+
+主な原因
+    段の倍率を、セル数が約 2 倍ずつ増える :math:`2^{-1/3}`\ （比 1.26）にした。
+
+対処
+    比が 1.3 以上になるように、段の倍率の間隔を広げる。
+
+関連
+    :ref:`sec-cfd-gci-run`
+
+.. _IY-F541:
+
+IY-F541
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F541]: observed order <p> (<nominal|measured> ratios) differs from the formal order 2 by more than 1
+
+意味
+    観測された次数が 0.5 から 3 の範囲内にあるが、スキームの形式的な次数 2 から 1 を超えて離れている（1 未満）。格子収束指標は求めるが、解が漸近範囲に入っていないか、誤差に離散化以外の成分がある可能性がある。
+
+主な原因
+    衝撃波や特異点の近くの量。壁面の薄い領域に支配される量。
+
+対処
+    次数が小さい量の GCI は大きめに出る。さらに細かい段を加えて、漸近範囲の確認（G7）を行う。
+
+関連
+    :ref:`sec-cfd-gci`
+
+.. _IY-F542:
+
+IY-F542
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F542]: the prism layer band (0..T) is <x> % off the nominal ratio <r> between <DIR> and <DIR>: it is known not to follow size_factor exactly
+
+意味
+    プリズム層の中のセルの大きさの中央値の比が、公称の比から 5 % を超えて外れている。層の外側の帯がそろっていれば、相似の条件（G3）は満たされるとして続ける。
+
+主な原因
+    フィンの縁の細い帯と、厚さが形状で制限された柱が、倍率ほど細かくならない。
+
+対処
+    対応は不要である。層の中の細かさが段で異なることを承知して結果を読む。
+
+関連
+    :ref:`sec-cfd-size-factor`
+
+.. _IY-F543:
+
+IY-F543
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F543]: asymptotic range not tested: the series has fewer than 4 levels, so the GCI rests on the assumption that the levels are in the asymptotic range
+
+意味
+    段が 3 つなので、漸近範囲の条件（G7）を確かめていない。求めた格子収束指標には「asymptotic range not tested」の印が付く。3 つの段だけでは、GCI の比は必ず 1 になり、何も確かめられない。
+
+主な原因
+    3 つの段だけで実行した。
+
+対処
+    4 つ以上の段で実行すると、隣り合う 2 組の次数と GCI を比べて漸近範囲を確かめる。
+
+関連
+    :ref:`sec-cfd-gci`

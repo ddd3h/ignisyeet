@@ -100,7 +100,8 @@ fn level_dir(root: &Path, name: &str, s: &Spec) -> PathBuf {
         report["family_hash"] = json!(hash);
     }
     if s.per_mach {
-        report["mach_meshes"] = json!([{"mach": 2.0, "dir": "mesh-M2.000", "stats": stats}]);
+        report["mach_meshes"] =
+            json!([{"mach": 2.0, "mesh_hash": "0123456789abcdef", "nodes": s.cells / 5, "cells": s.cells, "cached": false, "stats": stats}]);
         // the report's own mesh_stats: the mesh of another Mach number, not similar across the levels
         let mut other = json!({"nodes": 10, "cells": 123, "size_bands": [{"name": "0.01L", "from_m": 0.0, "to_m": 0.003, "cells": 1, "median_m": 1.0e-3}]});
         if s.with_size_factor {
@@ -120,7 +121,7 @@ fn level_dir(root: &Path, name: &str, s: &Spec) -> PathBuf {
     write(&dir.join("cfd_report.json"), serde_json::to_string_pretty(&report).unwrap());
     write(&dir.join("aero_table.json"), json!({"ref_area": 7.0e-4, "ref_diameter": 0.03, "length": 0.3, "moment_ref": "nose_tip"}).to_string());
     let work = dir.join("cfd");
-    let mesh_dir = if s.per_mach { "mesh-M2.000" } else { "mesh" };
+    let mesh_dir = if s.per_mach { "mesh-M2" } else { "mesh" };
     write(&work.join(mesh_dir).join("mesh_stats.json"), stats.to_string());
     write(
         &work.join(mesh_dir).join("params.json"),
@@ -436,7 +437,7 @@ fn scale_bands(dir: &Path, factor: f64) {
             b["median_m"] = json!(m * factor);
         }
     };
-    edit_json(&dir.join("cfd").join("mesh-M2.000").join("mesh_stats.json"), scale);
+    edit_json(&dir.join("cfd").join("mesh-M2").join("mesh_stats.json"), scale);
     edit_json(&dir.join("cfd_report.json"), |r| scale(&mut r["mach_meshes"][0]["stats"]));
 }
 
@@ -459,15 +460,7 @@ fn one_mesh_per_mach_number_is_judged_on_the_mesh_of_its_mach_number() {
     assert!(g3["detail"].as_str().unwrap().starts_with("M 2: "), "{g3}");
     // only the report: no mesh directories
     for d in &dirs {
-        std::fs::remove_dir_all(d.join("cfd").join("mesh-M2.000")).unwrap();
-    }
-    let o = run_with(&paths, &[]);
-    assert_eq!(o.status.code(), Some(0), "{}", text(&o).0);
-    // the report names the mesh directory and not the Mach number
-    for d in &dirs {
-        edit_json(&d.join("cfd_report.json"), |r| {
-            r["mach_meshes"][0].as_object_mut().unwrap().remove("mach");
-        });
+        std::fs::remove_dir_all(d.join("cfd").join("mesh-M2")).unwrap();
     }
     let o = run_with(&paths, &[]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o).0);

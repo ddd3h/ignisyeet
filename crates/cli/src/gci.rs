@@ -171,9 +171,12 @@ fn read_cases(path: &Path) -> Result<Vec<CaseRow>> {
 /// directories.
 fn find_workdir(dir: &Path) -> Option<PathBuf> {
     let looks_like = |d: &Path| {
-        d.join("mesh").join("params.json").exists()
-            || std::fs::read_dir(d)
-                .is_ok_and(|rd| rd.flatten().any(|e| e.path().is_dir() && (e.path().join("done.json").exists() || e.path().join("case.cfg").exists())))
+        std::fs::read_dir(d).is_ok_and(|rd| {
+            rd.flatten().any(|e| {
+                let (p, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+                p.is_dir() && (p.join("done.json").exists() || p.join("case.cfg").exists() || (name.starts_with("mesh") && p.join("params.json").exists()))
+            })
+        })
     };
     let default = dir.join("cfd");
     if default.is_dir() && looks_like(&default) {
@@ -264,14 +267,9 @@ fn mach_key(m: f64) -> i64 {
     (m * 1e6).round() as i64
 }
 
-/// The Mach number of a mesh directory `mesh-M<mach>`.
+/// The Mach number of a mesh directory `mesh-M<mach>` (`cfd::mesh::mesh_slot`: the Mach number in its shortest decimal form).
 fn mach_of_mesh_dir(name: &str) -> Option<f64> {
-    name.rsplit('/').next()?.strip_prefix("mesh-M")?.parse::<f64>().ok().filter(|m| m.is_finite())
-}
-
-/// The Mach number of an entry of `mach_meshes` of the report: its `mach`, else the name of its mesh directory.
-fn entry_mach(e: &Value) -> Option<f64> {
-    json_f64(e, "mach").or_else(|| ["dir", "name", "mesh", "path"].iter().find_map(|k| e.get(*k).and_then(Value::as_str).and_then(mach_of_mesh_dir)))
+    name.strip_prefix("mesh-M")?.parse::<f64>().ok().filter(|m| m.is_finite())
 }
 
 fn read_level(dir: &Path) -> Result<Level> {
@@ -279,9 +277,10 @@ fn read_level(dir: &Path) -> Result<Level> {
     let report = read_json(&dir.join(REPORT_JSON))?;
     let sidecar = std::fs::read_to_string(dir.join("aero_table.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let workdir = find_workdir(dir);
-    // The mesh statistics: the files of the mesh directories (they hold the bands), else the report. A run with one mesh per Mach
-    // number (RANS) has `mesh-M<mach>/` directories and `mach_meshes` in the report, and its top-level `mesh_stats` describes one
-    // of them only; the single mesh of other runs is `mesh/`.
+    // The mesh statistics: the files of the mesh directories (they hold the bands), else the report. A RANS run has one mesh per
+    // Mach number: `mesh-M<mach>/` directories and `mach_meshes` in the report (`CfdReport::mach_meshes`: `mach`, `mesh_hash`,
+    // `nodes`, `cells`, `cached`, `stats`), and its top-level `mesh_stats` describes the mesh of the largest Mach number only. The
+    // single mesh of an Euler run is `mesh/`.
     let read_stats = |p: PathBuf| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let single_file = workdir.as_ref().and_then(|w| read_stats(w.join("mesh").join("mesh_stats.json")));
     let from_report = report.get("mesh_stats").filter(|v| v.is_object()).cloned();
@@ -295,8 +294,13 @@ fn read_level(dir: &Path) -> Result<Level> {
         }
     }
     for e in report.get("mach_meshes").and_then(Value::as_array).into_iter().flatten() {
-        if let (Some(m), Some(st)) = (entry_mach(e), e.get("stats").filter(|v| v.is_object())) {
-            per_mach.entry(mach_key(m)).or_insert((m, Vec::new())).1.push(st.clone());
+        if let (Some(m), Some(st)) = (json_f64(e, "mach"), e.get("stats").filter(|v| v.is_object())) {
+            // the cell count of the entry is the one of the mesh (the same as `stats.cells`)
+            let mut st = st.clone();
+            if let (Some(c), Some(o)) = (e.get("cells").and_then(Value::as_u64), st.as_object_mut()) {
+                o.entry("cells").or_insert(Value::from(c));
+            }
+            per_mach.entry(mach_key(m)).or_insert((m, Vec::new())).1.push(st);
         }
     }
     let all_stats: Vec<&Value> = per_mach.values().flat_map(|(_, v)| v.iter()).chain(single_file.iter()).chain(from_report.iter()).collect();
@@ -874,6 +878,82 @@ fn json_value(a: &Assessment) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The report and the mesh directories of a RANS run with one mesh per Mach number, written by the types of the cfd crate
+    /// (`CfdReport`, `MachMesh`, `cfd::mesh::mesh_slot`), are read as the run writes them.
+    #[test]
+    fn the_report_of_a_rans_run_with_one_mesh_per_mach_number_is_read_as_the_run_writes_it() {
+        use crate::test_tmp::TempDir;
+        let td = TempDir::new("gci_unit_permach");
+        let band = |name: &str, from: f64, to: Option<f64>, median: f64| cfd::size_bands::SizeBand {
+            name: name.into(),
+            from_m: from,
+            to_m: to,
+            cells: 10,
+            median_m: Some(median),
+            p90_m: Some(2.0 * median),
+        };
+        let stats = |cells: usize, k: f64| cfd::mesh::MeshStats {
+            nodes: cells / 5,
+            cells,
+            size_factor: 0.794,
+            bl_layers: 42,
+            size_bands: vec![
+                band("0..T", 0.0, Some(0.005), 2.0e-4 * k),
+                band("T..0.1L", 0.005, Some(0.03), 1.0e-3 * k),
+                band("0.1L..L", 0.03, None, 6.0e-3 * k),
+            ],
+            ..Default::default()
+        };
+        let machs = [(1.293, 500usize, 1.25), (1.832, 900, 1.0)];
+        let report = cfd::CfdReport {
+            family_hash: Some("00aa11bb22cc33dd".into()),
+            mesh_nodes: 180,
+            mesh_cells: 900,
+            mesh_stats: Some(stats(900, 1.0)),
+            mach_meshes: machs
+                .iter()
+                .map(|&(mach, cells, k)| cfd::MachMesh { mach, mesh_hash: format!("h{cells}"), nodes: cells / 5, cells, cached: false, stats: stats(cells, k) })
+                .collect(),
+            ..Default::default()
+        };
+        std::fs::write(td.join("cfd_report.json"), serde_json::to_string_pretty(&report).unwrap()).unwrap();
+        std::fs::write(td.join("cfd_cases.csv"), "mach,alpha_deg,status,cn_raw,ca_cfd,nose_moment_raw,xcp_raw_m\n1.832,2,converged,0.4,0.27,0.09,0.23\n")
+            .unwrap();
+        for &(mach, cells, k) in &machs {
+            let d = td.join("cfd").join(cfd::mesh::mesh_slot(cfd::FlowModel::Rans, mach));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("mesh_stats.json"), serde_json::to_string(&stats(cells, k)).unwrap()).unwrap();
+            std::fs::write(
+                d.join("params.json"),
+                r#"{"farfield_radius": 6.0, "center_x": 0.15, "length": 0.3, "domain": "half", "kind": "cad", "symmetry": true}"#,
+            )
+            .unwrap();
+        }
+        // from the mesh directories and the report
+        let l = read_level(&td).unwrap();
+        assert_eq!(l.info.size_factor, 0.794);
+        assert_eq!(l.info.cells, 900, "the top-level mesh_stats is the mesh of the largest Mach number");
+        let seen: Vec<(f64, u64, usize)> = l.info.mach_meshes.iter().map(|m| (m.mach, m.cells, m.bands.len())).collect();
+        assert_eq!(seen, [(1.293, 500, 3), (1.832, 900, 3)]);
+        assert_eq!(l.info.mesh_for(Some(1.293)).1[1].median_m, Some(1.25e-3));
+        assert_eq!(
+            l.info.problem.far_field.as_ref().map(|m| m.keys().cloned().collect::<Vec<_>>()),
+            Some(vec!["mesh-M1.293".to_string(), "mesh-M1.832".to_string()])
+        );
+        assert_eq!(l.info.problem.family_hash.as_deref(), Some("00aa11bb22cc33dd"));
+        // from the report alone
+        std::fs::remove_dir_all(td.join("cfd").join("mesh-M1.293")).unwrap();
+        std::fs::remove_dir_all(td.join("cfd").join("mesh-M1.832")).unwrap();
+        let l = read_level(&td).unwrap();
+        let seen: Vec<(f64, u64, usize)> = l.info.mach_meshes.iter().map(|m| (m.mach, m.cells, m.bands.len())).collect();
+        assert_eq!(seen, [(1.293, 500, 3), (1.832, 900, 3)]);
+        // an Euler report has no per-Mach list
+        let euler = cfd::CfdReport { mesh_cells: 900, mesh_stats: Some(stats(900, 1.0)), ..Default::default() };
+        std::fs::write(td.join("cfd_report.json"), serde_json::to_string_pretty(&euler).unwrap()).unwrap();
+        let l = read_level(&td).unwrap();
+        assert!(l.info.mach_meshes.is_empty() && l.info.cells == 900 && l.info.bands.len() == 3);
+    }
 
     #[test]
     fn the_solver_digest_ignores_the_warm_start_lines_and_comments() {

@@ -314,6 +314,15 @@ fn another_configuration_hash_is_a_different_problem_and_a_missing_one_falls_bac
     let (out, _) = text(&o);
     assert_eq!(o.status.code(), Some(3), "{out}");
     assert!(out.contains("the solver settings of") && out.contains("differs"), "{out}");
+    // with a configuration hash that agrees, the SU2 configuration of a case is not compared (how a case ran is G4's)
+    let td4 = TempDir::new("gci_cfg_hash");
+    let dirs = family(&td4, |i, s| {
+        if i == 1 {
+            s.mach_cfg = "MACH_NUMBER= 2.100000";
+        }
+    });
+    let o = run(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>());
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o).0);
 }
 
 #[test]

@@ -519,10 +519,17 @@ pub fn gate_same_problem(levels: &[&LevelInfo]) -> GateResult {
     };
     // far field
     let far_state = compare_all(levels, |l| l.problem.far_field.as_ref(), "the far field (radius, centre, shape)", &mut fails);
-    // solver settings and table descriptors (the substitute of the hash)
-    let settings_state = compare_all(levels, |l| l.problem.solver_settings.as_ref(), "the solver settings", &mut fails);
-    let descr_state =
-        compare_all(levels, |l| l.problem.descriptors.as_ref(), "the table descriptors (alpha mode, domain, symmetry, reference dimensions)", &mut fails);
+    // Solver settings and table descriptors replace the hash where none is recorded. With a hash that agrees they are not compared:
+    // the configuration is the same, and what the SU2 configuration of a case holds beyond it (a retry with conservative CFL
+    // limits, a case that left no configuration) is a property of how that case ran, which G4 judges.
+    let (settings_state, descr_state) = if hash_state == Verdict::NotTested {
+        (
+            compare_all(levels, |l| l.problem.solver_settings.as_ref(), "the solver settings", &mut fails),
+            compare_all(levels, |l| l.problem.descriptors.as_ref(), "the table descriptors (alpha mode, domain, symmetry, reference dimensions)", &mut fails),
+        )
+    } else {
+        (Verdict::NotTested, Verdict::NotTested)
+    };
     if !fails.is_empty() {
         return GateResult::fail(Gate::G2, "different_problem", format!("not the same problem: {}", fails.join("; ")));
     }
@@ -1565,7 +1572,26 @@ mod tests {
         levels[2].problem.family_hash = Some("other".into());
         only_gate_fails(&assess_study(levels, q, &GciCriteria::default()), Gate::G2, "different_problem");
         let (mut levels, q) = good_study(3);
+        // without a hash the settings of the cases decide
+        levels.iter_mut().for_each(|l| l.problem.family_hash = None);
         levels[2].problem.solver_settings.as_mut().unwrap().insert("m2.000_a02.00".into(), "d2".into());
+        only_gate_fails(&assess_study(levels, q, &GciCriteria::default()), Gate::G2, "different_problem");
+    }
+
+    #[test]
+    fn with_a_hash_that_agrees_the_settings_of_a_case_are_not_compared() {
+        // a retry with conservative limits, or a case that left no configuration, changes the digests of one level only
+        let (mut levels, q) = good_study(3);
+        levels[2].problem.solver_settings.as_mut().unwrap().insert("m2.000_a02.00".into(), "d2".into());
+        levels[1].problem.solver_settings = None;
+        levels[0].problem.descriptors = Some("other".into());
+        let a = assess_study(levels, q, &GciCriteria::default());
+        let g2 = first_row(&a).triplet.gate(Gate::G2).clone();
+        assert!(g2.passed() && g2.detail.contains("hash"), "{g2:?}");
+        assert!(first_row(&a).triplet.computed, "{}", first_row(&a).triplet.status());
+        // the cases and the far field are compared whatever the hash says
+        let (mut levels, q) = good_study(3);
+        levels[1].problem.far_field = Some([("mesh".to_string(), "r=4".to_string())].into_iter().collect());
         only_gate_fails(&assess_study(levels, q, &GciCriteria::default()), Gate::G2, "different_problem");
     }
 

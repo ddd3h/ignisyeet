@@ -193,13 +193,18 @@ fn digest(text: &str) -> String {
     format!("{h:016x}")
 }
 
-/// The SU2 configuration of a case without the lines that follow the warm-start chain and the mesh file.
+/// The SU2 configuration of a case without the lines that follow the warm-start chain (restart), the mesh file and the CFL
+/// limits of a retry (`CFL_NUMBER`, the configured CFL, stays).
 fn solver_digest(cfg_text: &str) -> String {
     let keep: Vec<&str> = cfg_text
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('%'))
-        .filter(|l| !["RESTART_SOL", "SOLUTION_FILENAME", "MESH_FILENAME"].iter().any(|k| l.starts_with(&format!("{k}=")) || l.starts_with(&format!("{k} ="))))
+        .filter(|l| {
+            !["RESTART_SOL", "SOLUTION_FILENAME", "MESH_FILENAME", "CFL_ADAPT_PARAM", "CFL_REDUCTION_TURB"]
+                .iter()
+                .any(|k| l.starts_with(&format!("{k}=")) || l.starts_with(&format!("{k} =")))
+        })
         .collect();
     digest(&keep.join("\n"))
 }

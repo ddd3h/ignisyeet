@@ -68,14 +68,14 @@ manifold3d の行は ``surface = "stl"`` のときだけ検査される。
 このメッシュは本番の計算にも使われる。
 
 RANS は Mach 数ごとにメッシュを作る（:ref:`sec-cfd-prism-per-mach`）。
-``--mesh`` が作って表示するのは、そのうち最大の Mach 数のメッシュである。最初の層が最も薄く、層の数もセル数も最大で、計算で最も重い。
+``--mesh`` が作って表示するのは、そのうち最大の Mach 数のメッシュである。最初の層が最も薄く、層の数が最大で、これまでの例では節点数も最大である。
 続けて、すべての Mach 数の最初の層の高さと層の数が、メッシュを作らずに計算して並べられる。
 ほかの Mach 数のメッシュは ``aero`` が作る。``examples/sample_rans.toml`` の表示は次のようになる。
 
 .. code-block:: text
 
    Mesh …/out_rans/cfd/mesh-M2/mesh.su2 (built): 735366 nodes, 1676105 cells, 25804 wall triangles, 25.0s
-     RANS: a run builds one mesh per Mach number (in <workdir>/mesh-M<mach>/); the mesh above is that of M = 2, the heaviest. First layer of each:
+     RANS: a run builds one mesh per Mach number (in <workdir>/mesh-M<mach>/); the mesh above is that of M = 2, the largest. First layer of each:
        M = 0.3: first height 3.15e-6 m, 40 prism layers
        M = 0.8: first height 1.30e-6 m, 45 prism layers
        M = 1.2: first height 9.05e-7 m, 47 prism layers

@@ -127,7 +127,7 @@ pub struct CfdReport {
     pub wall_seconds: f64,
     /// Nodes, cells and statistics of the mesh (`mesh_stats.json`: refinement level, quality (SICN, size jump at the layer
     /// top) and the cell size by distance from the wall). RANS holds one mesh per Mach number (`mach_meshes`); these
-    /// fields describe the one of the largest Mach number, the heaviest.
+    /// fields describe the one of the largest Mach number.
     pub mesh_nodes: usize,
     pub mesh_cells: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -513,8 +513,8 @@ fn ensure_mesh_any(
 
 /// Surface export and volume meshing of the reference mesh only (`cfd-check --mesh`): the mesh of the largest Mach number
 /// of `cfd.machs` for RANS (a run builds one mesh per Mach number, [`mesh::mesh_machs`]; the largest has the thinnest first
-/// layer and the most layers, so it is the heaviest), the mesh of the run for Euler. [`mesh_for_mach`] builds the mesh of a
-/// given Mach number.
+/// layer and the most layers, and in practice the most nodes, but a run plans on the largest estimate of all its meshes,
+/// [`plan_resources_meshes`]), the mesh of the run for Euler. [`mesh_for_mach`] builds the mesh of a given Mach number.
 pub fn mesh_only(
     geom: &Geometry,
     cfd: &CfdOptions,
@@ -582,7 +582,7 @@ pub fn rans_mesh_notes(heights: &[(f64, f64, usize)], shown: f64) -> Vec<String>
         return Vec::new();
     }
     let mut lines = vec![format!(
-        "  RANS: a run builds one mesh per Mach number (in <workdir>/mesh-M<mach>/); the mesh above is that of M = {shown}, the heaviest. First layer of each:"
+        "  RANS: a run builds one mesh per Mach number (in <workdir>/mesh-M<mach>/); the mesh above is that of M = {shown}, the largest. First layer of each:"
     )];
     lines.extend(heights.iter().map(|&(m, h, n)| format!("    M = {m}: first height {h:.2e} m, {n} prism layers")));
     lines
@@ -973,7 +973,7 @@ mod tests {
         // The lines under the reference mesh of `cfd-check --mesh`: only for a run of several Mach numbers.
         let notes = rans_mesh_notes(&[(1.077, 8.48e-7, 40), (1.832, 5.26e-7, 42), (4.3, 2.44e-7, 45)], 4.3);
         assert_eq!(notes.len(), 4);
-        assert!(notes[0].contains("one mesh per Mach number") && notes[0].contains("M = 4.3, the heaviest"), "{notes:?}");
+        assert!(notes[0].contains("one mesh per Mach number") && notes[0].contains("M = 4.3, the largest"), "{notes:?}");
         assert_eq!(notes[2], "    M = 1.832: first height 5.26e-7 m, 42 prism layers");
         assert!(rans_mesh_notes(&[(1.832, 5.26e-7, 42)], 1.832).is_empty() && rans_mesh_notes(&[], 1.0).is_empty());
     }

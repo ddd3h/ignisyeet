@@ -44,6 +44,11 @@
 //!
 //! # RANS
 //!
+//! Every Mach number has its own mesh (the prism layer follows its freestream, see [`crate::mesh`]); the cases of a Mach
+//! number read that mesh ([`RunSetup::mesh_for`]) and the input hash of a case holds the hash of that mesh. A restart
+//! file therefore never meets a mesh other than the one it was written on: the warm-start chains below stay within one
+//! Mach number.
+//!
 //! A cold case runs the first-order startup and then the second-order stage in its directory (see `su2cfg`); a
 //! warm start (alpha and beta chains of one Mach number; every Mach number starts cold, see
 //! [`crate::case::warm_start_source_for`]) runs the second-order stage only, from the neighbour's restart file,
@@ -128,18 +133,40 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+/// A mesh of the run and the Mach number it belongs to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshRef {
+    /// The Mach number of a RANS mesh (one mesh per Mach number); `None` for the mesh that serves every case (Euler).
+    pub mach: Option<f64>,
+    pub hash: String,
+    pub file: PathBuf,
+}
+
 /// Everything the runner needs.
 pub struct RunSetup<'a> {
     pub opt: &'a CfdOptions,
     pub dims: RefDims,
     pub atm: Atmosphere,
-    pub mesh_hash: String,
-    pub mesh_file: PathBuf,
+    /// The meshes of the run: one per Mach number for RANS, a single one without a Mach number for Euler. The cases of a
+    /// Mach number read its mesh ([`RunSetup::mesh_for`]) and nothing else.
+    pub meshes: Vec<MeshRef>,
     pub work: PathBuf,
     /// MPI ranks per case and concurrent cases (resolved by [`crate::plan_resources`]).
     pub ranks: usize,
     pub parallel: usize,
     pub tools: &'a ToolReport,
+}
+
+impl RunSetup<'_> {
+    /// The mesh the cases of the Mach number `mach` run on: the mesh made for that Mach number, else the one mesh of the
+    /// run. A case never reads the mesh of another Mach number.
+    pub fn mesh_for(&self, mach: f64) -> &MeshRef {
+        self.meshes
+            .iter()
+            .find(|m| m.mach == Some(mach))
+            .or_else(|| self.meshes.iter().find(|m| m.mach.is_none()))
+            .unwrap_or_else(|| panic!("the run has no mesh for M = {mach}"))
+    }
 }
 
 /// Result of one case of the matrix.
@@ -284,7 +311,7 @@ fn base_config(setup: &RunSetup, spec: &CaseSpec) -> String {
         spec,
         &setup.dims,
         &setup.atm,
-        &CaseFiles { mesh: setup.mesh_file.display().to_string(), restart_from: None, stage: Stage::Final, conservative: false },
+        &CaseFiles { mesh: setup.mesh_for(spec.mach).file.display().to_string(), restart_from: None, stage: Stage::Final, conservative: false },
     )
 }
 
@@ -657,9 +684,9 @@ pub fn rans_verdict(h: &History, reference: ResidualPeak, window: usize, kind: S
     ))
 }
 
-/// Body length / reference length: the body length from the mesh parameters (`params.json` next to the mesh).
-fn length_ratio(setup: &RunSetup) -> f64 {
-    let p = setup.mesh_file.with_file_name("params.json");
+/// Body length / reference length: the body length from the mesh parameters (`params.json` next to the mesh of `mach`).
+fn length_ratio(setup: &RunSetup, mach: f64) -> f64 {
+    let p = setup.mesh_for(mach).file.with_file_name("params.json");
     std::fs::read_to_string(p)
         .ok()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
@@ -696,7 +723,7 @@ fn assess_failed(setup: &RunSetup, spec: &CaseSpec) -> Classification {
         (None, None) => return Classification::unknown("SU2 wrote no history"),
     };
     let aborted = su2_aborted_on_divergence(&dir.join(log));
-    classify(&h, h.rows.len(), &assessed_run(setup, spec, length_ratio(setup), reference, aborted), &Criteria::default())
+    classify(&h, h.rows.len(), &assessed_run(setup, spec, length_ratio(setup, spec.mach), reference, aborted), &Criteria::default())
 }
 
 /// Whether an SU2 restart file carries the SA variable (an Euler restart cannot seed a RANS case).
@@ -763,9 +790,9 @@ pub fn killing_signal(status: &std::process::ExitStatus, log: &str) -> Option<i3
     })
 }
 
-/// Estimated memory of one case [bytes] from the mesh statistics next to the mesh (`mesh_stats.json`).
-fn case_memory_estimate(setup: &RunSetup) -> Option<u64> {
-    let t = std::fs::read_to_string(setup.mesh_file.with_file_name("mesh_stats.json")).ok()?;
+/// Estimated memory of one case at `mach` [bytes] from the statistics of its mesh (`mesh_stats.json` next to the mesh).
+fn case_memory_estimate(setup: &RunSetup, mach: f64) -> Option<u64> {
+    let t = std::fs::read_to_string(setup.mesh_for(mach).file.with_file_name("mesh_stats.json")).ok()?;
     let v: serde_json::Value = serde_json::from_str(&t).ok()?;
     let cells = v.get("cells")?.as_u64()? as usize;
     let nodes = v.get("nodes").and_then(|n| n.as_u64()).unwrap_or(0) as usize;
@@ -774,14 +801,14 @@ fn case_memory_estimate(setup: &RunSetup) -> Option<u64> {
 
 /// Failure reason of an SU2 run that exited unsuccessfully (`what`: "SU2" or "SU2 (first-order startup)"). A kill by a
 /// signal is named, SIGKILL with the out-of-memory hint.
-fn exit_message(setup: &RunSetup, what: &str, st: &std::process::ExitStatus, log: &Path) -> String {
+fn exit_message(setup: &RunSetup, mach: f64, what: &str, st: &std::process::ExitStatus, log: &Path) -> String {
     let text = std::fs::read_to_string(log).unwrap_or_default();
     let name = log.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
     match killing_signal(st, &text) {
         Some(9) => format!(
             "[IY-F120] {what} was killed by signal 9 (SIGKILL; most likely out of memory: about {} per case with {} ranks and {} concurrent cases; \
              lower parallel_cases or ranks_per_case); end of {name}:\n{}",
-            case_memory_estimate(setup).map_or("? GB".to_string(), |b| format!("{:.1} GB", b as f64 / 1e9)),
+            case_memory_estimate(setup, mach).map_or("? GB".to_string(), |b| format!("{:.1} GB", b as f64 / 1e9)),
             setup.ranks,
             setup.parallel,
             tail(log, 8)
@@ -824,7 +851,7 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
     let kind = StabilityKind::of(&spec);
     let fail = |msg: String| CaseOutcome { spec, result: None, error: Some(msg), cached: false, warm: warm_flag, assessment: Classification::default() };
     let files = CaseFiles {
-        mesh: setup.mesh_file.display().to_string(),
+        mesh: setup.mesh_for(spec.mach).file.display().to_string(),
         restart_from: warm.map(|w| restart_path(&dir, &w.restart)),
         stage: Stage::Final,
         conservative: false,
@@ -833,7 +860,7 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
     let deadline = (setup.opt.timeout_minutes > 0.0).then(|| t0 + Duration::from_secs_f64(setup.opt.timeout_minutes * 60.0));
     let min_drop = 3.0;
     let minval = setup.opt.residual_minval();
-    let ratio = length_ratio(setup);
+    let ratio = length_ratio(setup, spec.mach);
     let budget = setup.opt.iterations;
     // SU2 runs to a floor far below the target (see `su2cfg`); the runner stops it, after its next periodic output
     // (the restart file of the warm starts), when
@@ -864,7 +891,7 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
     let log = dir.join("su2.log");
     if let Some(st) = run.status {
         if !st.success() {
-            return Ok(fail(exit_message(setup, "SU2", &st, &log)));
+            return Ok(fail(exit_message(setup, spec.mach, "SU2", &st, &log)));
         }
     }
     note_multigrid(setup.opt, &log);
@@ -947,8 +974,8 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
     let dir = spec.dir(&setup.work);
     let opt = setup.opt;
     let kind = StabilityKind::of(&spec);
-    let ratio = length_ratio(setup);
-    let mesh = setup.mesh_file.display().to_string();
+    let ratio = length_ratio(setup, spec.mach);
+    let mesh = setup.mesh_for(spec.mach).file.display().to_string();
     let t0 = Instant::now();
     let deadline = (opt.timeout_minutes > 0.0).then(|| t0 + Duration::from_secs_f64(opt.timeout_minutes * 60.0));
     // Cold-start peaks of all equations along the warm chain (only the classification uses them).
@@ -1001,7 +1028,7 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
                     return Ok(fail(format!("[IY-F114] the first-order startup diverged twice (the second time with conservative settings): {why}")));
                 }
                 if let Some(st) = run.status.filter(|s| !s.success()) {
-                    return Ok(fail(exit_message(setup, "SU2 (first-order startup)", &st, &log)));
+                    return Ok(fail(exit_message(setup, spec.mach, "SU2 (first-order startup)", &st, &log)));
                 }
                 if run.timed_out {
                     return Ok(fail("[IY-F119] not converged (timeout during the first-order startup)".into()));
@@ -1072,7 +1099,7 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             return Ok(fail(format!("[IY-F118] diverged twice (the second time with conservative settings): {why}")));
         }
         if let Some(st) = run.status.filter(|s| !s.success()) {
-            let msg = exit_message(setup, "SU2", &st, &log);
+            let msg = exit_message(setup, spec.mach, "SU2", &st, &log);
             if is_warm && !run.timed_out && killing_signal(&st, &std::fs::read_to_string(&log).unwrap_or_default()).is_none() {
                 retry(format!("SU2 exited with {st}"), &mut notes);
                 continue;
@@ -1185,7 +1212,7 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
     let n = cases.len();
     let _sig = SignalGuard::new();
     std::fs::create_dir_all(&setup.work)?;
-    let hashes: Vec<String> = cases.iter().map(|c| case_hash(&hash_text(setup, c), &setup.mesh_hash)).collect();
+    let hashes: Vec<String> = cases.iter().map(|c| case_hash(&hash_text(setup, c), &setup.mesh_for(c.mach).hash)).collect();
     let sources: Vec<Option<usize>> = (0..n).map(|i| warm_start_source_for(&cases, i, setup.opt.model != FlowModel::Rans)).collect();
     let mut outcomes: Vec<Option<CaseOutcome>> = vec![None; n];
     let mut state = vec![St::Pending; n];
@@ -1216,7 +1243,10 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
                     let Some(i) = (0..n).find(|&i| state[i] == St::Pending && sources[i].is_none_or(|s| state[s] == St::Finished)) else { break };
                     state[i] = St::Running;
                     running += 1;
+                    // A restart file is only read on the mesh it was written on (RANS: every Mach number has its own mesh and
+                    // its chains stay within the Mach number, so this never drops one; Euler shares one mesh).
                     let restart = sources[i]
+                        .filter(|&s| setup.mesh_for(cases[s].mach).hash == setup.mesh_for(cases[i].mach).hash)
                         .and_then(|s| {
                             outcomes[s].as_ref().and_then(|o| o.result.as_ref()).map(|r| (s, r.reference_peak, Reference::from_classification(&r.convergence)))
                         })
@@ -1514,8 +1544,7 @@ exit 0
                 opt: &self.opt,
                 dims: RefDims { length: 0.1, area: 0.0078 },
                 atm: AtmosphereModel::default().at(0.0),
-                mesh_hash: "mh".into(),
-                mesh_file: self.dir.join("mesh.su2"),
+                meshes: vec![MeshRef { mach: None, hash: "mh".into(), file: self.dir.join("mesh.su2") }],
                 work: self.dir.join("work"),
                 ranks: self.opt.ranks_per_case,
                 parallel: self.opt.parallel_cases,
@@ -1644,7 +1673,7 @@ exit 0
         assert_eq!(e.calls().len(), 7);
         assert!(!out[4].cached && out[3].cached);
         // A different mesh invalidates everything.
-        let setup = RunSetup { mesh_hash: "other".into(), ..e.setup() };
+        let setup = RunSetup { meshes: vec![MeshRef { hash: "other".into(), ..e.setup().meshes[0].clone() }], ..e.setup() };
         let n0 = e.calls().len();
         run_all(&setup, &|_| {}).unwrap();
         assert_eq!(e.calls().len(), n0 + 6);
@@ -1884,6 +1913,103 @@ exit 0
         let again = run_all(&e.setup(), &|_| {}).unwrap();
         assert_eq!(e.calls().len(), n0 + 2);
         assert!(!again[2].warm && again[2].result.as_ref().unwrap().reference_peak == Some(peak));
+    }
+
+    /// A RANS run with one mesh per Mach number: the mock SU2 reads a mesh file per Mach number.
+    fn per_mach_meshes(e: &Env, hashes: [&str; 2]) -> Vec<MeshRef> {
+        [(0.5, hashes[0]), (2.0, hashes[1])]
+            .iter()
+            .map(|&(m, h)| {
+                let file = e.dir.join(format!("mesh-M{m}/mesh.su2"));
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(&file, "x").unwrap();
+                MeshRef { mach: Some(m), hash: h.into(), file }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_mach_number_runs_on_its_own_mesh_and_a_changed_mesh_reruns_only_its_cases() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let e = env_rans("rans_meshes", "ok");
+        let setup = |hashes: [&str; 2]| RunSetup { meshes: per_mach_meshes(&e, hashes), ..e.setup() };
+        let out = run_all(&setup(["h05", "h20"]), &|_| {}).unwrap();
+        assert!(out.iter().all(|o| o.result.is_some()), "{out:?}");
+        // The SU2 input of a case names the mesh of its Mach number.
+        for o in &out {
+            let cfg = std::fs::read_to_string(o.spec.dir(&e.dir.join("work")).join("case.cfg")).unwrap();
+            let want = e.dir.join(format!("mesh-M{}/mesh.su2", o.spec.mach));
+            assert!(cfg.lines().any(|l| l == format!("MESH_FILENAME= {}", want.display())), "{} {cfg}", o.spec.dir_name());
+        }
+        // The input hash of a case holds the hash of its own mesh: a new mesh of M 0.5 reruns the three cases of M 0.5 only.
+        let n0 = e.calls().len();
+        let again = run_all(&setup(["h05", "h20"]), &|_| {}).unwrap();
+        assert!(again.iter().all(|o| o.cached) && e.calls().len() == n0);
+        let changed = run_all(&setup(["h05 remade", "h20"]), &|_| {}).unwrap();
+        assert_eq!(changed.iter().map(|o| o.cached).collect::<Vec<_>>(), vec![false, false, false, true, true, true]);
+        assert_eq!(e.calls().len(), n0 + 4, "one cold case (startup and final stage) and two warm ones");
+    }
+
+    #[test]
+    fn a_restart_file_is_never_read_on_another_mesh() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // Euler warm-starts alpha = 0 of a Mach number from the previous one. On one shared mesh it does.
+        let e = env("meshes_warm", "ok");
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        assert!(out[3].warm, "shared mesh: the next Mach number warm-starts");
+        // On a mesh of its own it starts cold: the restart file belongs to the mesh it was written on.
+        let split = RunSetup { meshes: per_mach_meshes(&e, ["h05", "h20"]), ..e.setup() };
+        let out = run_all(&split, &|_| {}).unwrap();
+        assert!(out.iter().all(|o| o.result.is_some()));
+        assert!(!out[0].warm && out[1].warm && out[2].warm && !out[3].warm && out[4].warm, "{:?}", out.iter().map(|o| o.warm).collect::<Vec<_>>());
+    }
+
+    /// The mesh and the SU2 input of the cases of a Mach number are a function of the geometry, the options and that Mach
+    /// number: M 1.832 alone and M 1.832 among {1.832, 2.375, 3.147} give the same mesh hash, slot, input text and case hash.
+    /// Built the way a run sets itself up (resolved options, a planned mesh per Mach number of `mesh_machs`, `hash_text`).
+    #[test]
+    fn the_mesh_and_the_su2_input_of_a_mach_number_do_not_depend_on_the_other_mach_numbers_of_the_run() {
+        let g = geom::extract(&geom::sample::SampleRocket::default().mesh(), &geom::ExtractOptions::default()).unwrap();
+        let atm = AtmosphereModel::default().at(0.0);
+        let tools = tools_with(Path::new("none"));
+        let spec = CaseSpec::new(1.832, 2.0);
+        // (mesh hash, mesh file, SU2 input of the final stage, of the startup stage, case hash) of `spec` in a run of `machs`.
+        let run = |machs: &[f64], work: &str| {
+            let opt = crate::resolve_options(
+                &g,
+                &CfdOptions { machs: machs.to_vec(), alphas_deg: vec![0.0, 2.0], alpha_mode: AlphaMode::Single, ..CfdOptions::rans() },
+            );
+            let work = PathBuf::from(work);
+            let plans: Vec<_> = crate::mesh::mesh_machs(&opt).iter().map(|&m| (m, crate::mesh::plan_mesh(&opt, &g, &atm, m, &work, 4))).collect();
+            let meshes = plans.iter().map(|(m, p)| MeshRef { mach: Some(*m), hash: p.hash.clone(), file: p.su2() }).collect();
+            let setup = RunSetup { opt: &opt, dims: crate::ref_dims(&g), atm, meshes, work: work.clone(), ranks: 4, parallel: 2, tools: &tools };
+            let mesh = setup.mesh_for(spec.mach).clone();
+            let files = CaseFiles { mesh: mesh.file.display().to_string(), restart_from: None, stage: Stage::Startup, conservative: false };
+            let startup = su2_config_case(&opt, &spec, &setup.dims, &atm, &files);
+            let text = hash_text(&setup, &spec);
+            let hash = case_hash(&text, &mesh.hash);
+            (mesh.hash, mesh.file, text, startup, hash)
+        };
+        let alone = run(&[1.832], "/w");
+        let three = run(&[1.832, 2.375, 3.147], "/w");
+        // The same workdir: everything is equal.
+        assert_eq!(alone.0, three.0, "mesh hash");
+        assert_eq!(alone.1, three.1, "mesh file");
+        assert!(alone.2 == three.2, "SU2 input of the final stage");
+        assert!(alone.3 == three.3, "SU2 input of the startup stage");
+        assert_eq!(alone.4, three.4, "case hash");
+        assert!(alone.1.ends_with("mesh-M1.832/mesh.su2") && alone.2.contains("MACH_NUMBER= 1.832000"), "{:?}", alone.1);
+        // Elsewhere, only the paths differ.
+        let other = run(&[1.832, 2.375, 3.147], "/elsewhere");
+        assert_eq!(alone.0, other.0);
+        assert_eq!(alone.2, other.2.replace("/elsewhere", "/w"));
+        assert_eq!(alone.3, other.3.replace("/elsewhere", "/w"));
+        // The next Mach number in the run has another mesh and another input.
+        let m2 = {
+            let opt = crate::resolve_options(&g, &CfdOptions { machs: vec![1.832, 2.375, 3.147], ..CfdOptions::rans() });
+            crate::mesh::plan_mesh(&opt, &g, &atm, 2.375, Path::new("/w"), 4).hash
+        };
+        assert_ne!(alone.0, m2);
     }
 
     #[test]

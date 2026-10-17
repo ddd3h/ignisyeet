@@ -29,10 +29,10 @@
 //!   of the half solid `y >= 0` (same size field as Euler). Columns along node normals: the most visible direction of
 //!   the incident wall triangles, in the plane on `y = 0`, smoothed where that keeps them visible and fanned out of
 //!   concave corners (the fin-body junction) like a fillet. Layer law ([`bl_layers`]): first height from
-//!   [`first_height`] for `yplus` at 5 % of the body length and the largest solved Mach number, growth ratio
+//!   [`first_height`] for `yplus` at 5 % of the body length and the Mach number of the mesh, growth ratio
 //!   [`BL_GROWTH`] until the last layer is [`BL_TOP`] `wall_size` (about the height of the tetrahedra outside, so the
 //!   size changes smoothly at the layer top), with fewer layers where that would be thicker than [`BL_DELTA_FACTOR`]
-//!   turbulent boundary layer thicknesses at the body end or [`BL_RADIUS_FRACTION`] of the body radius (the tetrahedra
+//!   turbulent boundary layer thicknesses at the body end (same Mach number) or [`BL_RADIUS_FRACTION`] of the body radius (the tetrahedra
 //!   then start from the last layer height and grow by 1.2 per row up to `wall_size`); 22 mm at wall_size 2.5 mm, 25 mm
 //!   (half the body radius) from 3 mm on for the sample rocket. Base columns are at most [`BL_BASE_FRACTION`] of the
 //!   base radius: behind the base they only resolve the reverse flow of the wake. Near the junction the columns are
@@ -49,7 +49,11 @@
 //!   about `y = 0`; `z_mirror_mesh` has no effect, and a fin layout that is not symmetric about `y = 0` is rejected. The
 //!   SICN quality covers the tetrahedra only.
 //!
-//! The mesh is cached below `<workdir>/mesh/` keyed by a hash of the geometry and the settings.
+//! The mesh is cached below `<workdir>/mesh/` keyed by a hash of the geometry and the settings. A RANS mesh is made
+//! for one Mach number, from the geometry, the mesh options and that Mach number only (the layer height follows its
+//! freestream, [`bl_params`]), and cached below `<workdir>/mesh-M<mach>/` ([`mesh_slot`]): a run of several Mach numbers
+//! holds one mesh per Mach number, and the mesh of a Mach number does not depend on the others in the run. Euler has no
+//! such rule and keeps one mesh for all Mach numbers.
 //!
 //! # Domain, markers and the z-mirrored mesh
 //!
@@ -83,7 +87,7 @@
 //! that passed is stored in `mesh_stats.json` (`bl_attempt`), with the layer-top size ratios `bl_top_ratio_p99` and
 //! `bl_top_ratio_max`.
 //!
-//! # Files below `<workdir>/mesh/`
+//! # Files below `<workdir>/mesh/` (RANS: `<workdir>/mesh-M<mach>/`, one directory per Mach number)
 //!
 //! `mesh.su2`, `params.json` (the settings the mesh was made with), `mesh.log` and `mesh_stats.json`: `nodes`, `cells`,
 //! `by_type`, `quality_sicn_min`, `quality_sicn_mean`, `cells_sicn_below_0.05` (tetrahedra only for a RANS mesh),
@@ -182,7 +186,7 @@ pub const BL_TOP: f64 = 1.3;
 /// Column thickness at the fin-body junction in layer thicknesses (it grows with the distance to the junction).
 pub const BL_JUNCTION: f64 = 0.5;
 /// Cap of the layer thickness: this multiple of the turbulent flat-plate boundary layer thickness `0.37 L Re_L^-0.2`
-/// at the body end and the smallest solved Mach number (the thickest boundary layer of the run).
+/// at the body end and the Mach number of the mesh.
 pub const BL_DELTA_FACTOR: f64 = 1.5;
 /// Cap of the layer thickness in largest body radii.
 pub const BL_RADIUS_FRACTION: f64 = 0.5;
@@ -211,11 +215,11 @@ pub fn first_height(yplus: f64, length: f64, atm: &Atmosphere, mach: f64) -> f64
 }
 
 /// Estimated y+ of the first prism layer (RANS): the first layer height of [`bl_params`] (chosen for `yplus` x
-/// `size_factor` at [`BL_YPLUS_STATION`] of the body length) over the flat-plate height of y+ = 1 at the body length, at
-/// the largest solved Mach number (see [`first_height`]).
-pub fn wall_yplus(opt: &CfdOptions, length: f64, atm: &Atmosphere) -> f64 {
-    let m = opt.machs.iter().copied().fold(0.0, f64::max);
-    first_height(opt.level_yplus(), BL_YPLUS_STATION * length, atm, m) / first_height(1.0, length, atm, m)
+/// `size_factor` at [`BL_YPLUS_STATION`] of the body length) over the flat-plate height of y+ = 1 at the body length,
+/// at the Mach number `mach` (see [`first_height`]). The ratio of the two heights does not depend on the Mach number
+/// (both scale with the friction velocity of the same flat plate), so every Mach number of a run has the same estimate.
+pub fn wall_yplus(opt: &CfdOptions, length: f64, atm: &Atmosphere, mach: f64) -> f64 {
+    first_height(opt.level_yplus(), BL_YPLUS_STATION * length, atm, mach) / first_height(1.0, length, atm, mach)
 }
 
 /// Prism boundary layer (RANS), `bl` in `params.json`.
@@ -289,11 +293,13 @@ pub fn turbulent_delta(x: f64, atm: &Atmosphere, mach: f64) -> f64 {
     0.37 * x * re.powf(-0.2)
 }
 
-/// Prism layer of a RANS mesh: first height for `opt.yplus` at [`BL_YPLUS_STATION`] of the body length and the
-/// largest solved Mach number of `atm`; growth [`BL_GROWTH`] to a last layer of [`BL_TOP`] `wall_size`
+/// Prism layer of a RANS mesh for the Mach number `mach`: first height for `opt.yplus` at [`BL_YPLUS_STATION`] of the
+/// body length and the freestream of `atm` at `mach`; growth [`BL_GROWTH`] to a last layer of [`BL_TOP`] `wall_size`
 /// ([`bl_layers`]), with fewer layers where that is thicker than [`BL_DELTA_FACTOR`] boundary layer thicknesses at the
-/// body end (smallest solved Mach number) or [`BL_RADIUS_FRACTION`] of the largest body radius; base columns at most
-/// [`BL_BASE_FRACTION`] of the base radius; and the retry of [`BL_ATTEMPTS`].
+/// body end (same Mach number) or [`BL_RADIUS_FRACTION`] of the largest body radius; base columns at most
+/// [`BL_BASE_FRACTION`] of the base radius; and the retry of [`BL_ATTEMPTS`]. The layer is a function of the geometry,
+/// the mesh options and `mach`; `opt.machs` is not read, so the mesh of a Mach number is the same whichever other Mach
+/// numbers a run holds.
 ///
 /// With `size_factor` other than 1 the layer of the unscaled mesh above gives the total thickness, which every level
 /// keeps (the layer reaches the same distance from the wall, so the tetrahedra above it start at the same place);
@@ -301,13 +307,11 @@ pub fn turbulent_delta(x: f64, atm: &Atmosphere, mach: f64) -> f64 {
 /// layer count follows from them. The size of the tetrahedra at the layer top ([`BlParams::top_size`]) is the factor
 /// times that of the unscaled mesh (not the last layer of the scaled one, which only approximates the factor), and the
 /// fan and the corner smoothing follow the scaled `wall_size`.
-pub fn bl_params(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere) -> BlParams {
-    let m_max = opt.machs.iter().copied().fold(0.0, f64::max);
-    let m_min = opt.machs.iter().copied().filter(|&m| m > 0.0).fold(f64::INFINITY, f64::min).min(m_max);
-    let h1 = first_height(opt.yplus, BL_YPLUS_STATION * geom.length, atm, m_max);
+pub fn bl_params(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, mach: f64) -> BlParams {
+    let h1 = first_height(opt.yplus, BL_YPLUS_STATION * geom.length, atm, mach);
     let (mut layers, mut thickness) = bl_layers(h1, BL_TOP * opt.wall_size, BL_GROWTH);
     let radius = geom.profile.iter().map(|p| p.r).fold(geom.base_radius, f64::max);
-    let cap = (BL_DELTA_FACTOR * turbulent_delta(geom.length, atm, m_min)).min(BL_RADIUS_FRACTION * radius);
+    let cap = (BL_DELTA_FACTOR * turbulent_delta(geom.length, atm, mach)).min(BL_RADIUS_FRACTION * radius);
     while layers > 1 && thickness > cap {
         layers -= 1;
         thickness = h1 * (BL_GROWTH.powi(layers as i32) - 1.0) / (BL_GROWTH - 1.0);
@@ -522,11 +526,12 @@ impl MeshParams {
     }
 
     /// Parameters of the rebuilt geometry (`surface = "cad"`): [`MeshParams::new`] plus the prism layer for RANS
-    /// ([`bl_params`] with the freestream `atm`), which is meshed as the half model (no `z_mirror`).
-    pub fn cad(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, dir: &Path, threads: usize) -> Self {
+    /// ([`bl_params`] with the freestream `atm` at `mach`), which is meshed as the half model (no `z_mirror`). Euler
+    /// ignores `mach`: its mesh serves every Mach number.
+    pub fn cad(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, mach: f64, dir: &Path, threads: usize) -> Self {
         let mut p = Self::new(opt, geom, dir, threads);
         if opt.model == FlowModel::Rans {
-            p.bl = Some(bl_params(opt, geom, atm));
+            p.bl = Some(bl_params(opt, geom, atm, mach));
             p.z_mirror = false;
         }
         p
@@ -632,11 +637,17 @@ pub const BL_TOP_JUMP_FRACTION_WARN: f64 = 1e-4;
 /// very flat tetrahedra, and for a mesh with a prism layer the share of layer-top faces with a large size jump. The smallest
 /// SICN and the largest jump are one cell each and only reported; the counts are in `mesh_stats.json` for every level.
 pub fn quality_warnings(stats: &MeshStats) -> Vec<String> {
+    quality_warnings_at(stats, None)
+}
+
+/// [`quality_warnings`] for the mesh of one Mach number of a RANS run (`Some(mach)` names it in the message).
+pub fn quality_warnings_at(stats: &MeshStats, mach: Option<f64>) -> Vec<String> {
     let mut w = Vec::new();
     let Some(q) = &stats.quality_counts else { return w };
+    let at = mach.map_or(String::new(), |m| format!(" (mesh of M={m})"));
     if q.tets > 0 && q.sicn_below_0_01 as f64 > SICN_FLAT_FRACTION_WARN * q.tets as f64 {
         w.push(format!(
-            "[IY-F514] mesh quality: {} of {} tetrahedra ({:.1e}) have a SICN below {SICN_FLAT} (smallest {:.4}; {} are below 0.05): flat tetrahedra make the \
+            "[IY-F514] mesh quality{at}: {} of {} tetrahedra ({:.1e}) have a SICN below {SICN_FLAT} (smallest {:.4}; {} are below 0.05): flat tetrahedra make the \
              discretisation error of their neighbourhood larger than the cell size says; compare these counts between the levels of a grid study",
             q.sicn_below_0_01,
             q.tets,
@@ -647,7 +658,7 @@ pub fn quality_warnings(stats: &MeshStats) -> Vec<String> {
     }
     if q.bl_top_faces > 0 && q.bl_top_faces_above_100 as f64 > BL_TOP_JUMP_FRACTION_WARN * q.bl_top_faces as f64 {
         w.push(format!(
-            "[IY-F515] mesh quality: at {} of {} faces at the top of the prism layer ({:.1e}) the height of the tetrahedron on the face and the height of \
+            "[IY-F515] mesh quality{at}: at {} of {} faces at the top of the prism layer ({:.1e}) the height of the tetrahedron on the face and the height of \
              the last prism layer differ by a factor of more than {BL_TOP_JUMP} (largest {:.0}; 99.9 % of the faces are within {:.1}): the extremes are \
              single flat tetrahedra on the layer top, observed in front of the leading edge of the fins",
             q.bl_top_faces_above_100,
@@ -704,6 +715,9 @@ pub(crate) fn record_level(stats: &mut MeshStats, su2: &Path, stats_json: &Path,
 /// A mesh on disk.
 #[derive(Debug, Clone)]
 pub struct MeshResult {
+    /// The Mach number the mesh was made for (RANS: one mesh per Mach number); `None` for the mesh that serves every
+    /// Mach number of the run (Euler).
+    pub mach: Option<f64>,
     pub su2: PathBuf,
     pub hash: String,
     pub stats: MeshStats,
@@ -800,12 +814,92 @@ fn cached_stats(dir: &Path, hash: &str) -> Option<MeshStats> {
     (st.hash == hash && dir.join("mesh.su2").exists()).then_some(st.stats)
 }
 
-/// Meshes (or reuses the cached mesh) into `<workdir>/mesh/`. `atm` is the freestream of the cases (prism layer
-/// height of RANS).
-pub fn ensure_mesh(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, workdir: &Path, threads: usize) -> Result<MeshResult> {
-    let dir = workdir.join("mesh");
+/// Name of the mesh directory below the working directory: `mesh-M<mach>` for RANS (one mesh per Mach number; `mach` in
+/// its shortest exact decimal form, so two different Mach numbers never share a slot), `mesh` for Euler (one mesh for
+/// all Mach numbers).
+pub fn mesh_slot(model: FlowModel, mach: f64) -> String {
+    match model {
+        FlowModel::Rans => format!("mesh-M{mach}"),
+        FlowModel::Euler => "mesh".to_string(),
+    }
+}
+
+/// The directory of the mesh for `mach` below `workdir` ([`mesh_slot`]).
+pub fn mesh_dir(opt: &CfdOptions, workdir: &Path, mach: f64) -> PathBuf {
+    workdir.join(mesh_slot(opt.model, mach))
+}
+
+/// The Mach numbers a run needs a mesh for: every Mach number of `opt.machs` for RANS (the layer follows the freestream of
+/// the case), the largest one alone for Euler (its mesh serves them all and does not depend on the Mach number).
+pub fn mesh_machs(opt: &CfdOptions) -> Vec<f64> {
+    match opt.model {
+        FlowModel::Rans => opt.machs.clone(),
+        FlowModel::Euler => vec![opt.machs.iter().copied().fold(0.0, f64::max)],
+    }
+}
+
+/// Layout of the RANS meshes of a run of several Mach numbers: one mesh per Mach number, each with the prism layer of its own
+/// freestream. Part of the table cache key of such a run ([`table_stamp`]); raise it when a change alters the meshes of a RANS
+/// run of several Mach numbers without changing its configuration.
+pub const RANS_MESH_LAYOUT: u32 = 1;
+
+/// The layout stamp the table cache key of a CFD run carries: [`RANS_MESH_LAYOUT`] for RANS with more than one Mach number,
+/// `None` otherwise. A run of one Mach number has one mesh of its own and Euler has one mesh whatever the Mach numbers are, so
+/// the layout does not enter their cache keys.
+pub fn table_stamp(opt: &CfdOptions) -> Option<u32> {
+    (opt.model == FlowModel::Rans && opt.machs.len() > 1).then_some(RANS_MESH_LAYOUT)
+}
+
+/// The error of the mesh of one Mach number of a RANS run with the Mach number named after its code (`[IY-F010] RANS mesh of
+/// M = 1.832: gmsh meshing failed ...`; an uncoded error gets the text in front): a run builds several meshes, and the
+/// failed one must be told.
+pub(crate) fn mesh_error_at(e: anyhow::Error, mach: f64) -> anyhow::Error {
+    anyhow::anyhow!("{}", crate::scoped(&format!("RANS mesh of M = {mach}:"), &format!("{e:#}")))
+}
+
+/// The line printed as the mesh of one Mach number of a RANS run is ready (a run holds one per Mach number and meshes them
+/// one after the other, so the line tells how far the meshing is).
+pub(crate) fn mach_mesh_note(mach: f64, index: usize, count: usize, stats: &MeshStats, cached: bool) -> String {
+    let how = if cached { "cached".to_string() } else { format!("built in {:.0} s", stats.seconds_setup + stats.seconds_mesh) };
+    format!(
+        "note: aero.cfd: RANS mesh {}/{count} (M = {mach}): {} cells, {} prism layers, first height {:.2e} m, {how}",
+        index + 1,
+        stats.cells,
+        stats.bl_layers,
+        stats.bl_first_height
+    )
+}
+
+/// The mesh made for the Mach number `mach` as `ensure_mesh` builds it: its directory, parameters and hash. All three are
+/// functions of the geometry, the mesh options and `mach`; the other Mach numbers of the run do not enter.
+#[derive(Debug, Clone)]
+pub struct MeshPlan {
+    pub dir: PathBuf,
+    pub params: MeshParams,
+    pub hash: String,
+}
+
+impl MeshPlan {
+    /// The mesh file the cases of this Mach number read.
+    pub fn su2(&self) -> PathBuf {
+        self.dir.join("mesh.su2")
+    }
+}
+
+/// The plan of the rebuilt geometry (`surface = "cad"`) for `mach`; no file is touched.
+pub fn plan_mesh(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, mach: f64, workdir: &Path, threads: usize) -> MeshPlan {
+    let dir = mesh_dir(opt, workdir, mach);
+    let params = MeshParams::cad(opt, geom, atm, mach, &dir, threads);
+    let hash = mesh_hash(&params);
+    MeshPlan { dir, params, hash }
+}
+
+/// Meshes (or reuses the cached mesh) for the Mach number `mach` into its directory ([`mesh_dir`]: `<workdir>/mesh-M<mach>/`
+/// for RANS, `<workdir>/mesh/` for Euler, which ignores `mach`). `atm` is the freestream of the cases (prism layer height
+/// of RANS).
+pub fn ensure_mesh(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, mach: f64, workdir: &Path, threads: usize) -> Result<MeshResult> {
+    let MeshPlan { dir, params, hash } = plan_mesh(opt, geom, atm, mach, workdir, threads);
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    let params = MeshParams::cad(opt, geom, atm, &dir, threads);
     if params.bl.is_some() && params.domain == "full_box" {
         bail!(
             "[IY-F012] aero.cfd: the RANS boundary-layer mesh needs a fin layout symmetric about the y = 0 plane (fin_roll_deg = {} with {} fins is not): \
@@ -814,14 +908,14 @@ pub fn ensure_mesh(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, workdir:
             cad_description(geom).1.map_or(0, |f| f.count)
         );
     }
-    let hash = mesh_hash(&params);
+    let mach = (opt.model == FlowModel::Rans).then_some(mach);
     let su2 = dir.join("mesh.su2");
     let stamp_path = dir.join("mesh.json");
     if let Some(mut stats) = cached_stats(&dir, &hash) {
         if record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length) {
             std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
         }
-        return Ok(MeshResult { su2, hash, stats, cached: true, stl: None, step: None });
+        return Ok(MeshResult { mach, su2, hash, stats, cached: true, stl: None, step: None });
     }
     let _ = std::fs::remove_file(&stamp_path);
     let tools = tools::check_tools(opt, &[]);
@@ -852,7 +946,7 @@ pub fn ensure_mesh(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, workdir:
     let mut stats: MeshStats = serde_json::from_str(&std::fs::read_to_string(&params.stats_json)?).context("bad mesh_stats.json")?;
     record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length);
     std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
-    Ok(MeshResult { su2, hash, stats, cached: false, stl: None, step: None })
+    Ok(MeshResult { mach, su2, hash, stats, cached: false, stl: None, step: None })
 }
 
 #[cfg(test)]
@@ -860,6 +954,9 @@ mod tests {
     use super::*;
     use crate::test_tmp::TempDir;
     use aero::atmosphere::AtmosphereModel;
+
+    /// The Mach number of the meshes that do not test the Mach dependence.
+    const M: f64 = 2.0;
 
     #[test]
     fn first_height_is_flat_plate_estimate() {
@@ -870,7 +967,7 @@ mod tests {
         assert!(first_height(1.0, 1.6, &atm, 2.0) < y);
         let o = CfdOptions { machs: vec![0.3, 2.0], wall_size: 0.005, ..Default::default() };
         let h1 = first_height(1.0, BL_YPLUS_STATION * 1.6, &atm, 2.0);
-        assert!((wall_yplus(&o, 1.6, &atm) - h1 / first_height(1.0, 1.6, &atm, 2.0)).abs() < 1e-9);
+        assert!((wall_yplus(&o, 1.6, &atm, M) - h1 / first_height(1.0, 1.6, &atm, 2.0)).abs() < 1e-9);
     }
 
     fn sample_geom() -> Geometry {
@@ -978,10 +1075,10 @@ mod tests {
         let g = sample_geom();
         let atm = AtmosphereModel::default().at(0.0);
         let radius = g.profile.iter().map(|p| p.r).fold(g.base_radius, f64::max);
-        let o = |w: f64, machs: Vec<f64>| CfdOptions { model: FlowModel::Rans, wall_size: w, machs, ..Default::default() };
+        let o = |w: f64| CfdOptions { model: FlowModel::Rans, wall_size: w, ..Default::default() };
         // 8 mm: the growth law alone gives about 65 mm (more than the body radius); the cap is the smaller of 1.5 delta
-        // at the body end (M 0.8) and half the body radius.
-        let b = bl_params(&o(0.008, vec![0.8, 2.0]), &g, &atm);
+        // at the body end (M 0.8, the Mach number of the mesh) and half the body radius.
+        let b = bl_params(&o(0.008), &g, &atm, 0.8);
         let cap = (BL_DELTA_FACTOR * turbulent_delta(g.length, &atm, 0.8)).min(BL_RADIUS_FRACTION * radius);
         let (n_law, t_law) = bl_layers(b.first_height, BL_TOP * 0.008, BL_GROWTH);
         assert!(t_law > 0.06 && b.thickness <= cap && b.layers < n_law, "{b:?} {t_law}");
@@ -992,11 +1089,16 @@ mod tests {
         assert!((b.top_size - last).abs() < 1e-15 && b.top_size < 0.008, "{b:?}");
         assert!(b.base_thickness <= BL_BASE_FRACTION * g.base_radius + 1e-15);
         // 2.5 mm stays uncapped (about 22 mm) and keeps the wall size at the top.
-        let c = bl_params(&o(0.0025, vec![0.8, 2.0]), &g, &atm);
+        let c = bl_params(&o(0.0025), &g, &atm, 0.8);
         assert_eq!((c.layers, c.thickness), bl_layers(c.first_height, BL_TOP * 0.0025, BL_GROWTH));
         assert_eq!(c.top_size, 0.0025);
-        // A lower Mach number has the thicker boundary layer.
+        // A lower Mach number has the thicker boundary layer; the cap of a mesh is that of its own Mach number, not of the
+        // lowest one of the run.
         assert!(turbulent_delta(g.length, &atm, 0.3) > turbulent_delta(g.length, &atm, 2.0));
+        let hi = bl_params(&o(0.008), &g, &atm, 3.0);
+        let cap_hi = (BL_DELTA_FACTOR * turbulent_delta(g.length, &atm, 3.0)).min(BL_RADIUS_FRACTION * radius);
+        assert!(hi.thickness <= cap_hi && hi.first_height < b.first_height, "{hi:?}");
+        assert!(hi.thickness <= b.thickness, "{} {}", hi.thickness, b.thickness);
         let delta = turbulent_delta(1.0, &atm, 0.8);
         assert!(delta > 0.01 && delta < 0.02, "{delta}");
     }
@@ -1008,7 +1110,7 @@ mod tests {
         let dir = TempDir::new("rans_box");
         let opt = CfdOptions { model: FlowModel::Rans, symmetry: false, fin_roll_deg: 10.0, ..Default::default() };
         // Checked before gmsh runs, so the test needs no tools.
-        let e = ensure_mesh(&opt, &g, &atm, &dir, 1).unwrap_err().to_string();
+        let e = ensure_mesh(&opt, &g, &atm, M, &dir, 1).unwrap_err().to_string();
         assert!(e.contains("symmetric about the y = 0 plane") && e.contains("fin_roll_deg = 10"), "{e}");
     }
 
@@ -1020,22 +1122,21 @@ mod tests {
         let rans = CfdOptions { model: FlowModel::Rans, ..euler.clone() };
         let dir = Path::new("/a");
         // Euler: the CAD parameters are those of `new` (no `bl` key in params.json, so the same hash inputs).
-        let e = MeshParams::cad(&euler, &g, &atm, dir, 4);
+        let e = MeshParams::cad(&euler, &g, &atm, M, dir, 4);
         assert!(e.bl.is_none() && e.z_mirror);
         assert_eq!(serde_json::to_string(&e).unwrap(), serde_json::to_string(&MeshParams::new(&euler, &g, dir, 4)).unwrap());
         assert!(!serde_json::to_string(&e).unwrap().contains("\"bl\""));
         // y+ changes the hash of RANS only.
-        let e2 = MeshParams::cad(&CfdOptions { yplus: 5.0, ..euler.clone() }, &g, &atm, dir, 4);
+        let e2 = MeshParams::cad(&CfdOptions { yplus: 5.0, ..euler.clone() }, &g, &atm, M, dir, 4);
         assert_eq!(mesh_hash(&e), mesh_hash(&e2));
-        let r = MeshParams::cad(&rans, &g, &atm, dir, 4);
-        let r2 = MeshParams::cad(&CfdOptions { yplus: 5.0, ..rans.clone() }, &g, &atm, dir, 4);
+        let r = MeshParams::cad(&rans, &g, &atm, M, dir, 4);
+        let r2 = MeshParams::cad(&CfdOptions { yplus: 5.0, ..rans.clone() }, &g, &atm, M, dir, 4);
         assert_ne!(mesh_hash(&r), mesh_hash(&r2));
         assert_ne!(mesh_hash(&r), mesh_hash(&e));
         // The layer: half model without the quarter mirror, flat base, first height from the nose station.
         let bl = r.bl.as_ref().unwrap();
         assert!(!r.z_mirror && r.tail_length == 0.0 && r.domain == "half");
-        let m = rans.machs.iter().copied().fold(0.0, f64::max);
-        assert!((bl.first_height - first_height(1.0, BL_YPLUS_STATION * g.length, &atm, m)).abs() < 1e-15);
+        assert!((bl.first_height - first_height(1.0, BL_YPLUS_STATION * g.length, &atm, M)).abs() < 1e-15);
         let (n, t) = bl_layers(bl.first_height, BL_TOP * rans.wall_size, BL_GROWTH);
         assert!(bl.layers == n && bl.thickness == t && bl.ratio == BL_GROWTH && bl.corner_smoothing > 0, "{bl:?}");
         assert!(bl.top_size == rans.wall_size && bl.base_thickness == t.min(BL_BASE_FRACTION * g.base_radius), "{bl:?}");
@@ -1048,10 +1149,10 @@ mod tests {
         }
         assert!(a.is_none());
         // y+ of the first layer at the body length is below the target (thinner boundary layer at the nose station).
-        let y = wall_yplus(&rans, g.length, &atm);
+        let y = wall_yplus(&rans, g.length, &atm, M);
         assert!(y > 0.3 && y < 1.0, "{y}");
         // Full domain of the symmetric layout: the half mesh mirrored.
-        let f = MeshParams::cad(&CfdOptions { symmetry: false, ..rans.clone() }, &g, &atm, dir, 4);
+        let f = MeshParams::cad(&CfdOptions { symmetry: false, ..rans.clone() }, &g, &atm, M, dir, 4);
         assert!(f.y_mirror && !f.z_mirror && f.bl.is_some());
         // Every key the script reads from `bl` is provided.
         let j = serde_json::to_value(bl).unwrap();
@@ -1069,24 +1170,143 @@ mod tests {
     }
 
     #[test]
+    fn a_rans_mesh_depends_on_its_own_mach_number_and_not_on_the_others_of_the_run() {
+        let g = sample_geom();
+        let atm = AtmosphereModel::default().at(0.0);
+        let work = Path::new("/w");
+        let rans = |machs: &[f64]| CfdOptions { machs: machs.to_vec(), ..CfdOptions::rans() };
+        let (alone, three) = (rans(&[1.832]), rans(&[1.832, 2.375, 3.147]));
+        // M 1.832 alone and inside {1.832, 2.375, 3.147}: the same slot, parameters and hash.
+        let a = plan_mesh(&alone, &g, &atm, 1.832, work, 4);
+        let b = plan_mesh(&three, &g, &atm, 1.832, work, 4);
+        assert_eq!(a.hash, b.hash);
+        assert_eq!(serde_json::to_string(&a.params).unwrap(), serde_json::to_string(&b.params).unwrap());
+        assert_eq!((a.dir.as_path(), b.dir.as_path()), (Path::new("/w/mesh-M1.832"), Path::new("/w/mesh-M1.832")));
+        assert_eq!(a.su2(), Path::new("/w/mesh-M1.832/mesh.su2"));
+        // The mesh of every other Mach number of the run has its own slot and its own layer: the first height follows the
+        // freestream of that Mach number, thinner at the higher one, and the thickness cap is that of the same Mach number.
+        let plans: Vec<MeshPlan> = three.machs.iter().map(|&m| plan_mesh(&three, &g, &atm, m, work, 4)).collect();
+        for (i, p) in plans.iter().enumerate() {
+            let bl = p.params.bl.as_ref().unwrap();
+            let m = three.machs[i];
+            assert!((bl.first_height - first_height(three.yplus, BL_YPLUS_STATION * g.length, &atm, m)).abs() < 1e-15, "M {m}");
+            assert_eq!(p.dir, work.join(format!("mesh-M{m}")));
+            for q in &plans[..i] {
+                assert!(p.hash != q.hash && p.dir != q.dir);
+                assert!(bl.first_height < q.params.bl.as_ref().unwrap().first_height);
+            }
+        }
+        // Two Mach numbers closer than the three decimals of the case directories still have two slots.
+        assert_ne!(mesh_dir(&three, work, 1.0001), mesh_dir(&three, work, 1.0002));
+        // The estimated y+ is the same at every Mach number (the layer follows the freestream, the ratio to the flat plate does not).
+        let y = |m: f64| wall_yplus(&three, g.length, &atm, m);
+        assert!((y(1.832) / y(3.147) - 1.0).abs() < 1e-12);
+        // Euler has no y+ rule: one slot and one set of parameters for every Mach number, whatever the others are.
+        let euler = |machs: &[f64]| CfdOptions { machs: machs.to_vec(), ..Default::default() };
+        let e1 = plan_mesh(&euler(&[0.8]), &g, &atm, 0.8, work, 4);
+        let e2 = plan_mesh(&euler(&[0.8, 2.0, 3.0]), &g, &atm, 2.0, work, 4);
+        assert_eq!((e1.hash.as_str(), e1.dir.as_path()), (e2.hash.as_str(), Path::new("/w/mesh")));
+        assert_eq!(e1.dir, e2.dir);
+        assert!(e1.params.bl.is_none());
+        // The Mach numbers a run meshes: every one for RANS, the largest alone for Euler.
+        assert_eq!(mesh_machs(&three), vec![1.832, 2.375, 3.147]);
+        assert_eq!(mesh_machs(&euler(&[0.8, 2.0, 3.0])), vec![3.0]);
+        assert_eq!(
+            (mesh_slot(FlowModel::Rans, 2.0), mesh_slot(FlowModel::Rans, 1.832), mesh_slot(FlowModel::Euler, 1.832)),
+            ("mesh-M2".into(), "mesh-M1.832".into(), "mesh".into())
+        );
+    }
+
+    #[test]
+    fn the_error_of_a_mesh_names_the_mach_number_after_its_code() {
+        let e = anyhow::anyhow!("[IY-F010] gmsh meshing failed (log: /w/mesh-M1.832/mesh.log):\nlast line");
+        assert_eq!(mesh_error_at(e, 1.832).to_string(), "[IY-F010] RANS mesh of M = 1.832: gmsh meshing failed (log: /w/mesh-M1.832/mesh.log):\nlast line");
+        // Without a code the name leads; the causes of a chain stay in the message.
+        let e = anyhow::anyhow!("no python with gmsh").context("cannot run the mesher");
+        assert_eq!(mesh_error_at(e, 2.0).to_string(), "RANS mesh of M = 2: cannot run the mesher: no python with gmsh");
+    }
+
+    #[test]
+    fn only_a_rans_run_of_several_mach_numbers_changes_the_table_cache_key() {
+        let at = |model: FlowModel, machs: &[f64]| table_stamp(&CfdOptions { model, machs: machs.to_vec(), ..Default::default() });
+        assert_eq!(at(FlowModel::Rans, &[1.832, 2.375]), Some(RANS_MESH_LAYOUT));
+        // One Mach number has the mesh it always had; Euler has one mesh whatever the Mach numbers are.
+        assert_eq!(at(FlowModel::Rans, &[1.832]), None);
+        assert_eq!((at(FlowModel::Euler, &[1.832]), at(FlowModel::Euler, &[0.8, 1.832, 3.0])), (None, None));
+    }
+
+    #[test]
+    fn a_ready_rans_mesh_is_served_from_the_slot_of_its_mach_number() {
+        let g = sample_geom();
+        let atm = AtmosphereModel::default().at(0.0);
+        let dir = TempDir::new("mach_slots");
+        // No tools: a mesh that is not cached cannot be built here, so a call that returns is a cache hit.
+        let opt = |machs: &[f64]| CfdOptions { machs: machs.to_vec(), prefix: "/nonexistent-cfd-prefix".into(), ..CfdOptions::rans() };
+        let ready = |machs: &[f64], m: f64, cells: usize| {
+            let p = plan_mesh(&opt(machs), &g, &atm, m, &dir, 4);
+            std::fs::create_dir_all(&p.dir).unwrap();
+            std::fs::write(p.su2(), "fake").unwrap();
+            let stats = MeshStats {
+                nodes: 7,
+                cells,
+                bl_layers: 3,
+                size_factor: 1.0,
+                size_bands: vec![SizeBand { name: "0..T".into(), from_m: 0.0, to_m: None, cells: 1, median_m: None, p90_m: None }],
+                ..Default::default()
+            };
+            std::fs::write(p.dir.join("mesh.json"), serde_json::to_string(&Stamp { hash: p.hash.clone(), stats }).unwrap()).unwrap();
+            p.hash
+        };
+        // The mesh of M 1.832 was made in a run of one Mach number; a run of three finds it, and the others are not there.
+        let h1 = ready(&[1.832], 1.832, 11);
+        let h2 = ready(&[1.832, 2.375, 3.147], 2.375, 22);
+        let three = [1.832, 2.375, 3.147];
+        let r1 = ensure_mesh(&opt(&three), &g, &atm, 1.832, &dir, 4).unwrap();
+        let r2 = ensure_mesh(&opt(&three), &g, &atm, 2.375, &dir, 4).unwrap();
+        assert!(r1.cached && r2.cached && r1.hash == h1 && r2.hash == h2);
+        assert_eq!((r1.mach, r2.mach, r1.stats.cells, r2.stats.cells), (Some(1.832), Some(2.375), 11, 22));
+        assert_eq!(r1.su2, dir.join("mesh-M1.832/mesh.su2"));
+        let p3 = plan_mesh(&opt(&three), &g, &atm, 3.147, &dir, 4);
+        assert!(cached_stats(&p3.dir, &p3.hash).is_none(), "M 3.147 has no mesh yet");
+        assert!(cached_stats(&dir.join("mesh-M2.375"), &p3.hash).is_none(), "the mesh of M 2.375 is not the mesh of M 3.147");
+        // The note a run prints as each mesh is ready.
+        let note = mach_mesh_note(
+            2.375,
+            1,
+            3,
+            &MeshStats { cells: 1310510, bl_layers: 43, bl_first_height: 4.16e-7, seconds_setup: 1.0, seconds_mesh: 20.4, ..Default::default() },
+            false,
+        );
+        assert_eq!(note, "note: aero.cfd: RANS mesh 2/3 (M = 2.375): 1310510 cells, 43 prism layers, first height 4.16e-7 m, built in 21 s");
+        assert!(mach_mesh_note(1.0, 0, 1, &MeshStats::default(), true).ends_with("cached"));
+        // The quality warnings name the Mach number of the mesh.
+        let bad =
+            MeshStats { bl_layers: 42, quality_counts: Some(QualityCounts { tets: 1000, sicn_below_0_01: 500, ..Default::default() }), ..Default::default() };
+        assert!(quality_warnings_at(&bad, Some(1.832))[0].starts_with("[IY-F514] mesh quality (mesh of M=1.832): 500 of 1000"));
+        assert!(quality_warnings(&bad)[0].starts_with("[IY-F514] mesh quality: 500 of 1000"));
+    }
+
+    #[test]
     fn fin_size_reaches_the_params_and_the_hash() {
         let g = sample_geom();
         let t = g.fins.as_ref().unwrap().thickness;
         let atm = AtmosphereModel::default().at(0.0);
         // Euler: a quarter of the fin thickness below wall_size; the script refines the fin faces with it.
-        let e = MeshParams::cad(&CfdOptions { wall_size: 0.006, ..Default::default() }, &g, &atm, Path::new("/a"), 4);
+        let e = MeshParams::cad(&CfdOptions { wall_size: 0.006, ..Default::default() }, &g, &atm, M, Path::new("/a"), 4);
         assert!((e.fin_size - t / 4.0).abs() < 1e-12 && e.fin_size < e.wall_size, "{} {t}", e.fin_size);
         assert!(serde_json::to_value(&e).unwrap().get("fin_size").is_some());
-        let ew = MeshParams::cad(&CfdOptions { wall_size: 0.006, fin_size: crate::FinSize::Size(0.006), ..Default::default() }, &g, &atm, Path::new("/a"), 4);
+        let ew =
+            MeshParams::cad(&CfdOptions { wall_size: 0.006, fin_size: crate::FinSize::Size(0.006), ..Default::default() }, &g, &atm, M, Path::new("/a"), 4);
         assert_eq!(ew.fin_size, ew.wall_size);
         assert_ne!(mesh_hash(&e), mesh_hash(&ew));
         // RANS: fin_size = wall_size (no refinement), the same parameters as an explicit fin_size = wall_size.
-        let r = MeshParams::cad(&CfdOptions::rans(), &g, &atm, Path::new("/a"), 4);
+        let r = MeshParams::cad(&CfdOptions::rans(), &g, &atm, M, Path::new("/a"), 4);
         assert_eq!(r.fin_size, r.wall_size);
         let rw = MeshParams::cad(
             &CfdOptions { fin_size: crate::FinSize::Size(crate::config::RANS_DEFAULT_WALL_SIZE), ..CfdOptions::rans() },
             &g,
             &atm,
+            M,
             Path::new("/a"),
             4,
         );
@@ -1144,7 +1364,7 @@ mod tests {
         let atm = AtmosphereModel::default().at(0.0);
         let dir = Path::new("/a");
         let digest = |p: &MeshParams| hash_parts(&[serde_json::to_string(p).unwrap().as_bytes()]);
-        let cad = |o: &CfdOptions| MeshParams::cad(o, &g, &atm, dir, 4);
+        let cad = |o: &CfdOptions| MeshParams::cad(o, &g, &atm, M, dir, 4);
         let stl_opt = CfdOptions { surface: crate::config::SurfaceKind::Stl, ..Default::default() };
         let mut stl = MeshParams::with_base(&stl_opt, &g, dir, 4, STL_CURVATURE_ELEMENTS, STL_MIN_SIZE_DIVISOR);
         stl.kind = "stl".into();
@@ -1165,8 +1385,8 @@ mod tests {
             ("euler", "7999c85c7f7528e8", "23915d7db9fe60a4"),
             ("euler_wall6", "66cd451b6b4f3a14", "2fee8e9f7d75d238"),
             ("euler_fin_size", "13a6d4b27fb64a45", "c1f1e29cd2ed623b"),
-            ("rans", "899d31cdde1b72b8", "c54ebb1dfc7ad7c4"),
-            ("rans_wall3_yplus2", "0b5c194972baf5c4", "ecce12813a20b7c8"),
+            ("rans", "e01a3e1c12a1b62a", "706cb361ba52ebe6"),
+            ("rans_wall3_yplus2", "eb868958534796c8", "1376913feaa272c4"),
             ("stl", "d3345145954c995a", "9b4c74d33c9c8f47"),
         ];
         assert_eq!(cases.len(), want.len());
@@ -1181,10 +1401,10 @@ mod tests {
         let atm = AtmosphereModel::default().at(0.0);
         let dir = Path::new("/a");
         let t = g.fins.as_ref().unwrap().thickness;
-        let base = MeshParams::cad(&CfdOptions::default(), &g, &atm, dir, 4);
+        let base = MeshParams::cad(&CfdOptions::default(), &g, &atm, M, dir, 4);
         for f in [0.5, 0.794, 0.63, 2.0] {
             let o = CfdOptions { size_factor: f, ..Default::default() };
-            let p = MeshParams::cad(&o, &g, &atm, dir, 4);
+            let p = MeshParams::cad(&o, &g, &atm, M, dir, 4);
             // The sizes: wall, fin (a quarter of the fin thickness, scaled), largest size, growth slope 0.2 f, curvature count / f.
             assert!((p.wall_size / (f * base.wall_size) - 1.0).abs() < 1e-12, "{f}");
             assert!((p.fin_size / (f * t / 4.0) - 1.0).abs() < 1e-12, "{f}");
@@ -1203,13 +1423,13 @@ mod tests {
             assert_ne!(mesh_hash(&p), mesh_hash(&base), "{f}");
         }
         // An explicit fin size scales too; the STL surface scales its own curvature count.
-        let e = MeshParams::cad(&CfdOptions { fin_size: crate::FinSize::Size(0.0015), size_factor: 0.5, ..Default::default() }, &g, &atm, dir, 4);
+        let e = MeshParams::cad(&CfdOptions { fin_size: crate::FinSize::Size(0.0015), size_factor: 0.5, ..Default::default() }, &g, &atm, M, dir, 4);
         assert!((e.fin_size - 0.00075).abs() < 1e-15);
         let s = MeshParams::with_base(&CfdOptions { size_factor: 0.5, ..Default::default() }, &g, dir, 4, STL_CURVATURE_ELEMENTS, STL_MIN_SIZE_DIVISOR);
         assert_eq!((s.curvature_elements, s.min_size_divisor), (24, 5.0));
         // The fin refinement switches on and off at the same place (fin_size < wall_size) on every level.
         for f in [0.5, 1.0, 2.0] {
-            let r = MeshParams::cad(&CfdOptions { size_factor: f, ..CfdOptions::rans() }, &g, &atm, dir, 4);
+            let r = MeshParams::cad(&CfdOptions { size_factor: f, ..CfdOptions::rans() }, &g, &atm, M, dir, 4);
             assert_eq!(r.fin_size, r.wall_size, "{f}");
         }
         assert_eq!(scaled_curvature_elements(24, 1.0), 24);
@@ -1226,10 +1446,10 @@ mod tests {
         // 8 mm: the cap decides the thickness; 2.5 mm: the growth law (no cap).
         for w in [0.008, 0.0025] {
             let o = |f: f64| CfdOptions { size_factor: f, wall_size: w, machs: machs.clone(), ..CfdOptions::rans() };
-            let b = bl_params(&o(1.0), &g, &atm);
+            let b = bl_params(&o(1.0), &g, &atm, M);
             let mut previous = (b.layers, b.first_height);
             for f in [0.794, 0.63, 0.5] {
-                let l = bl_params(&o(f), &g, &atm);
+                let l = bl_params(&o(f), &g, &atm, M);
                 // The total thickness is that of the unscaled layer; the first height scales; the growth ratio is 1.2^f.
                 assert_eq!(l.thickness, b.thickness, "{w} {f}");
                 assert!((l.first_height / (f * b.first_height) - 1.0).abs() < 1e-12, "{w} {f}");
@@ -1251,12 +1471,12 @@ mod tests {
                 previous = (l.layers, l.first_height);
             }
             // A coarser level has fewer layers, the same thickness.
-            let c = bl_params(&o(2.0), &g, &atm);
+            let c = bl_params(&o(2.0), &g, &atm, M);
             assert!(c.layers < b.layers && c.thickness == b.thickness && c.first_height > b.first_height);
         }
         // y+ of the first cell follows the level.
         let rans = CfdOptions::rans();
-        let y = |f: f64| wall_yplus(&CfdOptions { size_factor: f, ..rans.clone() }, g.length, &atm);
+        let y = |f: f64| wall_yplus(&CfdOptions { size_factor: f, ..rans.clone() }, g.length, &atm, M);
         assert!((y(0.5) / y(1.0) - 0.5).abs() < 1e-12);
     }
 
@@ -1353,7 +1573,7 @@ mod tests {
         let atm = AtmosphereModel::default().at(0.0);
         let mesh_dir = dir.join("mesh");
         std::fs::create_dir_all(&mesh_dir).unwrap();
-        let hash = mesh_hash(&MeshParams::cad(opt, &g, &atm, &mesh_dir, 4));
+        let hash = mesh_hash(&MeshParams::cad(opt, &g, &atm, M, &mesh_dir, 4));
         std::fs::write(mesh_dir.join("mesh.su2"), "fake").unwrap();
         let band = SizeBand { name: "0..0.01L".into(), from_m: 0.0, to_m: Some(0.016), cells: 1, median_m: Some(1e-3), p90_m: Some(1e-3) };
         let stats = MeshStats { nodes: 7, cells: 9, size_factor: opt.size_factor, size_bands: vec![band], ..Default::default() };
@@ -1371,12 +1591,12 @@ mod tests {
         let (ha, hb) = (fake_mesh(&a, &level(1.0)), fake_mesh(&b, &level(0.794)));
         assert_ne!(ha, hb);
         // Each directory serves its own level from the cache.
-        let ra = ensure_mesh(&level(1.0), &g, &atm, &a, 4).unwrap();
-        let rb = ensure_mesh(&level(0.794), &g, &atm, &b, 4).unwrap();
+        let ra = ensure_mesh(&level(1.0), &g, &atm, M, &a, 4).unwrap();
+        let rb = ensure_mesh(&level(0.794), &g, &atm, M, &b, 4).unwrap();
         assert!(ra.cached && rb.cached && ra.hash == ha && rb.hash == hb);
         assert_eq!((ra.stats.nodes, ra.stats.size_factor, rb.stats.size_factor), (7, 1.0, 0.794));
         // The same directory with another size factor does not reuse the mesh: the stamp is of another hash.
-        let hash = |f: f64| mesh_hash(&MeshParams::cad(&level(f), &g, &atm, &a.join("mesh"), 4));
+        let hash = |f: f64| mesh_hash(&MeshParams::cad(&level(f), &g, &atm, M, &a.join("mesh"), 4));
         assert!(cached_stats(&a.join("mesh"), &hash(1.0)).is_some());
         for f in [0.794, 0.63, 2.0] {
             assert!(cached_stats(&a.join("mesh"), &hash(f)).is_none(), "{f}");

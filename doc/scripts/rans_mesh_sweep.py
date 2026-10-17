@@ -41,7 +41,8 @@ def main():
         rss = int(re.search(r"Maximum resident set size \(kbytes\): (\d+)", t).group(1)) / 1024.0
         el = re.search(r"Elapsed \(wall clock\) time \(h:mm:ss or m:ss\): ([\d:.]+)", t).group(1).split(":")
         wall_s = sum(float(x) * 60 ** i for i, x in enumerate(reversed(el)))
-        st = os.path.join(d, "out", "cfd", "mesh", "mesh_stats.json")
+        # cfd-check --mesh builds the mesh of the largest Mach number of a RANS run, in <workdir>/mesh-M<mach>/
+        st = os.path.join(d, "out", "cfd", f"mesh-M{max(ns.machs):g}", "mesh_stats.json")
         row = {"wall_size_m": w, "status": "ok" if rc == 0 and os.path.exists(st) else "mesh error", "wall_s": round(wall_s, 1),
                "peak_rss_mb": round(rss, 1)}
         if os.path.exists(st) and rc == 0:

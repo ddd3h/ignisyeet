@@ -505,7 +505,13 @@ fn ensure_mesh_any(
         SurfaceKind::PanelMesh => {
             let mut meshes = Vec::new();
             for (i, &mach) in machs.iter().enumerate() {
-                let m = mesh::ensure_mesh(cfd, geom, atm, mach, work, threads)?;
+                let m = mesh::ensure_mesh(cfd, geom, atm, mach, work, threads).map_err(|e| {
+                    if cfd.model == FlowModel::Rans {
+                        mesh::mesh_error_at(e, mach)
+                    } else {
+                        e
+                    }
+                })?;
                 if m.mach.is_some() && machs.len() > 1 {
                     eprintln!("{}", mesh::mach_mesh_note(mach, i, machs.len(), &m.stats, m.cached));
                 }
@@ -981,6 +987,20 @@ mod tests {
         assert!(notes[0].contains("one mesh per Mach number") && notes[0].contains("M = 4.3, the largest"), "{notes:?}");
         assert_eq!(notes[2], "    M = 1.832: first height 5.26e-7 m, 42 prism layers");
         assert!(rans_mesh_notes(&[(1.832, 5.26e-7, 42)], 1.832).is_empty() && rans_mesh_notes(&[], 1.0).is_empty());
+    }
+
+    #[test]
+    fn a_failed_mesh_of_a_rans_run_names_its_mach_number() {
+        let g = extract(&SampleRocket::default().mesh(), &ExtractOptions::default()).unwrap();
+        let atm = AeroOptions::default().atmosphere.at(0.0);
+        let dir = test_tmp::TempDir::new("mesh_error_mach");
+        // A fin layout that is not symmetric about y = 0 is refused before gmsh runs, so the test needs no tools.
+        let rans = CfdOptions { symmetry: false, fin_roll_deg: 10.0, machs: vec![0.8, 2.0], ..CfdOptions::rans() };
+        let e = ensure_mesh_any(&rans, &g, None, &atm, &dir, 1, &mesh::mesh_machs(&rans)).unwrap_err().to_string();
+        assert!(e.starts_with("[IY-F012] RANS mesh of M = 0.8: aero.cfd: the RANS boundary-layer mesh needs a fin layout symmetric"), "{e}");
+        // The Mach number of the failed mesh, not of the run: the first mesh that fails is named.
+        let e = ensure_mesh_any(&rans, &g, None, &atm, &dir, 1, &[2.0]).unwrap_err().to_string();
+        assert!(e.starts_with("[IY-F012] RANS mesh of M = 2: "), "{e}");
     }
 
     #[test]

@@ -68,7 +68,7 @@ manifold3d の行は ``surface = "stl"`` のときだけ検査される。
 このメッシュは本番の計算にも使われる。
 
 RANS は Mach 数ごとにメッシュを作る（:ref:`sec-cfd-prism-per-mach`）。
-``--mesh`` が作って表示するのは、そのうち最大の Mach 数のメッシュである。最初の層が最も薄く、層の数が最大で、これまでの例では節点数も最大である。
+``--mesh`` が作って表示するのは、そのうち最大の Mach 数のメッシュである。最初の層が最も薄く、層の数が最大で、サンプル機体と Basic Finner では節点数も最大である。
 続けて、すべての Mach 数の最初の層の高さと層の数が、メッシュを作らずに計算して並べられる。
 ほかの Mach 数のメッシュは ``aero`` が作る。``examples/sample_rans.toml`` の表示は次のようになる。
 
@@ -736,7 +736,7 @@ CFD の実行の要約である。項目は次のとおりである。
    * - ``mesh/mesh.su2``
      - 体積メッシュ。RANS は Mach 数ごとに別のディレクトリに置き、``mesh-M0.8/mesh.su2``、``mesh-M1.832/mesh.su2`` のように Mach 数をディレクトリ名に入れる（Mach 数 2 は ``mesh-M2``）。Euler は 1 つで、すべての Mach 数に使う
    * - ``mesh/mesh_stats.json``
-     - メッシュの節点数、セル数、セルの種類ごとの数、品質（SICN）の統計、壁面の三角形数。RANS のメッシュはプリズム層の数、最初の層の高さ、厚さ、層の上面の大きさの比（``bl_top_ratio_p99`` と ``bl_top_ratio_max``）も持つ。``size_factor``（メッシュの細かさの倍率）、壁からの距離の帯ごとのセル数と大きさ（``size_bands``）、扁平な四面体と大きな比の面の数（``quality_counts``）も入る
+     - RANS では Mach 数ごとの ``mesh-M<Mach 数>/mesh_stats.json``。メッシュの節点数、セル数、セルの種類ごとの数、品質（SICN）の統計、壁面の三角形数。RANS のメッシュはプリズム層の数、最初の層の高さ、厚さ、層の上面の大きさの比（``bl_top_ratio_p99`` と ``bl_top_ratio_max``）も持つ。``size_factor``（メッシュの細かさの倍率）、壁からの距離の帯ごとのセル数と大きさ（``size_bands``）、扁平な四面体と大きな比の面の数（``quality_counts``）も入る
    * - ``mesh/stl_fidelity.json`` ``mesh/union_report.json`` ``mesh/repair_report.json``
      - ``surface = "stl"`` のとき。形状の忠実度、重なった殻の和、STL の修復の報告。内容は ``cfd_report.json`` の ``fidelity`` に入る
    * - ``mesh/step_report.json``

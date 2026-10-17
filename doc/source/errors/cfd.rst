@@ -180,11 +180,12 @@ IY-F010
 
 メッセージ::
 
-    error[IY-F010]: <what> failed (log: <path>):
+    error[IY-F010]: [RANS mesh of M = <Mach>: ]<what> failed (log: <path>):
     <last lines of the log>
 
 意味
     メッシャー（gmsh を呼ぶ Python）が異常終了した。スクリプト自身のコード付きエラーがログの末尾にあるときは、このコードは付かずそちらのコードだけが表示される。
+    RANS は Mach 数ごとにメッシュを作るので、どの Mach 数のメッシュで起きたかが ``RANS mesh of M = <Mach>:`` で示される（:ref:`IY-F011 <IY-F011>` と :ref:`IY-F012 <IY-F012>` も同じ）。
 
 主な原因
     gmsh の内部エラー。入力形状またはメッシュ設定が gmsh の扱える範囲を超えた。
@@ -204,7 +205,7 @@ IY-F011
 
 メッセージ::
 
-    error[IY-F011]: <what> failed (killed by signal <n>[ (most likely out of memory: close other programs or use a larger wall_size)]) (log: <path>):
+    error[IY-F011]: [RANS mesh of M = <Mach>: ]<what> failed (killed by signal <n>[ (most likely out of memory: close other programs or use a larger wall_size)]) (log: <path>):
     <last lines of the log>
 
 意味
@@ -228,7 +229,7 @@ IY-F012
 
 メッセージ::
 
-    error[IY-F012]: aero.cfd: the RANS boundary-layer mesh needs a fin layout symmetric about the y = 0 plane (fin_roll_deg = <deg> with <n> fins is not): use a symmetric fin_roll_deg (for example 0 or 45 with 4 fins) or model = "euler"
+    error[IY-F012]: [RANS mesh of M = <Mach>: ]aero.cfd: the RANS boundary-layer mesh needs a fin layout symmetric about the y = 0 plane (fin_roll_deg = <deg> with <n> fins is not): use a symmetric fin_roll_deg (for example 0 or 45 with 4 fins) or model = "euler"
 
 意味
     RANS の境界層メッシュは半断面で作るため、フィン配置が y = 0 面について対称である必要がある。
@@ -2295,11 +2296,12 @@ IY-F514
 
 メッセージ::
 
-    warning[IY-F514]: aero.cfd: mesh quality: <n> of <N> tetrahedra (<fraction>) have a SICN below 0.01 (smallest <value>; <m> are below 0.05): flat tetrahedra make the discretisation error of their neighbourhood larger than the cell size says; compare these counts between the levels of a grid study
+    warning[IY-F514]: aero.cfd: mesh quality[ (mesh of M=<Mach>)]: <n> of <N> tetrahedra (<fraction>) have a SICN below 0.01 (smallest <value>; <m> are below 0.05): flat tetrahedra make the discretisation error of their neighbourhood larger than the cell size says; compare these counts between the levels of a grid study
 
 意味
     SICN（1 が理想の形、0 に近いほど平らにつぶれた形）が 0.01 を下回る四面体の割合が、10 万分の 1 を超える。計算は止まらない。その四面体のまわりの離散化誤差は、セルの大きさから期待するよりも大きくなりうる。
     最小の SICN は 1 個のセルの値なので、警告の判定には使わず、数だけを示す。
+    RANS は Mach 数ごとにメッシュを作るので、メッシュごとに判定し、``(mesh of M=<Mach>)`` でどの Mach 数のメッシュかを示す。
 
 主な原因
     扁平な四面体が、層の上面やフィンの縁のように形状が細かく変わる場所にできた。Basic Finner の RANS では、SICN の最も小さい四面体が、層の上面にあるフィンの前縁の手前の扁平な四面体で、:ref:`IY-F515 <IY-F515>` の最大の比をつくる四面体と同じだった。
@@ -2319,11 +2321,12 @@ IY-F515
 
 メッセージ::
 
-    warning[IY-F515]: aero.cfd: mesh quality: at <n> of <N> faces at the top of the prism layer (<fraction>) the height of the tetrahedron on the face and the height of the last prism layer differ by a factor of more than 100 (largest <value>; 99.9 % of the faces are within <value>): the extremes are single flat tetrahedra on the layer top, observed in front of the leading edge of the fins
+    warning[IY-F515]: aero.cfd: mesh quality[ (mesh of M=<Mach>)]: at <n> of <N> faces at the top of the prism layer (<fraction>) the height of the tetrahedron on the face and the height of the last prism layer differ by a factor of more than 100 (largest <value>; 99.9 % of the faces are within <value>): the extremes are single flat tetrahedra on the layer top, observed in front of the leading edge of the fins
 
 意味
     RANS のプリズム層の上面の面で、その上の四面体の高さと最後の層の高さが 100 倍を超えて違う面の割合が、1 万分の 1 を超える。比は大きいほうを小さいほうで割った値で、どちらが大きい場合も含む。計算は止まらない。
     最大の比は 1 個のセルの値なので、警告の判定には使わず、値だけを示す。
+    Mach 数ごとにメッシュを作る RANS では、メッシュごとに判定し、``(mesh of M=<Mach>)`` でどの Mach 数のメッシュかを示す。
 
 主な原因
     層の上面の三角形に、扁平な四面体が付いた。Basic Finner では、フィンの前縁の手前で、高さが最後の層の高さよりずっと低い（数百分の一）四面体が、最大の比をつくっていた。層の上面の大部分では比は 2 前後で、99.9 % の面は約 10 以内である。

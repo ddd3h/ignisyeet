@@ -23,6 +23,7 @@ pub mod general;
 pub mod history;
 pub mod mesh;
 pub mod runner;
+pub mod size_bands;
 pub mod step_mesh;
 pub mod stl_mesh;
 pub mod su2cfg;
@@ -113,6 +114,10 @@ pub struct CfdReport {
     pub wall_seconds: f64,
     pub mesh_nodes: usize,
     pub mesh_cells: usize,
+    /// The statistics of the mesh (`mesh_stats.json`): refinement level, quality (SICN, size jump at the layer top) and the
+    /// cell size by distance from the wall.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mesh_stats: Option<mesh::MeshStats>,
     /// Sum of the per-case wall times (cases run concurrently).
     pub case_seconds: f64,
     /// Failed cases bridged by interpolation.
@@ -505,6 +510,10 @@ pub fn build_table_with_progress(
     let work = work_dir(cfd, out_dir);
     let (mesh, resolved) = ensure_mesh_any(cfd, geom, raw, &atm, &work, budget.threads)?;
     let cfd = &resolved;
+    let quality = mesh::quality_warnings(&mesh.stats);
+    for w in &quality {
+        eprintln!("{}", coded_line("warning", "aero.cfd:", w));
+    }
     let dims = ref_dims(geom);
     let plan = plan_resources_mesh(cfd, budget, mesh.stats.cells, mesh.stats.nodes, case::case_list(cfd).len());
     for n in &plan.notes {
@@ -577,6 +586,7 @@ pub fn build_table_with_progress(
         wall_seconds: t0.elapsed().as_secs_f64(),
         mesh_nodes: mesh.stats.nodes,
         mesh_cells: mesh.stats.cells,
+        mesh_stats: Some(mesh.stats.clone()),
         case_seconds: results.iter().filter_map(|r| r.result.as_ref().map(|x| x.wall_seconds)).sum(),
         alpha_mode: format!("{:?}", cfd.alpha_mode).to_lowercase(),
         ranks_per_case: plan.ranks,
@@ -601,6 +611,7 @@ pub fn build_table_with_progress(
         warnings,
         ..Default::default()
     };
+    report.warnings.extend(quality);
     if let Some(info) = &mesh.stl {
         report.base_treatment = Some(info.base_treatment.clone());
         report.warnings.extend(info.warnings.clone());
@@ -688,7 +699,11 @@ pub fn build_table_with_progress(
         report.fin_cant_ref_deg = tab.meta.fin_cant_ref_deg;
         tab
     };
-    report.warnings.extend(asymmetry::warnings(&report.zero_angle, geom.fins.as_ref().map(|f| (cfd.wall_size, f.thickness)), cfd.model == FlowModel::Rans));
+    report.warnings.extend(asymmetry::warnings(
+        &report.zero_angle,
+        geom.fins.as_ref().map(|f| (cfd.level_wall_size(), f.thickness)),
+        cfd.model == FlowModel::Rans,
+    ));
     let solved_m = results.iter().filter(|r| r.result.is_some()).map(|r| r.spec.mach);
     let (lo, hi) = solved_m.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), m| (a.min(m), b.max(m)));
     if lo <= hi {

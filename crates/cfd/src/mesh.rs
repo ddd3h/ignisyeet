@@ -91,9 +91,19 @@
 //! `bl_thickness` (m) (thickest column), `bl_invalid` (invalid prisms in the written mesh; an invalid layer is a mesh
 //! error, so always 0), `bl_attempt` (1 or 2: the build that passed the check) and `bl_top_ratio_p99` /
 //! `bl_top_ratio_max` (ratio of the tetrahedron height at the layer top to the last layer height, larger over smaller).
+//! The statistics also carry `size_factor` (the refinement level, [`LevelSizes`]) and `size_bands` (cell count and cell
+//! length by distance from the wall, [`crate::size_bands`]); both are added after the mesher has finished, from the mesh file.
+//!
+//! # Refinement level
+//!
+//! `aero.cfd.size_factor` takes every target length of the mesh to one level in [`LevelSizes`] (and, for the prism layer,
+//! in [`bl_params`]); the mesher scripts read the resulting values from `params.json` as before, so a factor of 1 gives
+//! the parameters, the mesh hash and the mesh of an unscaled configuration. The far field, the geometry (profile
+//! tolerance, tail fairing, fin edge blunting) and the thresholds on the geometry are not scaled.
 
 use crate::case::hash_parts;
 use crate::config::{y_symmetric_layout, CfdOptions, FlowModel};
+use crate::size_bands::{QualityCounts, SizeBand};
 use crate::tools;
 use aero::atmosphere::Atmosphere;
 use anyhow::{bail, Context, Result};
@@ -106,6 +116,64 @@ pub const SCRIPT: &str = include_str!("mesh_gmsh.py");
 pub const WRITER: &str = include_str!("su2_writer.py");
 /// Prismatic boundary layer for the half or full domain (imported by [`SCRIPT`] and `mesh_step.py`).
 pub const BL_LAYER: &str = include_str!("bl_layer.py");
+
+/// Growth of the element size away from the wall per element row (the slope 0.2 of `h(s) = wall_size + 0.2 s`).
+pub const BASE_GROWTH: f64 = 1.2;
+/// Elements per circle of the curvature refinement of the rebuilt geometry and the CAD B-rep (the STL surface uses
+/// [`STL_CURVATURE_ELEMENTS`]).
+pub const CURVATURE_ELEMENTS: usize = 24;
+/// `Mesh.MeshSizeMin` of the rebuilt geometry and the STL surface in wall sizes: `wall_size / MIN_SIZE_DIVISOR`.
+pub const MIN_SIZE_DIVISOR: f64 = 8.0;
+/// Curvature refinement and smallest size of the STL surface: coarser than the CAD mesh, because curvature-driven sizes
+/// below the wall size make the remeshed discrete surface contain inverted facets that HXT rejects on some STLs (the 24
+/// elements per circle and `wall_size / 8` of the CAD mesh failed on the sample STL with a few 1e-7 m of coordinate noise).
+pub const STL_CURVATURE_ELEMENTS: usize = 12;
+pub const STL_MIN_SIZE_DIVISOR: f64 = 5.0;
+
+/// Number of curvature elements per circle on the level `factor` (`aero.cfd.size_factor`): the unscaled count divided by
+/// the factor and rounded (gmsh takes a whole number).
+pub fn scaled_curvature_elements(base: usize, factor: f64) -> usize {
+    if factor == 1.0 {
+        base
+    } else {
+        ((base as f64 / factor).round() as usize).max(1)
+    }
+}
+
+/// The target lengths of the mesh of one refinement level: the unscaled values (`wall_size`, `fin_size`, the far-field
+/// size `farfield radius / 10`, the growth `0.2` of the size away from the wall, the curvature count) taken to the
+/// level of `aero.cfd.size_factor` in one place, so that every length of the mesh scales by the same factor and the
+/// size field `h(s) = size_factor (wall_size + 0.2 s)` of the whole domain is geometrically similar to the unscaled
+/// one. The far-field radius, the geometry and the thresholds that decide whether the geometry is acceptable are not
+/// scaled (they keep using the options as given).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LevelSizes {
+    pub size_factor: f64,
+    /// Surface element size of the wall \[m\].
+    pub wall_size: f64,
+    /// Surface element size on the fin faces \[m\] ([`CfdOptions::fin_size_for`] of the unscaled options, scaled).
+    pub fin_size: f64,
+    /// Largest element size \[m\], reached in the far field.
+    pub max_size: f64,
+    /// Growth of the size per element row away from the wall: `1 + 0.2 size_factor`.
+    pub growth: f64,
+    pub curvature_elements: usize,
+}
+
+impl LevelSizes {
+    /// `fin_thickness`: thickness of the fins (`None` without fins), `farfield_radius`: radius \[m\] (the largest size is
+    /// a tenth of it), `base_curvature`: elements per circle of the unscaled mesh.
+    pub fn new(opt: &CfdOptions, fin_thickness: Option<f64>, farfield_radius: f64, base_curvature: usize) -> Self {
+        Self {
+            size_factor: opt.size_factor,
+            wall_size: opt.level_wall_size(),
+            fin_size: opt.level_fin_size(fin_thickness),
+            max_size: opt.level_length(farfield_radius / 10.0),
+            growth: 1.0 + opt.level_length(BASE_GROWTH - 1.0),
+            curvature_elements: scaled_curvature_elements(base_curvature, opt.size_factor),
+        }
+    }
+}
 
 /// Growth ratio of the prism layer heights.
 pub const BL_GROWTH: f64 = 1.2;
@@ -142,12 +210,12 @@ pub fn first_height(yplus: f64, length: f64, atm: &Atmosphere, mach: f64) -> f64
     yplus * atm.kinematic_viscosity() / (u * (0.5 * cf).sqrt())
 }
 
-/// Estimated y+ of the first prism layer (RANS): the first layer height of [`bl_params`] (chosen for `yplus` at
-/// [`BL_YPLUS_STATION`] of the body length) over the flat-plate height of y+ = 1 at the body length, at the largest
-/// solved Mach number (see [`first_height`]).
+/// Estimated y+ of the first prism layer (RANS): the first layer height of [`bl_params`] (chosen for `yplus` x
+/// `size_factor` at [`BL_YPLUS_STATION`] of the body length) over the flat-plate height of y+ = 1 at the body length, at
+/// the largest solved Mach number (see [`first_height`]).
 pub fn wall_yplus(opt: &CfdOptions, length: f64, atm: &Atmosphere) -> f64 {
     let m = opt.machs.iter().copied().fold(0.0, f64::max);
-    first_height(opt.yplus, BL_YPLUS_STATION * length, atm, m) / first_height(1.0, length, atm, m)
+    first_height(opt.level_yplus(), BL_YPLUS_STATION * length, atm, m) / first_height(1.0, length, atm, m)
 }
 
 /// Prism boundary layer (RANS), `bl` in `params.json`.
@@ -187,6 +255,34 @@ pub fn bl_layers(h1: f64, top: f64, ratio: f64) -> (usize, f64) {
     (n, t)
 }
 
+/// Growth ratio `r` (1 to 2) of `n` layers of first height `h1` that add up to `thickness` (1 when `n` layers of `h1` are
+/// already as thick).
+fn layer_ratio(h1: f64, n: usize, thickness: f64) -> f64 {
+    if thickness <= n as f64 * h1 {
+        return 1.0;
+    }
+    let (mut lo, mut hi) = (1.0f64, 2.0f64);
+    for _ in 0..100 {
+        let r = 0.5 * (lo + hi);
+        if h1 * (r.powi(n as i32) - 1.0) / (r - 1.0) > thickness {
+            hi = r;
+        } else {
+            lo = r;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// The prism layer of the level `factor` of a layer of first height `h1` and `thickness`: first height `factor h1`,
+/// growth ratio `BL_GROWTH^factor`, the same total thickness, the number of layers that follows from them and the
+/// growth ratio that makes exactly that many add up to the thickness. Returns (first height, layers, ratio).
+fn scaled_layer(h1: f64, thickness: f64, factor: f64) -> (f64, usize, f64) {
+    let h = h1 * factor;
+    let g = BL_GROWTH.powf(factor);
+    let n = (((1.0 + thickness * (g - 1.0) / h).ln() / g.ln()).round() as usize).max(1);
+    (h, n, layer_ratio(h, n, thickness))
+}
+
 /// Turbulent flat-plate boundary layer thickness `0.37 x Re_x^-0.2` at `x` for the freestream of `atm` at `mach`.
 pub fn turbulent_delta(x: f64, atm: &Atmosphere, mach: f64) -> f64 {
     let re = mach * atm.sound_speed * x / atm.kinematic_viscosity();
@@ -198,6 +294,13 @@ pub fn turbulent_delta(x: f64, atm: &Atmosphere, mach: f64) -> f64 {
 /// ([`bl_layers`]), with fewer layers where that is thicker than [`BL_DELTA_FACTOR`] boundary layer thicknesses at the
 /// body end (smallest solved Mach number) or [`BL_RADIUS_FRACTION`] of the largest body radius; base columns at most
 /// [`BL_BASE_FRACTION`] of the base radius; and the retry of [`BL_ATTEMPTS`].
+///
+/// With `size_factor` other than 1 the layer of the unscaled mesh above gives the total thickness, which every level
+/// keeps (the layer reaches the same distance from the wall, so the tetrahedra above it start at the same place);
+/// the first height is multiplied by the factor and the growth ratio is raised to the power of the factor, so the
+/// layer count follows from them. The size of the tetrahedra at the layer top ([`BlParams::top_size`]) is the factor
+/// times that of the unscaled mesh (not the last layer of the scaled one, which only approximates the factor), and the
+/// fan and the corner smoothing follow the scaled `wall_size`.
 pub fn bl_params(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere) -> BlParams {
     let m_max = opt.machs.iter().copied().fold(0.0, f64::max);
     let m_min = opt.machs.iter().copied().filter(|&m| m > 0.0).fold(f64::INFINITY, f64::min).min(m_max);
@@ -209,21 +312,24 @@ pub fn bl_params(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere) -> BlParam
         layers -= 1;
         thickness = h1 * (BL_GROWTH.powi(layers as i32) - 1.0) / (BL_GROWTH - 1.0);
     }
-    let last = h1 * BL_GROWTH.powi(layers as i32 - 1);
+    // The size of the tetrahedra above the unscaled layer.
+    let top_size = opt.level_length(opt.wall_size.min(h1 * BL_GROWTH.powi(layers as i32 - 1)));
+    let (h1, layers, ratio) = if opt.size_factor == 1.0 { (h1, layers, BL_GROWTH) } else { scaled_layer(h1, thickness, opt.size_factor) };
+    let wall_size = opt.level_wall_size();
     let mut next: Option<Box<BlParams>> = None;
     for &(smoothing, junction) in BL_ATTEMPTS.iter().rev() {
         next = Some(Box::new(BlParams {
             first_height: h1,
             layers,
-            ratio: BL_GROWTH,
+            ratio,
             thickness,
             edge_blunt: BL_EDGE_BLUNT,
             smoothing,
-            corner_smoothing: (2.0 * thickness / opt.wall_size).round() as usize,
+            corner_smoothing: (2.0 * thickness / wall_size).round() as usize,
             junction,
             fan: BL_FAN,
             base_thickness: thickness.min(BL_BASE_FRACTION * geom.base_radius),
-            top_size: opt.wall_size.min(last),
+            top_size,
             retry: next,
         }));
     }
@@ -365,6 +471,13 @@ pub fn cfd_profile(geom: &Geometry, tail_length: f64) -> Vec<[f64; 2]> {
 
 impl MeshParams {
     pub fn new(opt: &CfdOptions, geom: &Geometry, dir: &Path, threads: usize) -> Self {
+        Self::with_base(opt, geom, dir, threads, CURVATURE_ELEMENTS, MIN_SIZE_DIVISOR)
+    }
+
+    /// [`MeshParams::new`] with the curvature count and the smallest-size divisor of the unscaled mesh given (the STL
+    /// surface uses [`STL_CURVATURE_ELEMENTS`] and [`STL_MIN_SIZE_DIVISOR`]); the lengths are those of the refinement
+    /// level of `opt.size_factor` ([`LevelSizes`]).
+    pub fn with_base(opt: &CfdOptions, geom: &Geometry, dir: &Path, threads: usize, curvature_elements: usize, min_size_divisor: f64) -> Self {
         let length = geom.length;
         let r = opt.farfield * length;
         let p = |n: &str| dir.join(n).display().to_string();
@@ -377,6 +490,7 @@ impl MeshParams {
             (false, true) => (true, "full_mirror"),
             (false, false) => (false, "full_box"),
         };
+        let sizes = LevelSizes::new(opt, fins.as_ref().map(|f| f.thickness), r, curvature_elements);
         MeshParams {
             out_su2: p("mesh.su2"),
             y_mirror,
@@ -391,12 +505,12 @@ impl MeshParams {
             center_x: 0.5 * length,
             farfield_radius: r,
             symmetry: opt.symmetry,
-            wall_size: opt.wall_size,
-            fin_size: opt.fin_size_for(fins.as_ref().map(|f| f.thickness)),
-            max_size: r / 10.0,
-            growth: 1.2,
-            curvature_elements: 24,
-            min_size_divisor: 8.0,
+            wall_size: sizes.wall_size,
+            fin_size: sizes.fin_size,
+            max_size: sizes.max_size,
+            growth: sizes.growth,
+            curvature_elements: sizes.curvature_elements,
+            min_size_divisor,
             tail_length,
             threads: threads.max(1),
             fin_roll_deg: opt.fin_roll_deg,
@@ -419,8 +533,8 @@ impl MeshParams {
     }
 }
 
-/// Mesh statistics (`mesh_stats.json` written by the script).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Mesh statistics (`mesh_stats.json` written by the script, completed by [`record_level`]).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeshStats {
     pub nodes: usize,
     pub cells: usize,
@@ -455,6 +569,136 @@ pub struct MeshStats {
     pub bl_top_ratio_p99: f64,
     #[serde(default)]
     pub bl_top_ratio_max: f64,
+    /// Refinement level of the mesh (`aero.cfd.size_factor`).
+    #[serde(default = "unit_size_factor")]
+    pub size_factor: f64,
+    /// Cell count and cell length by distance from the wall, see [`crate::size_bands`] (empty when they could not be
+    /// computed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub size_bands: Vec<SizeBand>,
+    /// Counts of poor tetrahedra and of large size jumps at the layer top of the written mesh, which unlike the smallest
+    /// SICN and the largest jump do not depend on one cell (`None` when they could not be computed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_counts: Option<QualityCounts>,
+    /// Why the size bands and the quality counts could not be computed; recorded once, they are not computed again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis_error: Option<String>,
+}
+
+impl Default for MeshStats {
+    fn default() -> Self {
+        Self {
+            nodes: 0,
+            cells: 0,
+            by_type: Default::default(),
+            quality_sicn_min: 0.0,
+            quality_sicn_mean: 0.0,
+            cells_bad: 0,
+            wall_triangles: 0,
+            seconds_setup: 0.0,
+            seconds_mesh: 0.0,
+            bl_layers: 0,
+            bl_first_height: 0.0,
+            bl_thickness: 0.0,
+            bl_invalid: 0,
+            bl_attempt: 0,
+            bl_top_ratio_p99: 0.0,
+            bl_top_ratio_max: 0.0,
+            size_factor: unit_size_factor(),
+            size_bands: Vec::new(),
+            quality_counts: None,
+            analysis_error: None,
+        }
+    }
+}
+
+fn unit_size_factor() -> f64 {
+    1.0
+}
+
+/// SICN below which a tetrahedron counts as very flat.
+pub const SICN_FLAT: f64 = 0.01;
+/// Share of the tetrahedra with a SICN below [`SICN_FLAT`] above which [`quality_warnings`] warns (1 in 100 000). The Basic
+/// Finner RANS levels at `size_factor` 1, 0.794 and 0.63 have 2.6e-6, 2.6e-6 and 6.4e-6 (an earlier mesh of the finest level,
+/// with the tetrahedra above the layer 4 % larger, had 2.2e-5: counts of single cells vary from mesh to mesh).
+pub const SICN_FLAT_FRACTION_WARN: f64 = 1e-5;
+/// Size jump at the layer top (tetrahedron height over last layer height, or the inverse) that counts as large.
+pub const BL_TOP_JUMP: f64 = 100.0;
+/// Share of the faces at the layer top with a jump above [`BL_TOP_JUMP`] above which [`quality_warnings`] warns (1 in
+/// 10 000). The same levels have 4.7e-5, 3.1e-5 and 9.9e-5 (the earlier mesh of the finest level had 3.0e-4).
+pub const BL_TOP_JUMP_FRACTION_WARN: f64 = 1e-4;
+
+/// Warnings about the quality of the mesh (they do not stop a run), from the counts of [`QualityCounts`]: the share of
+/// very flat tetrahedra, and for a mesh with a prism layer the share of layer-top faces with a large size jump. The smallest
+/// SICN and the largest jump are one cell each and only reported; the counts are in `mesh_stats.json` for every level.
+pub fn quality_warnings(stats: &MeshStats) -> Vec<String> {
+    let mut w = Vec::new();
+    let Some(q) = &stats.quality_counts else { return w };
+    if q.tets > 0 && q.sicn_below_0_01 as f64 > SICN_FLAT_FRACTION_WARN * q.tets as f64 {
+        w.push(format!(
+            "[IY-F514] mesh quality: {} of {} tetrahedra ({:.1e}) have a SICN below {SICN_FLAT} (smallest {:.4}; {} are below 0.05): flat tetrahedra make the \
+             discretisation error of their neighbourhood larger than the cell size says; compare these counts between the levels of a grid study",
+            q.sicn_below_0_01,
+            q.tets,
+            q.sicn_below_0_01 as f64 / q.tets as f64,
+            q.sicn_min,
+            q.sicn_below_0_05
+        ));
+    }
+    if q.bl_top_faces > 0 && q.bl_top_faces_above_100 as f64 > BL_TOP_JUMP_FRACTION_WARN * q.bl_top_faces as f64 {
+        w.push(format!(
+            "[IY-F515] mesh quality: at {} of {} faces at the top of the prism layer ({:.1e}) the height of the tetrahedron on the face and the height of \
+             the last prism layer differ by a factor of more than {BL_TOP_JUMP} (largest {:.0}; 99.9 % of the faces are within {:.1}): the extremes are \
+             single flat tetrahedra on the layer top, observed in front of the leading edge of the fins",
+            q.bl_top_faces_above_100,
+            q.bl_top_faces,
+            q.bl_top_faces_above_100 as f64 / q.bl_top_faces as f64,
+            q.bl_top_ratio_max,
+            q.bl_top_ratio_p99_9
+        ));
+    }
+    w
+}
+
+/// Records the refinement level, the size bands and the quality counts of the finished mesh `su2` in `stats`, and in
+/// `stats_json` when they changed. They are computed from the mesh file unless `stats` has them (a mesh of an older stamp
+/// has not) or an earlier attempt failed: that failure is recorded once and not tried again. They are a diagnostic, so
+/// when they cannot be computed the mesh is still used. Returns whether `stats` changed.
+pub(crate) fn record_level(stats: &mut MeshStats, su2: &Path, stats_json: &Path, size_factor: f64, length: f64) -> bool {
+    let mut changed = stats.size_factor != size_factor;
+    stats.size_factor = size_factor;
+    if (stats.size_bands.is_empty() || stats.quality_counts.is_none()) && stats.analysis_error.is_none() {
+        let layer = (stats.bl_layers > 0).then_some(stats.bl_thickness);
+        match crate::size_bands::analyse(su2, length, layer) {
+            Ok((bands, counts)) => {
+                stats.size_bands = bands;
+                stats.quality_counts = Some(counts);
+            }
+            Err(e) => {
+                eprintln!("note: aero.cfd: the cell sizes by wall distance and the quality counts could not be computed (not tried again): {e:#}");
+                stats.analysis_error = Some(format!("{e:#}"));
+            }
+        }
+        changed = true;
+    }
+    if changed {
+        // Keep the keys the mesher wrote; add the level, the bands and the counts.
+        let merged = std::fs::read_to_string(stats_json).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|mut v| {
+            let o = v.as_object_mut()?;
+            let ours = serde_json::to_value(&*stats).ok()?;
+            for key in ["size_factor", "size_bands", "quality_counts", "analysis_error"] {
+                match ours.get(key) {
+                    Some(value) => o.insert(key.into(), value.clone()),
+                    None => o.remove(key),
+                };
+            }
+            serde_json::to_string_pretty(&v).ok()
+        });
+        if let Some(text) = merged {
+            let _ = std::fs::write(stats_json, text);
+        }
+    }
+    changed
 }
 
 /// A mesh on disk.
@@ -549,6 +793,13 @@ fn failure_kind(status: &std::process::ExitStatus) -> String {
     "gmsh meshing failed".into()
 }
 
+/// The statistics of the mesh in `dir` when its stamp is for the mesh hash `hash` and the mesh file is there: a mesh of
+/// other settings (another `size_factor` among them) is not served.
+fn cached_stats(dir: &Path, hash: &str) -> Option<MeshStats> {
+    let st = std::fs::read_to_string(dir.join("mesh.json")).ok().and_then(|t| serde_json::from_str::<Stamp>(&t).ok())?;
+    (st.hash == hash && dir.join("mesh.su2").exists()).then_some(st.stats)
+}
+
 /// Meshes (or reuses the cached mesh) into `<workdir>/mesh/`. `atm` is the freestream of the cases (prism layer
 /// height of RANS).
 pub fn ensure_mesh(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, workdir: &Path, threads: usize) -> Result<MeshResult> {
@@ -566,10 +817,11 @@ pub fn ensure_mesh(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, workdir:
     let hash = mesh_hash(&params);
     let su2 = dir.join("mesh.su2");
     let stamp_path = dir.join("mesh.json");
-    if let Some(st) = std::fs::read_to_string(&stamp_path).ok().and_then(|t| serde_json::from_str::<Stamp>(&t).ok()) {
-        if st.hash == hash && su2.exists() {
-            return Ok(MeshResult { su2, hash, stats: st.stats, cached: true, stl: None, step: None });
+    if let Some(mut stats) = cached_stats(&dir, &hash) {
+        if record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length) {
+            std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
         }
+        return Ok(MeshResult { su2, hash, stats, cached: true, stl: None, step: None });
     }
     let _ = std::fs::remove_file(&stamp_path);
     let tools = tools::check_tools(opt, &[]);
@@ -597,7 +849,8 @@ pub fn ensure_mesh(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, workdir:
         let tail = tail.join("\n");
         bail!("{}{} (log: {}):\n{tail}", failure_code(&out.status, &tail), failure_kind(&out.status), dir.join("mesh.log").display());
     }
-    let stats: MeshStats = serde_json::from_str(&std::fs::read_to_string(&params.stats_json)?).context("bad mesh_stats.json")?;
+    let mut stats: MeshStats = serde_json::from_str(&std::fs::read_to_string(&params.stats_json)?).context("bad mesh_stats.json")?;
+    record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length);
     std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
     Ok(MeshResult { su2, hash, stats, cached: false, stl: None, step: None })
 }
@@ -879,6 +1132,274 @@ mod tests {
         assert!(s.len() < pts.len() && s.len() > 3);
         let line: Vec<[f64; 2]> = (0..10).map(|i| [i as f64, 2.0 * i as f64]).collect();
         assert_eq!(simplify(&line, 1e-9).len(), 2);
+    }
+
+    /// Mesh inputs of the default options (and of a few variants) at the sample rocket: the digest of the serialised
+    /// parameters (what `params.json` holds) and the mesh hash (parameters and scripts). A change of any of them
+    /// invalidates every cached mesh and changes the mesh of an existing configuration; update the values only when
+    /// that is intended.
+    #[test]
+    fn mesh_inputs_of_the_default_options_are_pinned() {
+        let g = sample_geom();
+        let atm = AtmosphereModel::default().at(0.0);
+        let dir = Path::new("/a");
+        let digest = |p: &MeshParams| hash_parts(&[serde_json::to_string(p).unwrap().as_bytes()]);
+        let cad = |o: &CfdOptions| MeshParams::cad(o, &g, &atm, dir, 4);
+        let stl_opt = CfdOptions { surface: crate::config::SurfaceKind::Stl, ..Default::default() };
+        let mut stl = MeshParams::with_base(&stl_opt, &g, dir, 4, STL_CURVATURE_ELEMENTS, STL_MIN_SIZE_DIVISOR);
+        stl.kind = "stl".into();
+        stl.domain = "stl_half".into();
+        stl.union_hash = "u".into();
+        stl.stl_surface = "union_clip.stl".into();
+        stl.stl_remesh = "classify".into();
+        stl.tail_length = 0.0;
+        let cases: Vec<(&str, MeshParams)> = vec![
+            ("euler", cad(&CfdOptions::default())),
+            ("euler_wall6", cad(&CfdOptions { wall_size: 0.006, ..Default::default() })),
+            ("euler_fin_size", cad(&CfdOptions { wall_size: 0.006, fin_size: crate::FinSize::Size(0.003), ..Default::default() })),
+            ("rans", cad(&CfdOptions::rans())),
+            ("rans_wall3_yplus2", cad(&CfdOptions { wall_size: 0.003, yplus: 2.0, ..CfdOptions::rans() })),
+            ("stl", stl),
+        ];
+        let want = [
+            ("euler", "7999c85c7f7528e8", "23915d7db9fe60a4"),
+            ("euler_wall6", "66cd451b6b4f3a14", "2fee8e9f7d75d238"),
+            ("euler_fin_size", "13a6d4b27fb64a45", "c1f1e29cd2ed623b"),
+            ("rans", "899d31cdde1b72b8", "c54ebb1dfc7ad7c4"),
+            ("rans_wall3_yplus2", "0b5c194972baf5c4", "ecce12813a20b7c8"),
+            ("stl", "d3345145954c995a", "9b4c74d33c9c8f47"),
+        ];
+        assert_eq!(cases.len(), want.len());
+        for ((name, p), (wn, wd, wh)) in cases.iter().zip(want) {
+            assert_eq!((*name, digest(p).as_str(), mesh_hash(p).as_str()), (wn, wd, wh), "{name}");
+        }
+    }
+
+    #[test]
+    fn size_factor_scales_every_length_of_the_mesh_and_nothing_else() {
+        let g = sample_geom();
+        let atm = AtmosphereModel::default().at(0.0);
+        let dir = Path::new("/a");
+        let t = g.fins.as_ref().unwrap().thickness;
+        let base = MeshParams::cad(&CfdOptions::default(), &g, &atm, dir, 4);
+        for f in [0.5, 0.794, 0.63, 2.0] {
+            let o = CfdOptions { size_factor: f, ..Default::default() };
+            let p = MeshParams::cad(&o, &g, &atm, dir, 4);
+            // The sizes: wall, fin (a quarter of the fin thickness, scaled), largest size, growth slope 0.2 f, curvature count / f.
+            assert!((p.wall_size / (f * base.wall_size) - 1.0).abs() < 1e-12, "{f}");
+            assert!((p.fin_size / (f * t / 4.0) - 1.0).abs() < 1e-12, "{f}");
+            assert!((p.max_size / (f * base.max_size) - 1.0).abs() < 1e-12, "{f}");
+            assert!(((p.growth - 1.0) / (f * (base.growth - 1.0)) - 1.0).abs() < 1e-12, "{f}");
+            assert_eq!(p.curvature_elements, (24.0 / f).round() as usize, "{f}");
+            // The size field h(s) = f (wall_size + 0.2 s) reaches the largest size at the same distance, and the smallest size
+            // (wall_size over the divisor) scales.
+            let dist = |m: &MeshParams| (m.max_size - m.wall_size) / (m.growth - 1.0);
+            assert!((dist(&p) / dist(&base) - 1.0).abs() < 1e-12, "{f}");
+            assert_eq!(p.min_size_divisor, base.min_size_divisor);
+            // The domain and the geometry do not change.
+            assert_eq!((p.farfield_radius, p.center_x, p.length, p.tail_length), (base.farfield_radius, base.center_x, base.length, base.tail_length));
+            assert_eq!(serde_json::to_string(&p.profile).unwrap(), serde_json::to_string(&base.profile).unwrap());
+            assert_eq!(serde_json::to_string(&p.fins).unwrap(), serde_json::to_string(&base.fins).unwrap());
+            assert_ne!(mesh_hash(&p), mesh_hash(&base), "{f}");
+        }
+        // An explicit fin size scales too; the STL surface scales its own curvature count.
+        let e = MeshParams::cad(&CfdOptions { fin_size: crate::FinSize::Size(0.0015), size_factor: 0.5, ..Default::default() }, &g, &atm, dir, 4);
+        assert!((e.fin_size - 0.00075).abs() < 1e-15);
+        let s = MeshParams::with_base(&CfdOptions { size_factor: 0.5, ..Default::default() }, &g, dir, 4, STL_CURVATURE_ELEMENTS, STL_MIN_SIZE_DIVISOR);
+        assert_eq!((s.curvature_elements, s.min_size_divisor), (24, 5.0));
+        // The fin refinement switches on and off at the same place (fin_size < wall_size) on every level.
+        for f in [0.5, 1.0, 2.0] {
+            let r = MeshParams::cad(&CfdOptions { size_factor: f, ..CfdOptions::rans() }, &g, &atm, dir, 4);
+            assert_eq!(r.fin_size, r.wall_size, "{f}");
+        }
+        assert_eq!(scaled_curvature_elements(24, 1.0), 24);
+        assert_eq!(scaled_curvature_elements(24, 0.794), 30);
+        assert_eq!(scaled_curvature_elements(24, 0.63), 38);
+        assert_eq!(scaled_curvature_elements(12, 3.0), 4);
+    }
+
+    #[test]
+    fn size_factor_keeps_the_layer_thickness_and_refines_its_layers() {
+        let g = sample_geom();
+        let atm = AtmosphereModel::default().at(0.0);
+        let machs = vec![0.8, 2.0];
+        // 8 mm: the cap decides the thickness; 2.5 mm: the growth law (no cap).
+        for w in [0.008, 0.0025] {
+            let o = |f: f64| CfdOptions { size_factor: f, wall_size: w, machs: machs.clone(), ..CfdOptions::rans() };
+            let b = bl_params(&o(1.0), &g, &atm);
+            let mut previous = (b.layers, b.first_height);
+            for f in [0.794, 0.63, 0.5] {
+                let l = bl_params(&o(f), &g, &atm);
+                // The total thickness is that of the unscaled layer; the first height scales; the growth ratio is 1.2^f.
+                assert_eq!(l.thickness, b.thickness, "{w} {f}");
+                assert!((l.first_height / (f * b.first_height) - 1.0).abs() < 1e-12, "{w} {f}");
+                assert!((l.ratio.ln() / (f * BL_GROWTH.ln()) - 1.0).abs() < 0.03, "{w} {f}: {}", l.ratio);
+                assert!(l.layers > previous.0 && l.first_height < previous.1, "{w} {f}: {} layers", l.layers);
+                // The layers add up to the thickness with that ratio.
+                let sum = l.first_height * (l.ratio.powi(l.layers as i32) - 1.0) / (l.ratio - 1.0);
+                assert!((sum / l.thickness - 1.0).abs() < 1e-9, "{w} {f}");
+                // The tetrahedra above start at f times the unscaled size (the last layer of the scaled layer is only about
+                // f times the last layer of the unscaled one); the base cap is geometry.
+                assert!((l.top_size / (f * b.top_size) - 1.0).abs() < 1e-12, "{w} {f}: {} vs {}", l.top_size, f * b.top_size);
+                let last = l.first_height * l.ratio.powi(l.layers as i32 - 1);
+                let last_1 = b.first_height * b.ratio.powi(b.layers as i32 - 1);
+                assert!((last / (f * last_1) - 1.0).abs() < 0.1, "{w} {f}");
+                assert_eq!(l.base_thickness, b.base_thickness);
+                assert_eq!(l.corner_smoothing, (2.0 * l.thickness / (f * w)).round() as usize);
+                // Each level keeps the retry chain of the unscaled layer.
+                assert_eq!(l.retry.as_ref().map(|r| (r.smoothing, r.layers)), b.retry.as_ref().map(|r| (r.smoothing, l.layers)));
+                previous = (l.layers, l.first_height);
+            }
+            // A coarser level has fewer layers, the same thickness.
+            let c = bl_params(&o(2.0), &g, &atm);
+            assert!(c.layers < b.layers && c.thickness == b.thickness && c.first_height > b.first_height);
+        }
+        // y+ of the first cell follows the level.
+        let rans = CfdOptions::rans();
+        let y = |f: f64| wall_yplus(&CfdOptions { size_factor: f, ..rans.clone() }, g.length, &atm);
+        assert!((y(0.5) / y(1.0) - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn quality_warnings_follow_the_counts_not_the_single_worst_cell() {
+        // Counts of Basic Finner RANS meshes (size_factor 1, 0.794 and an earlier mesh of 0.63 that had more flat cells than the
+        // current one): tetrahedra, those below SICN 0.05 / 0.01, smallest SICN, layer-top faces, those above a jump of 100, largest jump.
+        let level = |tets, below_05, below_01, sicn, faces, above_100, max| MeshStats {
+            bl_layers: 42,
+            quality_counts: Some(QualityCounts {
+                tets,
+                sicn_min: sicn,
+                sicn_below_0_05: below_05,
+                sicn_below_0_01: below_01,
+                bl_top_faces: faces,
+                bl_top_ratio_max: max,
+                bl_top_ratio_p99_9: 11.0,
+                bl_top_faces_above_10: 30,
+                bl_top_faces_above_100: above_100,
+            }),
+            ..Default::default()
+        };
+        // One sliver in 380 000 tetrahedra and one face in 21 000 do not warn, however small the SICN and large the jump.
+        assert!(quality_warnings(&level(380_392, 2, 1, 0.0062, 20_859, 1, 128.0)).is_empty());
+        assert!(quality_warnings(&level(768_446, 10, 2, 0.0011, 31_933, 1, 578.0)).is_empty());
+        // 33 of 1.5 million and 15 of 50 000 do.
+        let m = quality_warnings(&level(1_515_515, 52, 33, 0.0011, 50_277, 15, 465.0));
+        assert!(m.len() == 2 && m[0].starts_with("[IY-F514]") && m[0].contains("33 of 1515515") && m[0].contains("0.0011"), "{m:?}");
+        assert!(m[1].starts_with("[IY-F515]") && m[1].contains("15 of 50277") && m[1].contains("465"), "{m:?}");
+        // Without a prism layer only the tetrahedra are checked; counts that could not be computed raise nothing.
+        let mut e = level(1_000_000, 50, 20, 0.004, 0, 0, 0.0);
+        e.bl_layers = 0;
+        let w = quality_warnings(&e);
+        assert!(w.len() == 1 && w[0].starts_with("[IY-F514]"), "{w:?}");
+        assert!(quality_warnings(&MeshStats::default()).is_empty());
+    }
+
+    #[test]
+    fn stats_of_an_older_stamp_load_and_gain_the_level_the_bands_and_the_counts() {
+        // A stamp written before the refinement level existed has neither key.
+        let old = r#"{"nodes":4,"cells":1,"by_type":{"Tetrahedron 4":1},"quality_sicn_min":0.5,"quality_sicn_mean":0.5,
+            "cells_sicn_below_0.05":0,"wall_triangles":1}"#;
+        let mut stats: MeshStats = serde_json::from_str(old).unwrap();
+        assert!(stats.size_factor == 1.0 && stats.size_bands.is_empty());
+        let dir = TempDir::new("record_level");
+        let su2 = dir.join("mesh.su2");
+        std::fs::write(
+            &su2,
+            "NDIME= 3\nNELEM= 1\n10 0 1 2 3 0\nNPOIN= 4\n0 0 0 0\n1 0 0 1\n0 1 0 2\n0 0 1 3\nNMARK= 1\nMARKER_TAG= wall\nMARKER_ELEMS= 1\n5 0 1 2\n",
+        )
+        .unwrap();
+        let json = dir.join("mesh_stats.json");
+        std::fs::write(&json, old.replace("\"nodes\":4", "\"nodes\":4,\"seconds_mesh\":1.5")).unwrap();
+        assert!(record_level(&mut stats, &su2, &json, 0.5, 1.0));
+        assert_eq!((stats.size_factor, stats.size_bands.len()), (0.5, 4));
+        assert_eq!(stats.size_bands.iter().map(|b| b.cells).sum::<usize>(), 1);
+        assert_eq!(stats.quality_counts.as_ref().map(|q| q.tets), Some(1));
+        // The statistics file keeps the keys of the mesher and gains the new ones.
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
+        assert!(v["seconds_mesh"] == 1.5 && v["size_factor"] == 0.5 && v["size_bands"].as_array().unwrap().len() == 4, "{v}");
+        assert!(v["quality_counts"]["tets"] == 1 && v.get("analysis_error").is_none(), "{v}");
+        // The record is complete: nothing changes the second time.
+        assert!(!record_level(&mut stats, &su2, &json, 0.5, 1.0));
+        // A stamp with the bands of the first version but no quality counts gets the counts.
+        let mut half = stats.clone();
+        half.quality_counts = None;
+        assert!(record_level(&mut half, &su2, &json, 0.5, 1.0) && half.quality_counts.is_some());
+    }
+
+    #[test]
+    fn a_failed_analysis_is_recorded_once_and_not_repeated() {
+        let dir = TempDir::new("record_level_failure");
+        let json = dir.join("mesh_stats.json");
+        std::fs::write(&json, r#"{"nodes":4,"cells":1}"#).unwrap();
+        let mut broken = MeshStats::default();
+        assert_eq!(broken.size_factor, 1.0);
+        assert!(record_level(&mut broken, &dir.join("missing.su2"), &json, 0.794, 1.0));
+        assert!(broken.size_factor == 0.794 && broken.size_bands.is_empty() && broken.quality_counts.is_none());
+        assert!(broken.analysis_error.as_deref().is_some_and(|e| e.contains("missing.su2")), "{:?}", broken.analysis_error);
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
+        assert!(v["analysis_error"].is_string() && v["size_factor"] == 0.794, "{v}");
+        // Another use does not try again, even with a readable mesh, and reports no change.
+        std::fs::write(
+            dir.join("mesh.su2"),
+            "NDIME= 3\nNELEM= 1\n10 0 1 2 3 0\nNPOIN= 4\n0 0 0 0\n1 0 0 1\n0 1 0 2\n0 0 1 3\nNMARK= 1\nMARKER_TAG= wall\nMARKER_ELEMS= 1\n5 0 1 2\n",
+        )
+        .unwrap();
+        assert!(!record_level(&mut broken, &dir.join("mesh.su2"), &json, 0.794, 1.0) && broken.size_bands.is_empty());
+    }
+
+    /// A stamp of the mesh of `opt` with a mesh file that is not a mesh, as the mesher leaves them.
+    fn fake_mesh(dir: &Path, opt: &CfdOptions) -> String {
+        let g = sample_geom();
+        let atm = AtmosphereModel::default().at(0.0);
+        let mesh_dir = dir.join("mesh");
+        std::fs::create_dir_all(&mesh_dir).unwrap();
+        let hash = mesh_hash(&MeshParams::cad(opt, &g, &atm, &mesh_dir, 4));
+        std::fs::write(mesh_dir.join("mesh.su2"), "fake").unwrap();
+        let band = SizeBand { name: "0..0.01L".into(), from_m: 0.0, to_m: Some(0.016), cells: 1, median_m: Some(1e-3), p90_m: Some(1e-3) };
+        let stats = MeshStats { nodes: 7, cells: 9, size_factor: opt.size_factor, size_bands: vec![band], ..Default::default() };
+        std::fs::write(mesh_dir.join("mesh.json"), serde_json::to_string(&Stamp { hash: hash.clone(), stats }).unwrap()).unwrap();
+        hash
+    }
+
+    #[test]
+    fn levels_in_different_directories_keep_their_own_mesh_and_one_directory_keeps_one() {
+        let g = sample_geom();
+        let atm = AtmosphereModel::default().at(0.0);
+        // No tools: a mesh that is not cached cannot be built here, so a call that returns is a cache hit.
+        let level = |f: f64| CfdOptions { size_factor: f, prefix: "/nonexistent-cfd-prefix".into(), ..Default::default() };
+        let (a, b) = (TempDir::new("level_a"), TempDir::new("level_b"));
+        let (ha, hb) = (fake_mesh(&a, &level(1.0)), fake_mesh(&b, &level(0.794)));
+        assert_ne!(ha, hb);
+        // Each directory serves its own level from the cache.
+        let ra = ensure_mesh(&level(1.0), &g, &atm, &a, 4).unwrap();
+        let rb = ensure_mesh(&level(0.794), &g, &atm, &b, 4).unwrap();
+        assert!(ra.cached && rb.cached && ra.hash == ha && rb.hash == hb);
+        assert_eq!((ra.stats.nodes, ra.stats.size_factor, rb.stats.size_factor), (7, 1.0, 0.794));
+        // The same directory with another size factor does not reuse the mesh: the stamp is of another hash.
+        let hash = |f: f64| mesh_hash(&MeshParams::cad(&level(f), &g, &atm, &a.join("mesh"), 4));
+        assert!(cached_stats(&a.join("mesh"), &hash(1.0)).is_some());
+        for f in [0.794, 0.63, 2.0] {
+            assert!(cached_stats(&a.join("mesh"), &hash(f)).is_none(), "{f}");
+        }
+        // A missing mesh file is not served either.
+        std::fs::remove_file(a.join("mesh/mesh.su2")).unwrap();
+        assert!(cached_stats(&a.join("mesh"), &hash(1.0)).is_none());
+        // The working directory is below the output directory: two output directories never share one (a relative
+        // workdir); an absolute workdir is shared by every run that names it.
+        let o = CfdOptions::default();
+        assert_ne!(crate::work_dir(&o, Path::new("/out_a")), crate::work_dir(&o, Path::new("/out_b")));
+        let abs = CfdOptions { workdir: "/scratch/shared".into(), ..CfdOptions::default() };
+        assert_eq!(crate::work_dir(&abs, Path::new("/out_a")), crate::work_dir(&abs, Path::new("/out_b")));
+    }
+
+    #[test]
+    fn layer_ratio_solves_the_geometric_sum() {
+        for (h, n, t) in [(1e-6, 40, 5e-3), (3e-7, 66, 5.56e-3), (1e-5, 8, 4e-4)] {
+            let r = layer_ratio(h, n, t);
+            let sum = h * (r.powi(n as i32) - 1.0) / (r - 1.0);
+            assert!((sum / t - 1.0).abs() < 1e-9 && r > 1.0 && r < 2.0, "{h} {n} {t}: {r}");
+        }
+        assert_eq!(layer_ratio(1e-3, 3, 2e-3), 1.0);
     }
 
     #[test]

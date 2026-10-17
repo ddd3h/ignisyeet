@@ -2286,6 +2286,54 @@ IY-F513
 関連
     :ref:`sec-cfd-fidelity`
 
+.. _IY-F514:
+
+IY-F514
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F514]: aero.cfd: mesh quality: <n> of <N> tetrahedra (<fraction>) have a SICN below 0.01 (smallest <value>; <m> are below 0.05): flat tetrahedra make the discretisation error of their neighbourhood larger than the cell size says; compare these counts between the levels of a grid study
+
+意味
+    SICN（1 が理想の形、0 に近いほど平らにつぶれた形）が 0.01 を下回る四面体の割合が、10 万分の 1 を超える。計算は止まらない。その四面体のまわりの離散化誤差は、セルの大きさから期待するよりも大きくなりうる。
+    最小の SICN は 1 個のセルの値なので、警告の判定には使わず、数だけを示す。
+
+主な原因
+    扁平な四面体が、層の上面やフィンの縁のように形状が細かく変わる場所にできた。Basic Finner の RANS では、SICN の最も小さい四面体が、層の上面にあるフィンの前縁の手前の扁平な四面体で、:ref:`IY-F515 <IY-F515>` の最大の比をつくる四面体と同じだった。
+
+対処
+    ``mesh_stats.json`` の ``quality_counts``\ （``sicn_below_0_01``、``sicn_below_0_05``、``sicn_min``）を段ごとに比べる。格子収束を調べるときは、細かい段で扁平な四面体の割合が増えていないことを確かめる。
+
+関連
+    :ref:`sec-cfd-size-factor`
+
+.. _IY-F515:
+
+IY-F515
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F515]: aero.cfd: mesh quality: at <n> of <N> faces at the top of the prism layer (<fraction>) the height of the tetrahedron on the face and the height of the last prism layer differ by a factor of more than 100 (largest <value>; 99.9 % of the faces are within <value>): the extremes are single flat tetrahedra on the layer top, observed in front of the leading edge of the fins
+
+意味
+    RANS のプリズム層の上面の面で、その上の四面体の高さと最後の層の高さが 100 倍を超えて違う面の割合が、1 万分の 1 を超える。比は大きいほうを小さいほうで割った値で、どちらが大きい場合も含む。計算は止まらない。
+    最大の比は 1 個のセルの値なので、警告の判定には使わず、値だけを示す。
+
+主な原因
+    層の上面の三角形に、扁平な四面体が付いた。Basic Finner では、フィンの前縁の手前で、高さが最後の層の高さよりずっと低い（数百分の一）四面体が、最大の比をつくっていた。層の上面の大部分では比は 2 前後で、99.9 % の面は約 10 以内である。
+
+対処
+    ``mesh_stats.json`` の ``quality_counts``\ （``bl_top_faces_above_100``、``bl_top_ratio_p99_9``、``bl_top_ratio_max``）を段ごとに比べる。扁平な四面体は :ref:`IY-F514 <IY-F514>` にも数えられる。
+
+関連
+    :ref:`sec-cfd-size-factor`
+
 .. _IY-F520:
 
 IY-F520

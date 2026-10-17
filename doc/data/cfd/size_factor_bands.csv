@@ -1,0 +1,27 @@
+# Cell count and cell length (volume^(1/3)) by distance of the cell centre from the wall, per level of aero.cfd.size_factor (same runs as size_factor_levels.csv). Bands: 0..0.01L (Euler), 0..T (RANS: the prism layer of thickness T = 5.56 mm), T..0.1L, 0.01L..0.1L, 0.1L..L, L..R (beyond the body length L up to the far field); L = 1.5 m (sample rocket) and 0.3 m (Basic Finner).
+# median_mm, p90_mm: median and 90th percentile of the cell length. median_ratio_to_level1: median of the level over the median of size_factor 1.0 in the same band; the ideal value is size_factor.
+case,size_factor,band,from_mm,to_mm,cells,median_mm,p90_mm,median_ratio_to_level1
+euler_sample_rocket,1.0,0..0.01L,0.0,15.0,659836,0.9217,2.2643,1.0
+euler_sample_rocket,1.0,0.01L..0.1L,15.0,150.0,120972,6.2864,14.0017,1.0
+euler_sample_rocket,1.0,0.1L..L,150.0,1500.0,24402,41.5162,121.855,1.0
+euler_sample_rocket,1.0,L..R,1500.0,,17864,1388.2182,1969.9901,1.0
+euler_sample_rocket,0.794,0..0.01L,0.0,15.0,1289810,0.7342,1.784,0.797
+euler_sample_rocket,0.794,0.01L..0.1L,15.0,150.0,240154,4.9977,11.1995,0.795
+euler_sample_rocket,0.794,0.1L..L,150.0,1500.0,47566,33.1261,96.8101,0.798
+euler_sample_rocket,0.794,L..R,1500.0,,34690,1098.7273,1578.0351,0.791
+euler_sample_rocket,0.63,0..0.01L,0.0,15.0,2532482,0.586,1.4122,0.636
+euler_sample_rocket,0.63,0.01L..0.1L,15.0,150.0,476090,3.9766,8.9637,0.633
+euler_sample_rocket,0.63,0.1L..L,150.0,1500.0,94538,26.5053,77.336,0.638
+euler_sample_rocket,0.63,L..R,1500.0,,67356,899.3772,1259.4701,0.648
+rans_basic_finner,1.0,0..T,0.0,5.56,920438,0.2182,0.7463,1.0
+rans_basic_finner,1.0,T..0.1L,5.56,30.0,272848,1.0643,2.0662,1.0
+rans_basic_finner,1.0,0.1L..L,30.0,300.0,33873,6.4177,21.2529,1.0
+rans_basic_finner,1.0,L..R,300.0,,38383,269.7587,368.6629,1.0
+rans_basic_finner,0.794,0..T,0.0,5.56,1772193,0.1822,0.6019,0.835
+rans_basic_finner,0.794,T..0.1L,5.56,30.0,556630,0.8222,1.6336,0.773
+rans_basic_finner,0.794,0.1L..L,30.0,300.0,64995,5.2819,17.043,0.823
+rans_basic_finner,0.794,L..R,300.0,,81031,208.9344,287.7802,0.775
+rans_basic_finner,0.63,0..T,0.0,5.56,3458261,0.1472,0.4834,0.674
+rans_basic_finner,0.63,T..0.1L,5.56,30.0,1142650,0.6538,1.2739,0.614
+rans_basic_finner,0.63,0.1L..L,30.0,300.0,138454,4.1102,13.2434,0.64
+rans_basic_finner,0.63,L..R,300.0,,154675,165.5446,234.2004,0.614

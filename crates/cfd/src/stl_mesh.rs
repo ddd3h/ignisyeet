@@ -45,7 +45,7 @@
 use crate::case::hash_parts;
 use crate::config::{BaseTreatment, CfdOptions, FlowModel};
 use crate::fidelity::{self, Fidelity, FidelityInput};
-use crate::mesh::{mesh_hash, run_python, MeshParams, MeshResult, MeshStats};
+use crate::mesh::{self, mesh_hash, run_python, MeshParams, MeshResult, MeshStats};
 use crate::surface;
 use crate::symmetry;
 use crate::tools;
@@ -225,7 +225,9 @@ pub fn ensure_mesh_stl(opt: &CfdOptions, geom: &Geometry, raw: &[Triangle], work
             .context("the united STL surface cannot be clipped at the symmetry plane; use shape_symmetry = \"none\"")?;
     }
     let surface_file = if clip_y { "union_clip.stl" } else { "union.stl" };
-    let mut params = MeshParams::new(&ropt, geom, &dir, threads);
+    // Curvature-driven sizes below the wall size make the remeshed discrete surface contain inverted facets that HXT rejects
+    // on some STLs: the STL surface uses fewer elements per circle and a larger smallest size than the CAD mesh.
+    let mut params = MeshParams::with_base(&ropt, geom, &dir, threads, mesh::STL_CURVATURE_ELEMENTS, mesh::STL_MIN_SIZE_DIVISOR);
     params.kind = "stl".into();
     params.domain = domain.into();
     params.union_hash = prep.union_hash.clone();
@@ -234,11 +236,6 @@ pub fn ensure_mesh_stl(opt: &CfdOptions, geom: &Geometry, raw: &[Triangle], work
     params.symmetry = ropt.symmetry;
     params.y_mirror = y_mirror;
     params.z_mirror = clip_z;
-    // Curvature-driven sizes below the wall size make the remeshed discrete surface contain inverted facets
-    // that HXT rejects on some STLs (the 24 elements per circle and wall_size / 8 of the CAD mesh failed on the
-    // sample STL with a few 1e-7 m of coordinate noise): 12 elements per circle and wall_size / 5 are robust.
-    params.curvature_elements = 12;
-    params.min_size_divisor = 5.0;
     params.tail_length = 0.0;
     // The extracted profile and fins only serve to find the fin surfaces of the refinement (fin_size < wall_size, the
     // classified surface; `stl_remesh = "none"` keeps the STL triangles).
@@ -253,7 +250,13 @@ pub fn ensure_mesh_stl(opt: &CfdOptions, geom: &Geometry, raw: &[Triangle], work
     let cached = std::fs::read_to_string(&stamp_path).ok().and_then(|t| serde_json::from_str::<Stamp>(&t).ok()).filter(|st| st.hash == hash && su2.exists());
     let was_cached = cached.is_some();
     let stats = match cached {
-        Some(st) => st.stats,
+        Some(st) => {
+            let mut stats = st.stats;
+            if mesh::record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length) {
+                std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
+            }
+            stats
+        }
         None => {
             let _ = std::fs::remove_file(&stamp_path);
             let tools = tools::check_tools(opt, &[]);
@@ -287,7 +290,8 @@ pub fn ensure_mesh_stl(opt: &CfdOptions, geom: &Geometry, raw: &[Triangle], work
                     },
                 )?;
             }
-            let stats: MeshStats = serde_json::from_str(&std::fs::read_to_string(&params.stats_json)?).context("bad mesh_stats.json")?;
+            let mut stats: MeshStats = serde_json::from_str(&std::fs::read_to_string(&params.stats_json)?).context("bad mesh_stats.json")?;
+            mesh::record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length);
             std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
             stats
         }

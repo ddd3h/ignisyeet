@@ -76,6 +76,15 @@
 //! `cfd_cases.csv`). After acceptance the wall y+ of `surface_flow.vtk` is checked: a 95th percentile above 3
 //! (resolved wall) is recorded as a warning in `done.json`.
 //!
+//! # Classification
+//!
+//! Besides the acceptance above, every case is classified after the run by [`crate::convergence::classify`] from all
+//! residual columns and the coefficient history cut at the judged row (the stop decision, else the last row), and the
+//! classification is stored in `done.json` (`convergence`). A failed case is classified from the history it left. It
+//! is an assessment only: nothing in the stop and retry logic above looks at it, and the table builder does not use it.
+//! A RANS case is measured against the cold-start peaks of its chain: its own first-order stage, or those of the
+//! neighbour it restarts from.
+//!
 //! Children run in their own process group and are killed on Ctrl-C / SIGTERM; finished cases
 //! keep their `done.json`.
 //!

@@ -612,7 +612,7 @@ Euler では、密度の残差が ``convergence`` の目標以下であれば、
 各方程式の最初と最後の残差、基準の最大値、下がった桁数、窓の傾きは ``convergence.equations`` に残る。
 下がりの最も足りない方程式とその桁数は ``cfd_cases.csv`` の ``worst_equation`` と ``worst_equation_drop`` で読める。
 
-収束していないケースが一つでもあると、実行の最後に ``warning[IY-F528]`` が出て、状態ごとの件数が画面にも出る。
+状態ごとのケース数は、実行の最後に ``CFD convergence`` の行で画面に出る。収束していないケースがあると、さらに ``warning[IY-F528]`` が出る。
 
 選び方
 ------

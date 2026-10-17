@@ -69,6 +69,8 @@ extrapolation = "linear"   # "linear" | "clamp"
 # available memory.
 # Time: the 20 cases of this matrix (alpha 0, +-4, +-8 deg at 4 Mach numbers) took about 4.4 hours on 4 ranks x 2
 # concurrent cases (14 to 61 minutes per case). Cases are cached in out_rans/cfd/ and re-used when nothing changed.
+# A RANS run builds one mesh per Mach number (out_rans/cfd/mesh-M<mach>/, about 110 to 130 MB and 26 s each here): the first
+# layer follows the freestream of the Mach number, and the mesh of a Mach number does not depend on the others in machs.
 [aero.cfd]
 prefix = "~/.local/share/micromamba/envs/ignisyeet-cfd"  # <prefix>/bin/SU2_CFD, mpirun, python (with gmsh)
 model = "rans"             # "euler" | "rans" (Spalart-Allmaras)

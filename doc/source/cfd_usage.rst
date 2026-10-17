@@ -67,6 +67,20 @@ manifold3d の行は ``surface = "stl"`` のときだけ検査される。
 ``examples/sample_step.toml`` では、節点数 560092、セル数 2690207、壁面の三角形数 479830、SICN の最小値 0.071、平均 0.783、0.05 未満のセル 0 である。
 このメッシュは本番の計算にも使われる。
 
+RANS は Mach 数ごとにメッシュを作る（:ref:`sec-cfd-prism-per-mach`）。
+``--mesh`` が作って表示するのは、そのうち最大の Mach 数のメッシュである。最初の層が最も薄く、層の数もセル数も最大で、計算で最も重い。
+続けて、すべての Mach 数の最初の層の高さと層の数が、メッシュを作らずに計算して並べられる。
+ほかの Mach 数のメッシュは ``aero`` が作る。``examples/sample_rans.toml`` の表示は次のようになる。
+
+.. code-block:: text
+
+   Mesh …/out_rans/cfd/mesh-M2/mesh.su2 (built): 735366 nodes, 1676105 cells, 25804 wall triangles, 25.0s
+     RANS: a run builds one mesh per Mach number (in <workdir>/mesh-M<mach>/); the mesh above is that of M = 2, the heaviest. First layer of each:
+       M = 0.3: first height 3.15e-6 m, 40 prism layers
+       M = 0.8: first height 1.30e-6 m, 45 prism layers
+       M = 1.2: first height 9.05e-7 m, 47 prism layers
+       M = 2: first height 5.72e-7 m, 49 prism layers
+
 ``--mesh`` は、続けて ``size_factor`` と、壁からの距離の帯ごとのセル数と大きさを表示する。
 大きさは、セルの体積の 3 乗根（セルの長さ）の中央値と 90 パーセンタイルである。
 帯の境は、機体の全長 :math:`L` の 0.01 倍、0.1 倍、1 倍と、RANS ではプリズム層の厚さ :math:`T` である。
@@ -139,6 +153,7 @@ CFD で係数表を作る
 
 同時に動かすケース数は、``[resources]`` の ``memory_gb``\ （既定は使えるメモリ）に収まるまで自動で減らされ、``note: aero.cfd: parallel_cases reduced from … to …`` が出る。
 1 ケースの見積もりが予算を超えるときは、メッシュを作ったあと、計算の前にエラーで止まる。``wall_size`` を大きくするか、``ranks_per_case`` を減らす。
+RANS の 1 ケースの見積もりは、そのケースの Mach 数のメッシュによる。Mach 数ごとにメッシュが違うので、``aero`` は全 Mach 数のメッシュのうち最も大きい見積もりで同時ケース数を決める。ケースはどの Mach 数のものも同時に動くからである。1 つのケースが読むメッシュは自分の Mach 数の 1 つだけである。
 ``ranks_per_case`` と ``parallel_cases`` の積は、使えるスレッド数以内にする。どちらも 0 にすると自動になる。資源の考え方は :ref:`sec-cost-cfd` にある。
 
 係数表の作成と中断からの再開
@@ -156,6 +171,7 @@ CFD で係数表を作る
 
 途中で止めた（Ctrl-C、SIGTERM、時間切れ）あと、同じ設定で ``ignisyeet aero`` をもう一度実行すると、終わったケースは解き直さず、残りだけが解かれる。
 最初からやり直すには、出力先の下の ``cfd`` ディレクトリ（``workdir`` で変えられる）を削除する。
+RANS では、Mach 数を足して実行し直すと、足した Mach 数のメッシュだけが作られ、ほかの Mach 数のメッシュとケースの結果は使い回される。
 
 解いたケースを確かめる
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -611,9 +627,11 @@ CFD の実行の要約である。項目は次のとおりである。
    * - ``wall_seconds`` / ``case_seconds``
      - 全体の計算時間 [s]、各ケースの計算時間の合計 [s]（ケースは同時に走るので、合計のほうが長い）
    * - ``mesh_nodes`` / ``mesh_cells``
-     - メッシュの節点数とセル数
+     - メッシュの節点数とセル数。RANS では最大の Mach 数のメッシュの値
    * - ``mesh_stats``
-     - メッシュの統計（``mesh_stats.json`` と同じ内容）。倍率 ``size_factor``、品質（SICN の最小値、層の上面の大きさの比、扁平な四面体と大きな比の面の数）、壁からの距離の帯ごとのセル数と大きさ。格子の段を比べるときの記録になる
+     - メッシュの統計（``mesh_stats.json`` と同じ内容）。倍率 ``size_factor``、品質（SICN の最小値、層の上面の大きさの比、扁平な四面体と大きな比の面の数）、壁からの距離の帯ごとのセル数と大きさ。格子の段を比べるときの記録になる。RANS では最大の Mach 数のメッシュの値で、Mach 数ごとの値は ``mach_meshes`` にある
+   * - ``mach_meshes``
+     - RANS のとき、Mach 数ごとのメッシュ（Mach 数の昇順）。Euler では入らない。``mach``、メッシュの識別子 ``mesh_hash``、``nodes``、``cells``、前の実行のメッシュを使ったか ``cached``、そのメッシュの統計 ``stats``\ （``mesh_stats`` と同じ内容。最初の層の高さ ``bl_first_height`` [m]、層の数 ``bl_layers``、品質、壁からの距離の帯ごとのセル数と大きさを含む）
    * - ``alpha_mode``
      - ``mirror``、``offset``、``single``
    * - ``asymmetry``
@@ -621,7 +639,7 @@ CFD の実行の要約である。項目は次のとおりである。
    * - ``ranks_per_case`` / ``parallel_cases`` / ``bytes_per_case``
      - 実際に使った 1 ケースあたりの MPI ランク数、同時に解いたケース数、1 ケースのメモリの見積もり [byte]
    * - ``est_wall_yplus``
-     - RANS のとき、最初の層の高さから見積もった、機体の全長の位置での :math:`y^+`\ （:ref:`sec-cfd-prism`）
+     - RANS のとき、最初の層の高さから見積もった、機体の全長の位置での :math:`y^+`\ （:ref:`sec-cfd-prism`）。どの Mach 数のメッシュでも同じ値になる
    * - ``table_kind``
      - 係数表の種類（``axisymmetric`` または ``general``）
    * - ``shape_symmetry`` / ``domain``
@@ -683,7 +701,7 @@ CFD の実行の要約である。項目は次のとおりである。
    * - ``m0.800_a04.00/`` のようなケースごとのディレクトリ
      - SU2 の設定、履歴、解、そのケースの結果 ``done.json``。ケースの条件（Mach 数、迎角、横滑り角）はディレクトリ名に入る
    * - ``mesh/mesh.su2``
-     - 体積メッシュ
+     - 体積メッシュ。RANS は Mach 数ごとに別のディレクトリに置き、``mesh-M0.8/mesh.su2``、``mesh-M1.832/mesh.su2`` のように Mach 数をディレクトリ名に入れる（Mach 数 2 は ``mesh-M2``）。Euler は 1 つで、すべての Mach 数に使う
    * - ``mesh/mesh_stats.json``
      - メッシュの節点数、セル数、セルの種類ごとの数、品質（SICN）の統計、壁面の三角形数。RANS のメッシュはプリズム層の数、最初の層の高さ、厚さ、層の上面の大きさの比（``bl_top_ratio_p99`` と ``bl_top_ratio_max``）も持つ。``size_factor``（メッシュの細かさの倍率）、壁からの距離の帯ごとのセル数と大きさ（``size_bands``）、扁平な四面体と大きな比の面の数（``quality_counts``）も入る
    * - ``mesh/stl_fidelity.json`` ``mesh/union_report.json`` ``mesh/repair_report.json``

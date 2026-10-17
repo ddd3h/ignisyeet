@@ -6,8 +6,9 @@
 //! fins, cut from the farfield half ball) and writes an SU2 mesh; [`runner`] solves the (Mach, alpha)
 //! matrix with SU2 (parallel MPI cases, warm starts, resume, progress); [`table`] fills the regular
 //! `AeroTable` grid from the solved points; [`forces`] converts SU2 coefficients and adds the hybrid
-//! viscous terms. [`surface`] holds the STL-based wall surface utilities (panel-mesh export, half-model
-//! clipping); the meshing path does not use them (see [`mesh`] for why).
+//! viscous terms; [`convergence`] classifies every solved case from its residual and coefficient history. [`surface`]
+//! holds the STL-based wall surface utilities (panel-mesh export, half-model clipping); the meshing path does not use
+//! them (see [`mesh`] for why).
 //!
 //! Frames and sign conventions are documented in [`su2cfg`] and [`forces`].
 
@@ -15,6 +16,7 @@ pub mod asymmetry;
 pub mod cad_input;
 pub mod case;
 pub mod config;
+pub mod convergence;
 pub mod fidelity;
 pub mod forces;
 pub mod general;
@@ -104,6 +106,10 @@ pub struct CfdReport {
     pub unconverged_cases: Vec<String>,
     /// RANS cases accepted with a stalled residual and the drop of their density residual below the reference \[orders\].
     pub stalled_cases: Vec<StalledCase>,
+    /// Convergence classification of every case ([`convergence`]): the number of cases per status and, per case, its
+    /// status, the weakest equation, the largest coefficient half-range and the reason. Failed cases are classified
+    /// from the history they left.
+    pub convergence: convergence::ConvergenceSummary,
     pub wall_seconds: f64,
     pub mesh_nodes: usize,
     pub mesh_cells: usize,
@@ -567,6 +573,7 @@ pub fn build_table_with_progress(
             .iter()
             .filter_map(|r| r.result.as_ref().filter(|x| x.stalled).map(|x| StalledCase { case: r.spec.dir_name(), residual_drop: x.residual_drop }))
             .collect(),
+        convergence: convergence::ConvergenceSummary::from_cases(results.iter().map(|r| (r.spec.dir_name(), r.convergence()))),
         wall_seconds: t0.elapsed().as_secs_f64(),
         mesh_nodes: mesh.stats.nodes,
         mesh_cells: mesh.stats.cells,
@@ -696,6 +703,7 @@ pub fn build_table_with_progress(
         }
     }
     report.warnings.extend(stalled_warning(&report.stalled_cases));
+    report.warnings.extend(convergence::not_converged_warning(&report.convergence));
     progress(CfdStage::Done);
     Ok((tab, report))
 }

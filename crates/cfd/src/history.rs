@@ -54,6 +54,40 @@ impl History {
     pub fn col(&self, names: &[&str]) -> Option<usize> {
         names.iter().find_map(|n| self.columns.iter().position(|c| c.eq_ignore_ascii_case(n)))
     }
+
+    /// The first `rows` rows (all of them when there are fewer): the series up to a judged row.
+    pub fn prefix(&self, rows: usize) -> History {
+        History { columns: self.columns.clone(), rows: self.rows[..rows.min(self.rows.len())].to_vec() }
+    }
+
+    /// Every residual column of the history, in column order: the log10 RMS residual of each equation SU2 solves
+    /// (`rms[Rho]`, `rms[RhoU]`, ..., `rms[nu]`; the relative `relrms[...]` columns are not residual levels and are
+    /// left out), and the legacy `Res_Flow[i]` / `Res_Turb[i]` of older SU2 versions.
+    pub fn equations(&self) -> Vec<Equation> {
+        self.columns.iter().enumerate().filter_map(|(col, name)| Some(Equation { name: name.clone(), col, turbulence: equation_kind(name)? })).collect()
+    }
+}
+
+/// A residual column of a [`History`]: the equation it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Equation {
+    /// Column name as SU2 wrote it.
+    pub name: String,
+    pub col: usize,
+    /// A turbulence-model equation (`rms[nu]`, `rms[k]`, `rms[w]`, `Res_Turb[i]`), else a flow equation.
+    pub turbulence: bool,
+}
+
+/// `Some(is_turbulence)` when column `name` is the residual of an equation, `None` for any other column.
+fn equation_kind(name: &str) -> Option<bool> {
+    let lower = name.trim().to_ascii_lowercase();
+    if let Some(inner) = lower.strip_prefix("rms[").and_then(|s| s.strip_suffix(']')) {
+        return Some(!matches!(inner.trim(), "rho" | "rhou" | "rhov" | "rhow" | "rhoe" | "p"));
+    }
+    if lower.starts_with("res_flow[") && lower.ends_with(']') {
+        return Some(false);
+    }
+    (lower.starts_with("res_turb[") && lower.ends_with(']')).then_some(true)
 }
 
 /// Averaged coefficients over the last rows, with convergence information.
@@ -111,8 +145,27 @@ pub const EULER_TREND_XCP: f64 = 0.002;
 /// Limit cycle: largest inter-quartile range of the forces, as a fraction of the force scale.
 pub const LIMIT_CYCLE_SPREAD: f64 = 0.01;
 
+/// RANS acceptance (and the convergence classification): density residual drop below the cold reference peak (orders).
+pub const RANS_RHO_DROP: f64 = 3.0;
+/// RANS acceptance (and the classification of every other equation): drop of the SA residual (orders).
+pub const RANS_NU_DROP: f64 = 2.0;
+/// The residual drops are measured from the largest residual of this many last rows.
+pub const RANS_RESIDUAL_ROWS: usize = 20;
+/// RANS stalled residual: the median over the last window is not this much lower than over the window before; also the
+/// least fall per window that counts as still falling in the convergence classification.
+pub const RANS_STALL_PROGRESS: f64 = 0.2;
+
+/// log10 RMS residual peaks of the cold start of a RANS case: the reference of its acceptance (see `runner`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ResidualPeak {
+    /// Density residual.
+    pub rho: f64,
+    /// Residual of the SA variable.
+    pub nu: f64,
+}
+
 /// Least-squares slope of `v` per row (0 for fewer than two values).
-fn slope(v: &[f64]) -> f64 {
+pub(crate) fn slope(v: &[f64]) -> f64 {
     let n = v.len() as f64;
     if v.len() < 2 {
         return 0.0;
@@ -451,18 +504,6 @@ pub enum StabilityKind {
     Roll,
 }
 
-impl StabilityKind {
-    pub fn of(spec: &crate::case::CaseSpec) -> Self {
-        if spec.is_roll() {
-            Self::Roll
-        } else if spec.beta_deg != 0.0 {
-            Self::Sideslip
-        } else {
-            Self::Pitch
-        }
-    }
-}
-
 /// Summary of `h`; coefficients are averaged over the last `window` rows (1 = last row only).
 pub fn summarize(h: &History, window: usize) -> Option<HistorySummary> {
     let n = h.rows.len();
@@ -541,6 +582,26 @@ mod tests {
         assert!(s.cfz.is_none() && s.cmy.is_none());
         assert!(summarize(&History::parse("\"a\",\"b\"\n").unwrap(), 1).is_none());
         assert!(History::parse("").is_err());
+    }
+
+    #[test]
+    fn residual_columns_are_the_equations_and_the_series_is_cut_at_a_row() {
+        let rans = "\"Inner_Iter\",\"rms[Rho]\",\"rms[RhoU]\",\"rms[RhoE]\",\"rms[nu]\",\"CFx\",\"relrms[Rho]\",\"relrms[nu]\"\n0,-1,-1,-1,-2,0.3,0,0\n1,-2,-2,-2,-3,0.3,-1,-1\n2,-3,-3,-3,-4,0.3,-2,-2\n";
+        let h = History::parse(rans).unwrap();
+        let eq = h.equations();
+        let names: Vec<(&str, bool)> = eq.iter().map(|e| (e.name.as_str(), e.turbulence)).collect();
+        assert_eq!(names, [("rms[Rho]", false), ("rms[RhoU]", false), ("rms[RhoE]", false), ("rms[nu]", true)]);
+        assert_eq!(eq[3].col, 4);
+        // SA-neg and SST variables are turbulence equations; legacy names are recognised; nothing else is a residual.
+        let other =
+            History::parse("\"Iteration\",\"Res_Flow[0]\",\"Res_Turb[0]\",\"rms[k]\",\"rms[w]\",\"CD\",\"Linear_Solver_Iterations\"\n0,-1,-1,-1,-1,0.3,5\n")
+                .unwrap();
+        let kinds: Vec<bool> = other.equations().iter().map(|e| e.turbulence).collect();
+        assert_eq!(kinds, [false, true, true, true]);
+        assert!(History::parse(V8).unwrap().equations().iter().all(|e| !e.turbulence));
+        let cut = h.prefix(2);
+        assert_eq!((cut.rows.len(), cut.columns.len()), (2, h.columns.len()));
+        assert_eq!(h.prefix(10).rows.len(), 3);
     }
 
     /// Synthetic history of `n` rows: constant forces, `CMx` ramping from `mx0` to `mx1`, `CFy` from `fy0` to `fy1`.

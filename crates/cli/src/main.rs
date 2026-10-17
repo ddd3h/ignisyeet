@@ -1068,6 +1068,10 @@ fn aero_inputs(cfg: &Config) -> Result<serde_json::Value> {
             for k in ["prefix", "su2", "mpi", "ranks_per_case", "parallel_cases", "timeout_minutes", "workdir"] {
                 c.remove(k);
             }
+            // RANS runs of several Mach numbers mesh each Mach number alone: only their tables differ from older ones.
+            if let Some(layout) = cfd::mesh::table_stamp(&cfg.aero.cfd) {
+                c.insert("rans_mesh_layout".into(), layout.into());
+            }
         }
     }
     Ok(v)
@@ -1155,6 +1159,10 @@ fn run_hash(cfg: &Config, kind: RunKind) -> String {
     fnv1a(&mut h, v.to_string().as_bytes());
     fnv1a(&mut h, env!("CARGO_PKG_VERSION").as_bytes());
     fnv1a(&mut h, &MODEL_VERSION.to_le_bytes());
+    // The tables of RANS runs of several Mach numbers come from one mesh per Mach number (see `aero_inputs`).
+    if let Some(layout) = cfd::mesh::table_stamp(&cfg.aero.cfd).filter(|_| cfg.aero.method == config::AeroMethod::Cfd) {
+        fnv1a(&mut h, &layout.to_le_bytes());
+    }
     let mut files = vec![cfg.resolve(cfg.rocket.geometry_file()), cfg.resolve(&cfg.motor.eng)];
     if cfg.aero.method == config::AeroMethod::Cfd && cfg.aero.cfd.surface == cfd::SurfaceKind::Step {
         files.push(cfg.cfd_options().step_file);
@@ -1599,6 +1607,11 @@ fn cfd_check(cfg: &Config, config_path: &Path, mesh: bool) -> Result<()> {
             s.wall_triangles,
             t.elapsed()
         );
+        if let Some(shown) = m.mach {
+            for line in cfd::rans_mesh_notes(&cfd::rans_first_heights(&g, &opt, &aero_options(cfg)?), shown) {
+                println!("{line}");
+            }
+        }
         println!("  cell types: {:?}", s.by_type);
         if s.bl_layers > 0 {
             println!(
@@ -3259,6 +3272,25 @@ mod tests {
         assert_ne!(base, plain);
         // The aero settings of the Barrowman method still matter.
         assert_ne!(base, source_hash(&load_sample(&text.replace("mach_step = 0.02", "mach_step = 0.04"))).unwrap());
+    }
+
+    #[test]
+    fn only_the_tables_of_rans_runs_of_several_mach_numbers_get_a_new_cache_key() {
+        let text = include_str!("../../../examples/sample.toml");
+        let cfd_cfg = |method: &str, model: &str, machs: &str| {
+            let t = text.replace("method = \"barrowman\"", &format!("method = \"{method}\""));
+            load_sample(&format!("{t}\n[aero.cfd]\nmodel = \"{model}\"\nmachs = {machs}\nalphas_deg = [0, 4]\n"))
+        };
+        let stamp = |c: &Config| aero_inputs(c).unwrap().get("cfd").and_then(|c| c.get("rans_mesh_layout")).cloned();
+        // The layout of the RANS meshes is in the inputs of a CFD table of several Mach numbers and nowhere else.
+        assert_eq!(stamp(&cfd_cfg("cfd", "rans", "[1.8, 2.4]")), Some(cfd::mesh::RANS_MESH_LAYOUT.into()));
+        for (method, model, machs) in [("cfd", "rans", "[1.8]"), ("cfd", "euler", "[1.8, 2.4]"), ("cfd", "euler", "[1.8]"), ("barrowman", "rans", "[1.8, 2.4]")]
+        {
+            assert_eq!(stamp(&cfd_cfg(method, model, machs)), None, "{method} {model} {machs}");
+        }
+        // Barrowman and panel tables keep their keys, whatever the unused [aero.cfd] block says.
+        let barrowman = |m: &str| cfd_cfg("barrowman", m, "[1.8, 2.4]");
+        assert_eq!(source_hash(&barrowman("rans")).unwrap(), source_hash(&barrowman("euler")).unwrap());
     }
 
     #[test]

@@ -574,6 +574,20 @@ fn meshes_of(
     ensure_mesh_any(cfd, geom, raw, &atm, &work_dir(cfd, out_dir), budget.threads, &machs)
 }
 
+/// The lines `cfd-check --mesh` prints under the reference mesh of a RANS run of several Mach numbers (`heights` from
+/// [`rans_first_heights`], `shown` the Mach number of the mesh above them): that a run builds one mesh per Mach number and
+/// what each one's first layer is. Empty for one Mach number or none.
+pub fn rans_mesh_notes(heights: &[(f64, f64, usize)], shown: f64) -> Vec<String> {
+    if heights.len() < 2 {
+        return Vec::new();
+    }
+    let mut lines = vec![format!(
+        "  RANS: a run builds one mesh per Mach number (in <workdir>/mesh-M<mach>/); the mesh above is that of M = {shown}, the heaviest. First layer of each:"
+    )];
+    lines.extend(heights.iter().map(|&(m, h, n)| format!("    M = {m}: first height {h:.2e} m, {n} prism layers")));
+    lines
+}
+
 /// The first layer height \[m\] and layer count of the RANS mesh of each Mach number of `cfd.machs` (no meshing: the
 /// layer law of [`mesh::bl_params`]). Empty for Euler. `cfd-check --mesh` lists them next to the reference mesh.
 pub fn rans_first_heights(geom: &Geometry, cfd: &CfdOptions, aero: &AeroOptions) -> Vec<(f64, f64, usize)> {
@@ -956,6 +970,12 @@ mod tests {
         let alone = rans_first_heights(&g, &CfdOptions { machs: vec![1.832], ..o.clone() }, &aero);
         assert_eq!(alone[0], list[1]);
         assert!(rans_first_heights(&g, &CfdOptions::default(), &aero).is_empty());
+        // The lines under the reference mesh of `cfd-check --mesh`: only for a run of several Mach numbers.
+        let notes = rans_mesh_notes(&[(1.077, 8.48e-7, 40), (1.832, 5.26e-7, 42), (4.3, 2.44e-7, 45)], 4.3);
+        assert_eq!(notes.len(), 4);
+        assert!(notes[0].contains("one mesh per Mach number") && notes[0].contains("M = 4.3, the heaviest"), "{notes:?}");
+        assert_eq!(notes[2], "    M = 1.832: first height 5.26e-7 m, 42 prism layers");
+        assert!(rans_mesh_notes(&[(1.832, 5.26e-7, 42)], 1.832).is_empty() && rans_mesh_notes(&[], 1.0).is_empty());
     }
 
     #[test]

@@ -838,6 +838,19 @@ pub fn mesh_machs(opt: &CfdOptions) -> Vec<f64> {
     }
 }
 
+/// Layout of the RANS meshes of a run of several Mach numbers: 2 = one mesh per Mach number, each with the prism layer of its
+/// own freestream (1 was one mesh for all, sized for the largest Mach number). Part of the table cache key of such a run
+/// ([`table_stamp`]); raise it when a change alters the meshes of a RANS run of several Mach numbers without changing its
+/// configuration.
+pub const RANS_MESH_LAYOUT: u32 = 2;
+
+/// The layout stamp the table cache key of a CFD run carries: [`RANS_MESH_LAYOUT`] for RANS with more than one Mach number,
+/// `None` otherwise. A run of one Mach number has the same mesh as before the layout existed, and Euler has one mesh whatever
+/// the Mach numbers are, so their tables and cache keys do not change.
+pub fn table_stamp(opt: &CfdOptions) -> Option<u32> {
+    (opt.model == FlowModel::Rans && opt.machs.len() > 1).then_some(RANS_MESH_LAYOUT)
+}
+
 /// The line printed as the mesh of one Mach number of a RANS run is ready (a run holds one per Mach number and meshes them
 /// one after the other, so the line tells how far the meshing is).
 pub(crate) fn mach_mesh_note(mach: f64, index: usize, count: usize, stats: &MeshStats, cached: bool) -> String {
@@ -1196,6 +1209,15 @@ mod tests {
             (mesh_slot(FlowModel::Rans, 2.0), mesh_slot(FlowModel::Rans, 1.832), mesh_slot(FlowModel::Euler, 1.832)),
             ("mesh-M2".into(), "mesh-M1.832".into(), "mesh".into())
         );
+    }
+
+    #[test]
+    fn only_a_rans_run_of_several_mach_numbers_changes_the_table_cache_key() {
+        let at = |model: FlowModel, machs: &[f64]| table_stamp(&CfdOptions { model, machs: machs.to_vec(), ..Default::default() });
+        assert_eq!(at(FlowModel::Rans, &[1.832, 2.375]), Some(RANS_MESH_LAYOUT));
+        // One Mach number has the mesh it always had; Euler has one mesh whatever the Mach numbers are.
+        assert_eq!(at(FlowModel::Rans, &[1.832]), None);
+        assert_eq!((at(FlowModel::Euler, &[1.832]), at(FlowModel::Euler, &[0.8, 1.832, 3.0])), (None, None));
     }
 
     #[test]

@@ -96,6 +96,19 @@ pub fn stalled_warning(stalled: &[StalledCase]) -> Option<String> {
     ))
 }
 
+/// The mesh of one Mach number of a RANS run (`mach_meshes` of the report).
+#[derive(Debug, Clone, Serialize)]
+pub struct MachMesh {
+    pub mach: f64,
+    pub mesh_hash: String,
+    pub nodes: usize,
+    pub cells: usize,
+    /// Taken from an earlier run (the hash matched).
+    pub cached: bool,
+    /// The statistics of this mesh: first layer height, layers, quality, cell size by distance from the wall.
+    pub stats: mesh::MeshStats,
+}
+
 /// Summary written to `cfd_report.json`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct CfdReport {
@@ -112,12 +125,16 @@ pub struct CfdReport {
     /// from the history they left.
     pub convergence: convergence::ConvergenceSummary,
     pub wall_seconds: f64,
+    /// Nodes, cells and statistics of the mesh (`mesh_stats.json`: refinement level, quality (SICN, size jump at the layer
+    /// top) and the cell size by distance from the wall). RANS holds one mesh per Mach number (`mach_meshes`); these
+    /// fields describe the one of the largest Mach number, the heaviest.
     pub mesh_nodes: usize,
     pub mesh_cells: usize,
-    /// The statistics of the mesh (`mesh_stats.json`): refinement level, quality (SICN, size jump at the layer top) and the
-    /// cell size by distance from the wall.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mesh_stats: Option<mesh::MeshStats>,
+    /// RANS: the mesh of every Mach number, in increasing order (empty for Euler, whose one mesh is `mesh_stats`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mach_meshes: Vec<MachMesh>,
     /// Sum of the per-case wall times (cases run concurrently).
     pub case_seconds: f64,
     /// Failed cases bridged by interpolation.
@@ -133,7 +150,7 @@ pub struct CfdReport {
     pub ranks_per_case: usize,
     pub parallel_cases: usize,
     pub bytes_per_case: u64,
-    /// RANS: estimated y+ of the first cell centre of the wall mesh (see [`mesh::wall_yplus`]).
+    /// RANS: estimated y+ of the first cell centre of the wall mesh (see [`mesh::wall_yplus`]; the same at every Mach number).
     pub est_wall_yplus: Option<f64>,
     /// `axisymmetric` or `general`.
     pub table_kind: String,
@@ -331,6 +348,15 @@ pub fn plan_resources(opt: &CfdOptions, budget: &ResourceBudget, cells: usize, n
     plan_resources_mesh(opt, budget, cells, 0, n_cases)
 }
 
+/// [`plan_resources_mesh`] for a run that holds several meshes (RANS: one per Mach number). The cases of different Mach
+/// numbers run side by side, each with its own mesh, so the memory of a case is that of the mesh that needs the most:
+/// `meshes` are the (cells, nodes) of the meshes, the largest estimate decides, so that `parallel_cases` cases of any
+/// mix of Mach numbers fit. One mesh gives [`plan_resources_mesh`].
+pub fn plan_resources_meshes(opt: &CfdOptions, budget: &ResourceBudget, meshes: &[(usize, usize)], n_cases: usize) -> RunPlan {
+    let (cells, nodes) = meshes.iter().copied().max_by_key(|&(c, n)| case_memory_bytes_mesh(opt.model, c, n, 1)).unwrap_or((0, 0));
+    plan_resources_mesh(opt, budget, cells, nodes, n_cases)
+}
+
 /// [`plan_resources`] with the node count of the mesh (0 = estimate from `cells`).
 pub fn plan_resources_mesh(opt: &CfdOptions, budget: &ResourceBudget, cells: usize, nodes: usize, n_cases: usize) -> RunPlan {
     let available = if budget.memory_bytes.is_none() { panel::memory::available() } else { None };
@@ -444,8 +470,9 @@ pub fn prepare_surface(geom: &Geometry, cfd: &CfdOptions, raw: Option<&[geom::st
 }
 
 /// Meshes the rebuilt geometry, the STL surface or the CAD B-rep according to `cfd.surface` (`raw`: the STL in metres for
-/// `stl` and `step`). Returns the mesh and the options to run with: for an STL or STEP surface the symmetry is resolved
-/// from the shape.
+/// `stl` and `step`), one mesh per entry of `machs` ([`mesh::mesh_machs`]: every Mach number for RANS, one mesh for all
+/// of them for Euler). Returns the meshes in the order of `machs` and the options to run with: for an STL or STEP surface
+/// the symmetry is resolved from the shape.
 fn ensure_mesh_any(
     cfd: &CfdOptions,
     geom: &Geometry,
@@ -453,24 +480,41 @@ fn ensure_mesh_any(
     atm: &aero::atmosphere::Atmosphere,
     work: &Path,
     threads: usize,
-) -> Result<(mesh::MeshResult, CfdOptions)> {
+    machs: &[f64],
+) -> Result<(Vec<mesh::MeshResult>, CfdOptions)> {
     match cfd.surface {
         SurfaceKind::Stl => {
-            stl_mesh::ensure_mesh_stl(cfd, geom, raw.ok_or_else(|| anyhow::anyhow!("[IY-F005] surface = \"stl\" needs the STL triangles"))?, work, threads)
+            let raw = raw.ok_or_else(|| anyhow::anyhow!("[IY-F005] surface = \"stl\" needs the STL triangles"))?;
+            let (m, resolved) = stl_mesh::ensure_mesh_stl(cfd, geom, raw, work, threads)?;
+            Ok((vec![m], resolved))
         }
         SurfaceKind::Step => step_mesh::ensure_mesh_step(
             cfd,
             geom,
             raw.ok_or_else(|| anyhow::anyhow!("[IY-F006] surface = \"step\" needs the STL triangles (the registration reference)"))?,
             atm,
+            machs,
             work,
             threads,
         ),
-        SurfaceKind::PanelMesh => Ok((mesh::ensure_mesh(cfd, geom, atm, work, threads)?, cfd.clone())),
+        SurfaceKind::PanelMesh => {
+            let mut meshes = Vec::new();
+            for (i, &mach) in machs.iter().enumerate() {
+                let m = mesh::ensure_mesh(cfd, geom, atm, mach, work, threads)?;
+                if m.mach.is_some() && machs.len() > 1 {
+                    eprintln!("{}", mesh::mach_mesh_note(mach, i, machs.len(), &m.stats, m.cached));
+                }
+                meshes.push(m);
+            }
+            Ok((meshes, cfd.clone()))
+        }
     }
 }
 
-/// Surface export and volume meshing only (`cfd-check --mesh`).
+/// Surface export and volume meshing of the reference mesh only (`cfd-check --mesh`): the mesh of the largest Mach number
+/// of `cfd.machs` for RANS (a run builds one mesh per Mach number, [`mesh::mesh_machs`]; the largest has the thinnest first
+/// layer and the most layers, so it is the heaviest), the mesh of the run for Euler. [`mesh_for_mach`] builds the mesh of a
+/// given Mach number.
 pub fn mesh_only(
     geom: &Geometry,
     cfd: &CfdOptions,
@@ -479,11 +523,72 @@ pub fn mesh_only(
     budget: &ResourceBudget,
     raw: Option<&[geom::stl::Triangle]>,
 ) -> Result<mesh::MeshResult> {
+    let mach = cfd.machs.iter().copied().fold(0.0, f64::max);
+    mesh_for_mach(geom, cfd, aero, out_dir, budget, raw, mach)
+}
+
+/// The mesh of the Mach number `mach` alone: what a run builds for the cases of that Mach number. For RANS it is a
+/// function of the geometry, the mesh options and `mach`, whatever `cfd.machs` holds; Euler ignores `mach`.
+pub fn mesh_for_mach(
+    geom: &Geometry,
+    cfd: &CfdOptions,
+    aero: &AeroOptions,
+    out_dir: &Path,
+    budget: &ResourceBudget,
+    raw: Option<&[geom::stl::Triangle]>,
+    mach: f64,
+) -> Result<mesh::MeshResult> {
+    let (mut meshes, _) = meshes_of(geom, cfd, aero, out_dir, budget, raw, Some(mach))?;
+    Ok(meshes.remove(0))
+}
+
+/// The meshes a run builds before its first case (what [`build_table_with_progress`] does first): one per Mach number of
+/// `cfd.machs` for RANS, made one after the other in increasing Mach order, and the one mesh of the run for Euler. With the
+/// options resolved against the shape, as the run uses them.
+pub fn run_meshes(
+    geom: &Geometry,
+    cfd: &CfdOptions,
+    aero: &AeroOptions,
+    out_dir: &Path,
+    budget: &ResourceBudget,
+    raw: Option<&[geom::stl::Triangle]>,
+) -> Result<(Vec<mesh::MeshResult>, CfdOptions)> {
+    meshes_of(geom, cfd, aero, out_dir, budget, raw, None)
+}
+
+/// [`run_meshes`], or with `only` the mesh of that one Mach number.
+fn meshes_of(
+    geom: &Geometry,
+    cfd: &CfdOptions,
+    aero: &AeroOptions,
+    out_dir: &Path,
+    budget: &ResourceBudget,
+    raw: Option<&[geom::stl::Triangle]>,
+    only: Option<f64>,
+) -> Result<(Vec<mesh::MeshResult>, CfdOptions)> {
     cfd.validate()?;
     let cfd = &resolve_options(geom, cfd);
     check_tools(cfd)?;
     let atm = aero.atmosphere.at(aero.reference_altitude);
-    Ok(ensure_mesh_any(cfd, geom, raw, &atm, &work_dir(cfd, out_dir), budget.threads)?.0)
+    let machs = only.map_or_else(|| mesh::mesh_machs(cfd), |m| vec![m]);
+    ensure_mesh_any(cfd, geom, raw, &atm, &work_dir(cfd, out_dir), budget.threads, &machs)
+}
+
+/// The first layer height \[m\] and layer count of the RANS mesh of each Mach number of `cfd.machs` (no meshing: the
+/// layer law of [`mesh::bl_params`]). Empty for Euler. `cfd-check --mesh` lists them next to the reference mesh.
+pub fn rans_first_heights(geom: &Geometry, cfd: &CfdOptions, aero: &AeroOptions) -> Vec<(f64, f64, usize)> {
+    if cfd.model != FlowModel::Rans {
+        return Vec::new();
+    }
+    let cfd = resolve_options(geom, cfd);
+    let atm = aero.atmosphere.at(aero.reference_altitude);
+    cfd.machs
+        .iter()
+        .map(|&m| {
+            let bl = mesh::bl_params(&cfd, geom, &atm, m);
+            (m, bl.first_height, bl.layers)
+        })
+        .collect()
 }
 
 /// Builds the aerodynamic table with SU2: surface, mesh, case runner, table fill.
@@ -508,14 +613,19 @@ pub fn build_table_with_progress(
     progress(CfdStage::Mesh);
     let atm = aero.atmosphere.at(aero.reference_altitude);
     let work = work_dir(cfd, out_dir);
-    let (mesh, resolved) = ensure_mesh_any(cfd, geom, raw, &atm, &work, budget.threads)?;
+    // RANS: one mesh per Mach number, made one after the other before the first case (gmsh and SU2 never run together);
+    // Euler: one mesh for all of them.
+    let (meshes, resolved) = ensure_mesh_any(cfd, geom, raw, &atm, &work, budget.threads, &mesh::mesh_machs(cfd))?;
     let cfd = &resolved;
-    let quality = mesh::quality_warnings(&mesh.stats);
+    // The mesh the report describes at top level: the only mesh, or the mesh of the largest Mach number.
+    let mesh = meshes.last().expect("a run has a mesh");
+    let quality: Vec<String> = meshes.iter().flat_map(|m| mesh::quality_warnings_at(&m.stats, m.mach)).collect();
     for w in &quality {
         eprintln!("{}", coded_line("warning", "aero.cfd:", w));
     }
     let dims = ref_dims(geom);
-    let plan = plan_resources_mesh(cfd, budget, mesh.stats.cells, mesh.stats.nodes, case::case_list(cfd).len());
+    let sizes: Vec<(usize, usize)> = meshes.iter().map(|m| (m.stats.cells, m.stats.nodes)).collect();
+    let plan = plan_resources_meshes(cfd, budget, &sizes, case::case_list(cfd).len());
     for n in &plan.notes {
         eprintln!("note: aero.cfd: {n}");
     }
@@ -526,8 +636,7 @@ pub fn build_table_with_progress(
         opt: cfd,
         dims,
         atm,
-        mesh_hash: mesh.hash.clone(),
-        mesh_file: mesh.su2.clone(),
+        meshes: meshes.iter().map(|m| runner::MeshRef { mach: m.mach, hash: m.hash.clone(), file: m.su2.clone() }).collect(),
         work: work.clone(),
         ranks: plan.ranks,
         parallel: plan.parallel,
@@ -587,12 +696,25 @@ pub fn build_table_with_progress(
         mesh_nodes: mesh.stats.nodes,
         mesh_cells: mesh.stats.cells,
         mesh_stats: Some(mesh.stats.clone()),
+        mach_meshes: meshes
+            .iter()
+            .filter_map(|m| {
+                Some(MachMesh {
+                    mach: m.mach?,
+                    mesh_hash: m.hash.clone(),
+                    nodes: m.stats.nodes,
+                    cells: m.stats.cells,
+                    cached: m.cached,
+                    stats: m.stats.clone(),
+                })
+            })
+            .collect(),
         case_seconds: results.iter().filter_map(|r| r.result.as_ref().map(|x| x.wall_seconds)).sum(),
         alpha_mode: format!("{:?}", cfd.alpha_mode).to_lowercase(),
         ranks_per_case: plan.ranks,
         parallel_cases: plan.parallel,
         bytes_per_case: plan.bytes_per_case,
-        est_wall_yplus: (cfd.model == FlowModel::Rans).then(|| mesh::wall_yplus(cfd, geom.length, &atm)),
+        est_wall_yplus: (cfd.model == FlowModel::Rans).then(|| mesh::wall_yplus(cfd, geom.length, &atm, mesh.mach.unwrap_or_default())),
         shape_symmetry: format!("{shape:?}").to_lowercase(),
         domain: if cfd.symmetry { "half" } else { "full" }.into(),
         betas_deg: cfd.betas_deg.clone(),
@@ -775,6 +897,65 @@ mod tests {
         assert_eq!(p.parallel, 4, "{p:?}");
         assert!(p.over_budget.is_none() && p.notes.iter().any(|n| n.contains("parallel_cases reduced from 8 to 4 (memory budget 2.2 GB")), "{p:?}");
         assert!(case_memory_bytes(FlowModel::Rans, 100_000, 4) >= case_memory_bytes(FlowModel::Euler, 100_000, 4));
+    }
+
+    #[test]
+    fn a_run_of_several_meshes_is_planned_for_the_one_that_needs_the_most_memory() {
+        let rans = CfdOptions { ranks_per_case: 4, parallel_cases: 4, ..CfdOptions::rans() };
+        let b = ResourceBudget { threads: 16, memory_bytes: Some(40_000_000_000) };
+        // The meshes of the Basic Finner RANS run at M 1.832, 2.375, 2.718, 3.147 (cells, nodes).
+        let meshes = [(1_265_515, 533_985), (1_310_510, 549_118), (1_306_150, 555_691), (1_349_315, 562_900)];
+        let p = plan_resources_meshes(&rans, &b, &meshes, 20);
+        assert_eq!(p.bytes_per_case, case_memory_bytes_mesh(FlowModel::Rans, 1_349_315, 562_900, 4));
+        for &(c, n) in &meshes {
+            assert!(p.bytes_per_case >= case_memory_bytes_mesh(FlowModel::Rans, c, n, 4));
+        }
+        // More cells do not mean more nodes (M 2.375 against M 2.718), and the RANS estimate is per node: the mesh with
+        // fewer cells and more nodes decides.
+        let q = plan_resources_meshes(&rans, &b, &meshes[1..3], 20);
+        assert_eq!(q.bytes_per_case, case_memory_bytes_mesh(FlowModel::Rans, 1_306_150, 555_691, 4));
+        // Order does not matter, one mesh gives the plan of that mesh, and an Euler run (one mesh) is unchanged.
+        let rev: Vec<(usize, usize)> = meshes.iter().rev().copied().collect();
+        assert_eq!(plan_resources_meshes(&rans, &b, &rev, 20), p);
+        assert_eq!(plan_resources_meshes(&rans, &b, &meshes[..1], 20), plan_resources_mesh(&rans, &b, 1_265_515, 533_985, 20));
+        let euler = CfdOptions { ranks_per_case: 4, parallel_cases: 4, ..Default::default() };
+        assert_eq!(plan_resources_meshes(&euler, &b, &[(100_000, 20_000)], 12), plan_resources_mesh(&euler, &b, 100_000, 20_000, 12));
+        // The budget check is against that mesh: a budget that holds the smaller meshes only refuses the run.
+        let tight = ResourceBudget { memory_bytes: Some(p.bytes_per_case - 1), ..b };
+        assert!(plan_resources_meshes(&rans, &tight, &meshes, 20).over_budget.is_some());
+        assert!(plan_resources_meshes(&rans, &tight, &meshes[..1], 20).over_budget.is_none());
+    }
+
+    #[test]
+    fn the_report_lists_the_meshes_of_a_rans_run_and_an_euler_report_is_unchanged() {
+        let none = serde_json::to_value(CfdReport::default()).unwrap();
+        assert!(none.get("mach_meshes").is_none(), "Euler reports have no per-Mach list");
+        let stats = mesh::MeshStats { nodes: 7, cells: 9, bl_layers: 42, bl_first_height: 5.26e-7, ..Default::default() };
+        let report =
+            CfdReport { mach_meshes: vec![MachMesh { mach: 1.832, mesh_hash: "h".into(), nodes: 7, cells: 9, cached: true, stats }], ..Default::default() };
+        let v = serde_json::to_value(&report).unwrap();
+        let m = &v["mach_meshes"][0];
+        assert!(m["mach"] == 1.832 && m["mesh_hash"] == "h" && m["cells"] == 9 && m["cached"] == true, "{m}");
+        assert!(m["stats"]["bl_layers"] == 42 && m["stats"]["bl_first_height"] == 5.26e-7, "{m}");
+    }
+
+    #[test]
+    fn the_first_heights_of_a_rans_run_are_listed_without_meshing() {
+        let g = extract(&SampleRocket::default().mesh(), &ExtractOptions::default()).unwrap();
+        let aero = AeroOptions::default();
+        let atm = aero.atmosphere.at(aero.reference_altitude);
+        let o = CfdOptions { machs: vec![1.077, 1.832, 4.3], ..CfdOptions::rans() };
+        let list = rans_first_heights(&g, &o, &aero);
+        assert_eq!(list.len(), 3);
+        for (&(m, h, layers), &mach) in list.iter().zip(&o.machs) {
+            let bl = mesh::bl_params(&resolve_options(&g, &o), &g, &atm, mach);
+            assert_eq!((m, h, layers), (mach, bl.first_height, bl.layers));
+        }
+        assert!(list[0].1 > list[1].1 && list[1].1 > list[2].1, "the first layer is thinner at the higher Mach number: {list:?}");
+        // The list does not depend on the other Mach numbers.
+        let alone = rans_first_heights(&g, &CfdOptions { machs: vec![1.832], ..o.clone() }, &aero);
+        assert_eq!(alone[0], list[1]);
+        assert!(rans_first_heights(&g, &CfdOptions::default(), &aero).is_empty());
     }
 
     #[test]

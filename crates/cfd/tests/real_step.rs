@@ -338,3 +338,65 @@ fn fairing_of_the_basic_finner_starts_at_the_body_radius_not_at_the_fin_tips() {
     assert!(m.stats.cells > 10_000, "{:?}", m.stats);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The Basic Finner (STEP wall, 1.5 mm, y+ 1) as a RANS run of `machs`.
+fn finner_rans(machs: &[f64]) -> CfdOptions {
+    CfdOptions {
+        surface: SurfaceKind::Step,
+        step_file: examples().join("basic_finner/basic_finner.step"),
+        model: FlowModel::Rans,
+        base_treatment: None,
+        machs: machs.to_vec(),
+        alphas_deg: vec![0.0, 2.0],
+        alpha_mode: cfd::AlphaMode::Single,
+        wall_size: 0.0015,
+        ranks_per_case: 4,
+        parallel_cases: 1,
+        ..Default::default()
+    }
+}
+
+#[test]
+#[ignore = "needs gmsh (IGNISYEET_CFD_PREFIX); about 4 minutes"]
+fn the_rans_mesh_of_a_mach_number_is_the_same_alone_and_among_other_mach_numbers() {
+    let raw: Vec<Triangle> =
+        geom::stl::read_stl(&examples().join("basic_finner/basic_finner.stl")).unwrap().into_iter().map(|t| t.map(|v| v * 0.001)).collect();
+    let g = extract(&raw, &ExtractOptions::default()).unwrap();
+    let aero = aero::AeroOptions::default();
+    let atm = aero.atmosphere.at(aero.reference_altitude);
+    let (alone_dir, three_dir) = (tmp("mach_alone"), tmp("mach_three"));
+    let (alone, ropt) = cfd::run_meshes(&g, &finner_rans(&[1.832]), &aero, &alone_dir, &budget(), Some(&raw)).unwrap();
+    let (three, _) = cfd::run_meshes(&g, &finner_rans(&[1.832, 2.375, 3.147]), &aero, &three_dir, &budget(), Some(&raw)).unwrap();
+    assert_eq!((alone.len(), three.len()), (1, 3));
+    for m in alone.iter().chain(&three) {
+        eprintln!(
+            "M {:?}: {} cells, {} nodes, {} layers, first height {:.3e} m, hash {}",
+            m.mach, m.stats.cells, m.stats.nodes, m.stats.bl_layers, m.stats.bl_first_height, m.hash
+        );
+    }
+    let (a, b) = (&alone[0], &three[0]);
+    assert_eq!((a.mach, b.mach), (Some(1.832), Some(1.832)));
+    // The same mesh hash, the same mesh file and the same statistics for M 1.832, whichever Mach numbers the run holds.
+    assert_eq!(a.hash, b.hash);
+    assert!(std::fs::read(&a.su2).unwrap() == std::fs::read(&b.su2).unwrap(), "mesh.su2 differs");
+    assert_eq!((a.stats.nodes, a.stats.cells, a.stats.bl_layers), (b.stats.nodes, b.stats.cells, b.stats.bl_layers));
+    assert_eq!((a.stats.bl_first_height, a.stats.quality_sicn_min, &a.stats.by_type), (b.stats.bl_first_height, b.stats.quality_sicn_min, &b.stats.by_type));
+    let work = |d: &Path| cfd::work_dir(&finner_rans(&[1.832]), d);
+    let params = |m: &cfd::mesh::MeshResult, d: &Path| {
+        std::fs::read_to_string(m.su2.with_file_name("params.json")).unwrap().replace(work(d).to_str().unwrap(), "<work>")
+    };
+    assert_eq!(params(a, &alone_dir), params(b, &three_dir), "params.json differs");
+    // The SU2 input of the cases of M 1.832, apart from the paths.
+    let spec = cfd::case::CaseSpec::new(1.832, 2.0);
+    let input = |m: &cfd::mesh::MeshResult, d: &Path| {
+        let files = cfd::su2cfg::CaseFiles { mesh: m.su2.display().to_string(), restart_from: None, stage: cfd::su2cfg::Stage::Final, conservative: false };
+        cfd::su2cfg::su2_config_case(&ropt, &spec, &cfd::ref_dims(&g), &atm, &files).replace(work(d).to_str().unwrap(), "<work>")
+    };
+    assert_eq!(input(a, &alone_dir), input(b, &three_dir), "case.cfg differs");
+    // The other Mach numbers of the run have meshes of their own: the first layer is thinner at the higher Mach number.
+    assert!(three[1].hash != b.hash && three[2].hash != three[1].hash);
+    assert!(three[0].stats.bl_first_height > three[1].stats.bl_first_height && three[1].stats.bl_first_height > three[2].stats.bl_first_height);
+    // A mesh made in a run of three is found by a run of that Mach number alone.
+    let again = cfd::mesh_for_mach(&g, &finner_rans(&[2.375]), &aero, &three_dir, &budget(), Some(&raw), 2.375).unwrap();
+    assert!(again.cached && again.hash == three[1].hash, "cached {} hash {} vs {}", again.cached, again.hash, three[1].hash);
+}

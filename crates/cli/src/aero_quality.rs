@@ -160,7 +160,7 @@ pub fn findings(stats: &QualityStats, table: &AeroTable) -> Findings {
     if n > 0 {
         f.warnings.push(format!(
             "[IY-O552] {n} of {total} aero lookups used table nodes of CFD cases whose convergence is unknown ({}): a case taken from a run that did not \
-             classify convergence, or with too little history to judge it; rerun them with --force to classify them",
+             classify convergence, or with too little history to judge it; delete their done.json in the CFD working directory and run aero again to solve and classify them",
             range_text(&stats.unverified)
         ));
     }

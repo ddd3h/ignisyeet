@@ -866,7 +866,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - ``warnings``
      - 警告の文字列の配列
    * - ``aero_table_range`` / ``aero_quality``
-     - 係数表の範囲外の引き出しの集計と、使ったノードの由来と収束の状態の集計。項目は :ref:`sec-file-summary` と同じで、全ケース（公称の飛翔を含む）を合わせて数える。エラーで止まったケースは数えない。収束していない CFD のケースに依存するノードを 1 回でも使うと、終了ステータスは 3 になる（:ref:`IY-O034`）
+     - 係数表の範囲外の引き出しの集計と、使ったノードの由来と収束の状態の集計。項目は :ref:`sec-file-summary` と同じで、全ケースを合わせて数える。エラーで止まったケースは数えない。収束していない CFD のケースに依存するノードを 1 回でも使うと、終了ステータスは 3 になる（:ref:`IY-O034`）
    * - ``static_margin_min_cal`` / ``stable``
      - 公称の飛翔の最小の静安定余裕 [cal] と、それが 0 以上かを示す真偽値（公称の飛翔は、設定した風での弾道落下）。公称の飛翔が失敗して余裕が求まらないときと、静的な安定を判定できないときは、``stable`` が ``null`` である
    * - ``unstable`` / ``unstable_min_static_margin_cal``
@@ -921,7 +921,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - ``config_hash`` / ``flight_config_hash``
      - どの設定で計算した結果かを示す識別子
    * - ``warnings`` / ``aero_table_range`` / ``aero_quality``
-     - 警告の配列と、係数表の範囲外の引き出しの集計、使ったノードの由来と収束の状態の集計（項目は :ref:`sec-file-summary` と同じ。全サンプル（公称の飛翔を含む）を合わせて数え、失敗したサンプルは数えない）
+     - 警告の配列と、係数表の範囲外の引き出しの集計、使ったノードの由来と収束の状態の集計（項目は :ref:`sec-file-summary` と同じ。全サンプルを合わせて数え、失敗したサンプルは数えない）
    * - ``static_margin_min_cal`` / ``stable``
      - 公称の飛翔の最小の静安定余裕 [cal] とその判定。``dispersion_meta.json`` と同じで、公称の飛翔が失敗したときは ``null``
    * - ``unstable`` / ``unstable_min_static_margin_cal``

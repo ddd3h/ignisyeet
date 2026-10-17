@@ -49,7 +49,12 @@
 //!
 //! In this order: SU2 aborted on a diverging solution, a non-finite residual or coefficient, or a divergence rule
 //! (below) gives `diverged`; fewer than [`Criteria::min_rows`] rows (or no residual columns and no oscillation) gives
-//! `unknown`; every equation dropped enough and every series steady gives `converged`; of the rest, a case with a
+//! `unknown`; an equation whose residual is *rising* (its slope over the last window is more than
+//! [`Criteria::trend_sigmas`] standard errors above zero, amounts to more than [`Criteria::falling`] orders over the
+//! window, and at that rate would take the residual back to the level the equation needs within
+//! [`Criteria::rise_windows`] windows) turns `converged` and `unfinished` into `stalled`, whatever else falls, with the
+//! equation and its slope in the reason (a limit cycle keeps its label: the residual of an oscillating flow chatters); every equation dropped enough and every series
+//! steady gives `converged`; of the rest, a case with a
 //! lagging equation (one not yet dropped enough; when none lags, the density or a turbulence residual) that is still
 //! falling by more than [`Criteria::falling`] orders per window is `unfinished`; one whose coefficients oscillate
 //! periodically about a steady mean is a `limit_cycle`; everything else is `stalled`. The `reason` of a case names the
@@ -78,8 +83,8 @@
 //! [`DIVERGENCE_RHO_RISE`], ...); they live in [`crate::history`], so that this module depends on the history only.
 
 use crate::history::{
-    slope, Equation, History, ResidualPeak, StabilityKind, ABSURD_FORCE, DIVERGENCE_NU_RISE, DIVERGENCE_RHO_RISE, DIVERGENCE_ROWS, RANS_FORCE_DRIFT,
-    RANS_NU_DROP, RANS_RESIDUAL_ROWS, RANS_RHO_DROP, RANS_STALL_PROGRESS, RANS_XCP_DRIFT,
+    Equation, History, ResidualPeak, StabilityKind, ABSURD_FORCE, DIVERGENCE_NU_RISE, DIVERGENCE_RHO_RISE, DIVERGENCE_ROWS, RANS_FORCE_DRIFT, RANS_NU_DROP,
+    RANS_RESIDUAL_ROWS, RANS_RHO_DROP, RANS_STALL_PROGRESS, RANS_XCP_DRIFT,
 };
 use serde::{Deserialize, Serialize};
 
@@ -87,6 +92,8 @@ use serde::{Deserialize, Serialize};
 pub const MIN_ROWS: usize = 20;
 /// Shortest window of rows the statistics are taken over.
 const MIN_WINDOW: usize = MIN_ROWS / 2;
+/// Window of [`Run::default`]: the default of `stable_window` (the runner always passes the real one).
+pub const DEFAULT_WINDOW: usize = 60;
 /// Tolerance of the rolling moment, as a fraction of its own mean (as in the acceptance checks).
 pub const ROLL_MOMENT_TOLERANCE: f64 = 0.03;
 /// Largest drift of an oscillating series, as a fraction of its half-range.
@@ -101,6 +108,9 @@ pub const MIN_GAP: f64 = 5.0;
 pub const CYCLE_GAP_CV: f64 = 0.25;
 /// A coefficient trend counts when its slope is this many standard errors from zero.
 pub const TREND_SIGMAS: f64 = 2.0;
+/// A rising residual counts when, at its rate over the last window, it would be back at the level it needs within this
+/// many windows (a residual that drifts upwards far below that level is not a threat to the convergence).
+pub const RISE_WINDOWS: f64 = 4.0;
 /// Windows a trend is followed over once no residual falls any more.
 pub const HORIZON_WINDOWS: f64 = 2.0;
 /// Rise of an equation above its cold-start reference peak taken as divergence (orders).
@@ -187,6 +197,8 @@ pub struct Criteria {
     pub cycle_gap_cv: f64,
     /// A coefficient trend counts when its slope is this many standard errors from zero ([`TREND_SIGMAS`]).
     pub trend_sigmas: f64,
+    /// A rising residual counts when it would be back at the level it needs within this many windows ([`RISE_WINDOWS`]).
+    pub rise_windows: f64,
     /// Windows a trend is extrapolated over once no residual falls any more ([`HORIZON_WINDOWS`]).
     pub horizon_windows: f64,
     /// Rise of a flow equation above its minimum taken as divergence, orders ([`DIVERGENCE_RHO_RISE`]).
@@ -218,6 +230,7 @@ impl Default for Criteria {
             min_gap: MIN_GAP,
             cycle_gap_cv: CYCLE_GAP_CV,
             trend_sigmas: TREND_SIGMAS,
+            rise_windows: RISE_WINDOWS,
             horizon_windows: HORIZON_WINDOWS,
             flow_rise: DIVERGENCE_RHO_RISE,
             turbulence_rise: DIVERGENCE_NU_RISE,
@@ -318,7 +331,7 @@ pub struct Run {
 impl Default for Run {
     fn default() -> Self {
         Self {
-            window: crate::config::DEFAULT_STABLE_WINDOW,
+            window: DEFAULT_WINDOW,
             budget: 3000,
             kind: StabilityKind::Pitch,
             length_ratio: 15.0,
@@ -358,9 +371,15 @@ pub struct EquationEvidence {
     /// Least-squares slope over the last window, orders per iteration (negative: falling).
     #[serde(default)]
     pub slope: Option<f64>,
-    /// Orders the median level fell between the window before the last and the last window.
+    /// Orders the median level fell between the window before the last and the last window (negative: it rose).
     #[serde(default)]
     pub progress: Option<f64>,
+    /// The residual is rising: its least-squares slope over the last window is more than [`Criteria::trend_sigmas`]
+    /// standard errors above zero and amounts to more than [`Criteria::falling`] orders over the window (the mirror of
+    /// falling), and at that rate the residual would be back at the level the equation needs within
+    /// [`Criteria::rise_windows`] windows. A case with a rising equation is neither `converged` nor `unfinished`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rising: bool,
 }
 
 impl EquationEvidence {
@@ -781,8 +800,14 @@ pub fn classify(h: &History, rows_judged: usize, run: &Run, c: &Criteria) -> Cla
     let primary: Vec<bool> = eqs.iter().map(|e| is_density(&e.name) || e.turbulence).collect();
     let (mut dropped, mut falling) = (false, None::<EquationEvidence>);
     if usable {
-        let eq_slopes: Vec<f64> = eqs.iter().map(|e| slope(&h.rows[m - w..m].iter().map(|r| r[e.col]).collect::<Vec<_>>())).collect();
-        for (e, s) in eqs.iter().zip(&eq_slopes) {
+        let eq_trends: Vec<(f64, f64, f64)> = eqs.iter().map(|e| trend(&h.rows[m - w..m].iter().map(|r| r[e.col]).collect::<Vec<_>>())).collect();
+        let eq_slopes: Vec<f64> = eq_trends.iter().map(|t| t.0).collect();
+        for (e, t) in eqs.iter().zip(&eq_trends) {
+            let s = &t.0;
+            let progress = finite(
+                median(&h.rows[m - 2 * w..m - w].iter().map(|r| r[e.col]).collect::<Vec<_>>())
+                    - median(&h.rows[m - w..m].iter().map(|r| r[e.col]).collect::<Vec<_>>()),
+            );
             let v: Vec<f64> = h.rows[..m].iter().map(|r| r[e.col]).collect();
             let own = v.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
             let peak = own.max(run.reference.get(&e.name).unwrap_or(f64::NEG_INFINITY));
@@ -797,8 +822,16 @@ pub fn classify(h: &History, rows_judged: usize, run: &Run, c: &Criteria) -> Cla
                 need: needed_drop(e, c),
                 target: run.target.filter(|_| is_density(&e.name)),
                 slope: finite(*s),
-                progress: finite(median(&v[m - 2 * w..m - w]) - median(&v[m - w..m])),
+                progress,
+                rising: false,
             });
+            // Rising: the slope over the window is significantly positive, amounts to more than `falling` orders over the
+            // window, and at that rate the residual is back at the level the equation needs within `rise_windows` windows
+            // (at once when it is above it already).
+            let ev = out.equations.last_mut().expect("just pushed");
+            let rise = *s * w as f64;
+            let required = (peak - ev.need).max(ev.target.unwrap_or(f64::NEG_INFINITY));
+            ev.rising = rise > c.falling && *s > c.trend_sigmas * t.2 && (required - level) < c.rise_windows * rise;
         }
         let lagging: Vec<usize> = (0..out.equations.len()).filter(|&i| !out.equations[i].dropped_enough()).collect();
         dropped = lagging.is_empty();
@@ -841,6 +874,9 @@ pub fn classify(h: &History, rows_judged: usize, run: &Run, c: &Criteria) -> Cla
         }
         return out;
     }
+    // A residual that climbs is not converging: neither `converged` nor `unfinished`, whatever else falls.
+    // (the first of equal rises in column order: the density before the others)
+    let rising = out.equations.iter().rev().filter(|e| e.rising).max_by(|a, b| a.slope.unwrap_or(0.0).total_cmp(&b.slope.unwrap_or(0.0))).cloned();
     let worst_text = out
         .worst_equation()
         .map(|e| format!("{} dropped {:.1} of {} orders", e.name, e.drop.unwrap_or(f64::NAN), e.need))
@@ -854,7 +890,20 @@ pub fn classify(h: &History, rows_judged: usize, run: &Run, c: &Criteria) -> Cla
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .map_or_else(|| format!("coefficients steady{largest_text}"), |(_, t)| format!("coefficients not steady: {t}"));
     let none = if cols.is_empty() { "; the history has no coefficient columns" } else { "" };
-    if dropped && steady {
+    // A rising residual turns what would be `converged` or `unfinished` into `stalled`; a periodic oscillation of the
+    // coefficients (the residual of a limit cycle chatters, and its slope over one window depends on the phase) keeps its label.
+    let rising = rising.filter(|_| (dropped && steady) || falling.is_some());
+    if let Some(e) = rising {
+        out.status = Status::Stalled;
+        out.reason = format!(
+            "{} is rising, by {:.2} orders over the last {w} iterations (slope {:+.4} orders per iteration, to {:.1} from a peak of {:.1}); {worst_text}; {failing_text}{none}",
+            e.name,
+            e.slope.unwrap_or(f64::NAN) * w as f64,
+            e.slope.unwrap_or(f64::NAN),
+            e.level.unwrap_or(f64::NAN),
+            e.peak.unwrap_or(f64::NAN),
+        );
+    } else if dropped && steady {
         out.status = Status::Converged;
         out.reason = format!("every equation dropped enough (least margin: {worst_text}); {failing_text}{none}");
     } else if let Some(e) = falling {
@@ -1485,6 +1534,72 @@ mod tests {
                 assert_ne!(c.status, Status::Converged, "noise {amp} is beyond the tolerance: {}", c.reason);
             }
         }
+    }
+
+    #[test]
+    fn a_rising_residual_is_neither_converged_nor_unfinished() {
+        // The density has dropped 8 orders, then climbs by 0.02 orders per row for the last 100 rows (1.2 orders per window),
+        // still far below the level it needs; the coefficients are flat.
+        let rho = |i: usize| if i < 300 { approach(i, -1.0, -9.0, 40.0) } else { -9.0 + 0.02 * (i - 300) as f64 };
+        let h = euler_history(400, rho, &mut |_| (0.3, 0.4, -3.2));
+        let c = classify(&h, 400, &euler_run(), &Criteria::default());
+        assert_eq!(c.status, Status::Stalled, "{}", c.reason);
+        assert!(c.reason.contains("rms[Rho] is rising") && c.reason.contains("slope +0.0200 orders per iteration"), "{}", c.reason);
+        assert!(c.equations[0].rising && c.equations[0].dropped_enough(), "{:?}", c.equations[0]);
+        // The same history without the climb is converged.
+        let calm = euler_history(400, |i| approach(i, -1.0, -9.0, 40.0), &mut |_| (0.3, 0.4, -3.2));
+        assert_eq!(classify(&calm, 400, &euler_run(), &Criteria::default()).status, Status::Converged);
+        // Another equation that is still falling does not make it `unfinished`: the density climbs.
+        let lag = history_with(500, &rho_long, &|i| -3.0 - 0.003 * i as f64, |_| -7.0, |_| (0.3, 0.4));
+        let u = classify(&lag, 500, &rans_run(), &Criteria::default());
+        assert_eq!(u.status, Status::Stalled, "{}", u.reason);
+        assert!(u.reason.contains("rms[Rho] is rising"), "{}", u.reason);
+        let falling_only = history_with(500, &|i| approach(i, -1.0, -9.0, 40.0), &|i| -3.0 - 0.003 * i as f64, |_| -7.0, |_| (0.3, 0.4));
+        assert_eq!(classify(&falling_only, 500, &rans_run(), &Criteria::default()).status, Status::Unfinished);
+        // A slow creep upwards (0.001 orders per row, 0.06 per window) and the chatter of a flat residual are not a rise.
+        let creep = euler_history(400, |i| if i < 300 { approach(i, -1.0, -9.0, 40.0) } else { -9.0 + 0.001 * (i - 300) as f64 }, &mut |_| (0.3, 0.4, -3.2));
+        let c = classify(&creep, 400, &euler_run(), &Criteria::default());
+        assert!(c.equations.iter().all(|e| !e.rising) && c.status == Status::Converged, "{}", c.reason);
+        // A drift upwards of 0.3 orders per window far below the level the equation needs (8 orders of margin) does not threaten
+        // the convergence: it would take more than four windows to give the margin back. Faster, it does.
+        let deep = |rate: f64| {
+            euler_history(400, move |i| if i < 300 { approach(i, -1.0, -9.0, 40.0) } else { -9.0 + rate * (i - 300) as f64 }, &mut |_| (0.3, 0.4, -3.2))
+        };
+        let c = classify(&deep(0.005), 400, &euler_run(), &Criteria::default());
+        assert!(c.equations.iter().all(|e| !e.rising) && c.status == Status::Converged, "{}", c.reason);
+        assert_eq!(classify(&deep(0.02), 400, &euler_run(), &Criteria::default()).status, Status::Stalled);
+        let mut seed = 4u64;
+        let jitter: Vec<f64> = (0..400).map(|_| 0.3 * noise(&mut seed)).collect();
+        let chatter = euler_history(400, |i| approach(i, -1.0, -9.0, 40.0) + jitter[i], &mut |_| (0.3, 0.4, -3.2));
+        let c = classify(&chatter, 400, &euler_run(), &Criteria::default());
+        assert!(c.equations.iter().all(|e| !e.rising), "{c:?}");
+        // The residual of a limit cycle chatters and its slope over one window depends on the phase: a periodic oscillation of
+        // the lift keeps its label even when the density residual climbs in the last window.
+        let w = std::f64::consts::PI * 2.0 / 35.0;
+        let osc = euler_history(500, |i| approach(i.min(150), -1.0, -7.0, 40.0) + if i >= 400 { 0.02 * (i - 400) as f64 } else { 0.0 }, &mut |i| {
+            (0.3, 0.4 * (1.0 + 0.01 * (w * i as f64).sin()), -3.2)
+        });
+        let o = classify(&osc, 500, &euler_run(), &Criteria::default());
+        assert!(o.equations[0].rising && o.status == Status::LimitCycle, "{}", o.reason);
+        // A climb back to the level the equation needs is a divergence and keeps its own criterion.
+        let back = euler_history(400, |i| if i < 300 { approach(i, -1.0, -9.0, 40.0) } else { -9.0 + 0.07 * (i - 300) as f64 }, &mut |_| (0.3, 0.4, -3.2));
+        let d = classify(&back, 400, &euler_run(), &Criteria::default());
+        assert_eq!(d.status, Status::Diverged, "{}", d.reason);
+    }
+
+    /// Density that drops 8 orders in 300 rows and then climbs 0.02 orders per row.
+    fn rho_long(i: usize) -> f64 {
+        if i < 300 {
+            approach(i, -1.0, -9.0, 40.0)
+        } else {
+            -9.0 + 0.02 * (i - 300) as f64
+        }
+    }
+
+    #[test]
+    fn the_default_window_is_the_default_of_stable_window() {
+        assert_eq!(DEFAULT_WINDOW, crate::config::DEFAULT_STABLE_WINDOW);
+        assert_eq!(Run::default().window, DEFAULT_WINDOW);
     }
 
     #[test]

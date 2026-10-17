@@ -2543,3 +2543,141 @@ IY-F528
 
 関連
     :ref:`sec-cfd-int-classification`
+
+.. _IY-F540:
+
+IY-F540
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F540]: refinement ratio <name> = <r> is below 1.3: Celik et al. recommend a ratio of at least 1.3 for an observed order to be reliable
+
+意味
+    隣り合う 2 つの段の細かさの比が 1.3 を下回る。1.1 以上なので格子収束指標は求めるが、差が小さく、反復の誤差や丸めの影響を受けやすいので、観測された次数の信頼性が下がる。
+
+主な原因
+    段の倍率を、セル数が約 2 倍ずつ増える :math:`2^{-1/3}`\ （比 1.26）にした。
+
+対処
+    比が 1.3 以上になるように、段の倍率の間隔を広げる。
+
+関連
+    :ref:`sec-cfd-gci-run`
+
+.. _IY-F541:
+
+IY-F541
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F541]: observed order <p> (<nominal|measured> ratios) differs from the formal order 2 by more than 1
+
+意味
+    観測された次数が 0.5 から 3 の範囲内にあるが、スキームの形式的な次数 2 から 1 を超えて離れている（1 未満）。格子収束指標は求めるが、解が漸近範囲に入っていないか、誤差に離散化以外の成分がある可能性がある。
+
+主な原因
+    衝撃波や特異点の近くの量。壁面の薄い領域に支配される量。
+
+対処
+    次数が小さい量の GCI は大きめに出る。さらに細かい段を加えて、漸近範囲の確認（G7）を行う。
+
+関連
+    :ref:`sec-cfd-gci`
+
+.. _IY-F542:
+
+IY-F542
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F542]: the prism layer band (0..T) is <x> % off the nominal ratio <r> between <DIR> and <DIR>: it is known not to follow size_factor exactly
+
+意味
+    プリズム層の中のセルの大きさの中央値の比が、公称の比から 5 % を超えて外れている。層の外側の帯がそろっていれば、相似の条件（G3）は満たされるとして続ける。
+
+主な原因
+    フィンの縁の細い帯と、厚さが形状で制限された柱が、倍率ほど細かくならない。
+
+対処
+    対応は不要である。層の中の細かさが段で異なることを承知して結果を読む。
+
+関連
+    :ref:`sec-cfd-size-factor`
+
+.. _IY-F543:
+
+IY-F543
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F543]: asymptotic range not tested: the series has fewer than 4 levels, so the GCI rests on the assumption that the levels are in the asymptotic range
+
+意味
+    段が 3 つなので、漸近範囲の条件（G7）を確かめていない。求めた格子収束指標には「asymptotic range not tested」の印が付く。3 つの段だけでは、GCI の比は必ず 1 になり、何も確かめられない。
+
+主な原因
+    3 つの段だけで実行した。
+
+対処
+    4 つ以上の段で実行すると、隣り合う 2 組の次数と GCI を比べて漸近範囲を確かめる。
+
+関連
+    :ref:`sec-cfd-gci`
+
+.. _IY-F544:
+
+IY-F544
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F544]: observed order <p> (<nominal|measured> ratios) is outside 0.5 to 3; the conservative rule uses p = <p'>, Fs = 3
+
+意味
+    観測された次数が 0.5 から 3 の範囲の外にある（0.25 から 10 の内側）。報告する GCI は出る。保守的な規則（安全係数 3、次数は 0.5 以上 2 以下）がその次数と安全係数を決めるためである。Celik らの GCI（``GCI_Celik``）は、この範囲の外では ``not computed (G6)`` とし、値を出さない。
+
+主な原因
+    衝撃波や特異点に支配された量、メッシュが漸近範囲に入っていない段、差が小さく反復の誤差の影響を受けやすい量。
+
+対処
+    報告する GCI は条件付きの推定のままである。さらに細かい段を加えて、次数と漸近範囲（G7）を確かめる。
+
+関連
+    :ref:`sec-cfd-gci`
+
+.. _IY-F545:
+
+IY-F545
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F545]: the reported GCI is <g> % of |f1|: the discretisation uncertainty exceeds the value itself, so this family does not establish even the sign of the quantity; refine further or treat the quantity as unresolved
+
+意味
+    報告する GCI が最も細かい段の値の 100 % を超える。離散化の不確かさが値そのものより大きく、この段の組では値の符号も定まらない。この量は求まっていないものとして扱う。結果は ``computed`` のまま残り、``result`` の欄に ``GCI above 100 % of f1: not resolved`` が付く。終了ステータスは変わらない。
+
+主な原因
+    値が段の間の変化に比べて小さい量（0 に近い量）。次数が小さく、安全係数 3 と合わせて GCI が大きくなる。
+
+対処
+    さらに細かい段を加える。値が 0 に近い量は、絶対値の GCI（``gci_fine_abs``）で扱う。
+
+関連
+    :ref:`sec-cfd-gci`

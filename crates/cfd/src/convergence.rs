@@ -733,6 +733,25 @@ fn series_stats(items: &[Item], w: usize, horizon: f64, c: &Criteria) -> Vec<Sta
         .collect()
 }
 
+/// The evidence of a column of the history that the classification does not judge, for example the force on one marker
+/// (`CFx(wall)`, `CFx(base)`), by the estimator the classification applies to its own series: the judged rows, the window and
+/// the horizon that `class` recorded, so that the iterative uncertainty of a part is on the footing of that of the total (the
+/// uncertainty is half the range of the window plus the change still to come from a significant trend, in the units of the
+/// column). `None` when the column is missing or not finite over the window, or when `class` carries no window.
+pub fn column_evidence(h: &History, name: &str, class: &Classification, c: &Criteria) -> Option<CoefficientEvidence> {
+    let (m, w) = (class.rows_judged.min(h.rows.len()), class.window);
+    if w == 0 || m < w {
+        return None;
+    }
+    let col = h.col(&[name])?;
+    let values: Vec<f64> = h.rows[m - w..m].iter().map(|r| r[col]).collect();
+    if values.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let item = Item { name: h.columns[col].clone(), values, scale: 1.0, tol: c.steady };
+    series_stats(&[item], w, class.horizon as f64, c).pop().map(|s| s.evidence)
+}
+
 /// The reason a history is divergent, if it is (on the first `m` rows, all finite).
 fn divergence(h: &History, eqs: &[Equation], cols: &[RawCol], m: usize, run: &Run, c: &Criteria) -> Option<String> {
     let tail = |col: usize| -> f64 { median(&h.rows[m.saturating_sub(c.rise_rows)..m].iter().map(|r| r[col]).collect::<Vec<_>>()) };

@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke)
 mod aero_quality;
 mod config;
+mod gci;
 mod kml;
 mod outfile;
 mod report;
@@ -44,7 +45,7 @@ const LONG_VERSION: &str = concat!(
     long_version = LONG_VERSION,
     about = "IgnisYeet by 西濱大将 (NISHIHAMA Daisuke): STL-based rocket aerodynamics, 6-DoF trajectory and landing dispersion",
     after_help = "Exit status: 0 success; 1 error (invalid configuration, missing input, failed step); 2 usage error; \
-3 the run finished and wrote its outputs but the results are incomplete or not usable (a flight did not land within sim.max_time, dispersion cases/samples failed or did not land, or the rocket is statically UNSTABLE: smallest static margin below 0 cal, or its static stability could not be evaluated; see `stable` (null when unknown), `static_margin_min_cal` and `stability_unknown` in summary.json).\n\n\
+3 the run finished and wrote its outputs but the results are incomplete or not usable (a flight did not land within sim.max_time, dispersion cases/samples failed or did not land, or the rocket is statically UNSTABLE: smallest static margin below 0 cal, or its static stability could not be evaluated; see `stable` (null when unknown), `static_margin_min_cal` and `stability_unknown` in summary.json; for `cfd-gci`: the GCI of a quantity was not computed because a gate failed).\n\n\
 Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke). License GPL-3.0-or-later: <https://www.gnu.org/licenses/>. This is free software; there is NO WARRANTY."
 )]
 struct Cli {
@@ -102,6 +103,19 @@ enum Cmd {
         /// Also export the wall surface and build the volume mesh (reports node/cell counts and quality).
         #[arg(long)]
         mesh: bool,
+    },
+    /// Grid convergence index of finished CFD runs that differ only in aero.cfd.size_factor.
+    ///
+    /// Each DIR is the output directory of one `ignisyeet aero` run (three or more levels; build them with `--set aero.cfd.size_factor=...` and `--out`). The levels are ordered by size_factor, finest first. For every quantity and every three consecutive levels the observed order, the extrapolated value and the GCI are computed with the nominal refinement ratio (size_factor) and the measured one (cell counts), but only where the gates on the levels, the problem, the similarity of the meshes, the iterative error, monotone convergence, the order and the asymptotic range hold; otherwise the quantity is reported as `not computed` with the gate that failed. The reported GCI follows the conservative rule of Oberkampf and Roy (safety factor 1.25 where the observed order is within 10 % of 2, else 3 with the order limited to 0.5 to 2); the GCI of Celik et al. (2008, safety factor 1.25) is beside it for an observed order of 0.5 to 3. A reported GCI above 100 % of the value is flagged. The GCI is a conditional estimate of the discretisation error, not a bound. Prints a table; --out writes it as CSV and --json as JSON. Exits with status 3 when a quantity could not be computed.
+    CfdGci {
+        #[arg(required = true, num_args = 3.., value_name = "DIR")]
+        dirs: Vec<PathBuf>,
+        /// Write one CSV row per quantity and triplet of levels, with every gate result and number.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+        /// Write the same results as JSON, with the gates of the levels.
+        #[arg(long, value_name = "FILE")]
+        json: Option<PathBuf>,
     },
     /// Write one self-contained HTML report (report.html) from the result files of an output directory. Reads files only; sections whose files are missing are left out.
     Report {
@@ -301,6 +315,9 @@ fn run() -> Result<()> {
             let cfg = load_config(&config, &ConfigArgs::default(), &TableArg::default())?;
             outfile::lock_dir(&cfg.out_dir())?;
             return cfd_check(&cfg, &config, mesh);
+        }
+        Cmd::CfdGci { dirs, out, json } => {
+            incomplete = gci::run(&dirs, out.as_deref(), json.as_deref())?;
         }
         Cmd::Report { config, out, output, no_plots } => {
             let ov = ConfigArgs { set: Vec::new(), out };
@@ -1129,6 +1146,16 @@ fn aero_inputs(cfg: &Config) -> Result<serde_json::Value> {
 }
 
 fn source_hash(cfg: &Config) -> Result<String> {
+    source_hash_of(cfg, false)
+}
+
+/// The cache key without `aero.cfd.size_factor`: equal for the levels of a grid study, which differ in nothing else
+/// (`cfd-gci` compares it). Stored in `cfd_report.json`.
+fn family_hash(cfg: &Config) -> Result<String> {
+    source_hash_of(cfg, true)
+}
+
+fn source_hash_of(cfg: &Config, without_size_factor: bool) -> Result<String> {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     let stl = cfg.resolve(cfg.rocket.geometry_file());
     let bytes = if cfg.rocket.cad.is_some() {
@@ -1159,13 +1186,19 @@ fn source_hash(cfg: &Config) -> Result<String> {
         version: &'a str,
         model_version: u32,
     }
+    let mut aero = aero_inputs(cfg)?;
+    if without_size_factor {
+        if let Some(c) = aero.get_mut("cfd").and_then(|c| c.as_object_mut()) {
+            c.remove("size_factor");
+        }
+    }
     let inputs = Inputs {
         scale: cfg.rocket.stl_scale,
         cad_unit: cfg.rocket.cad.is_some().then_some(cfg.rocket.cad_unit),
         nose: &cfg.rocket.nose_direction,
         fins: &cfg.rocket.fin_override,
         cant_deg: cfg.rocket.cant_deg(),
-        aero: aero_inputs(cfg)?,
+        aero,
         atmosphere: &cfg.atmosphere,
         opt: aero_options(cfg)?,
         version: env!("CARGO_PKG_VERSION"),
@@ -1543,7 +1576,8 @@ fn cfd_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std::t
     let built =
         cfd::build_table_with_progress(&g, &opt, &aero_options(cfg)?, &out_dir, hash, cfg.aero.extrapolation, &cfd_budget(cfg), raw.as_deref(), &progress);
     pb.finish_and_clear();
-    let (mut table, report) = built?;
+    let (mut table, mut report) = built?;
+    report.family_hash = family_hash(cfg).ok();
     fill_lag_terms(cfg, &g, &mut table)?;
     aero_quality::stamp(&mut table, "cfd");
     table.save(path)?;
@@ -3377,6 +3411,25 @@ mod tests {
         assert_ne!(base, plain);
         // The aero settings of the Barrowman method still matter.
         assert_ne!(base, source_hash(&load_sample(&text.replace("mach_step = 0.02", "mach_step = 0.04"))).unwrap());
+    }
+
+    #[test]
+    fn family_hash_is_the_cache_key_without_the_refinement_level() {
+        let text = include_str!("../../../examples/sample.toml");
+        let cfd_text = |extra: &str| {
+            format!("{text}\n[aero.cfd]\nmodel = \"euler\"\nmachs = [0.5, 2.0]\nalphas_deg = [0, 4]\n{extra}")
+                .replace("method = \"barrowman\"", "method = \"cfd\"")
+        };
+        let fam = |extra: &str| family_hash(&load_sample(&cfd_text(extra))).unwrap();
+        // the levels of a grid study share it, and a level 1 configuration keeps its cache key
+        assert_eq!(fam(""), fam("size_factor = 0.794"));
+        assert_eq!(fam("size_factor = 0.63"), fam("size_factor = 0.794"));
+        assert_eq!(fam(""), source_hash(&load_sample(&cfd_text(""))).unwrap());
+        assert_ne!(fam("size_factor = 0.794"), source_hash(&load_sample(&cfd_text("size_factor = 0.794"))).unwrap());
+        // anything else that changes the table changes it
+        assert_ne!(fam(""), fam("iterations = 77"));
+        assert_ne!(fam("size_factor = 0.794"), fam("size_factor = 0.794\nwall_size = 0.01"));
+        assert_ne!(fam(""), family_hash(&load_sample(&text.replace("mach_step = 0.02", "mach_step = 0.04"))).unwrap());
     }
 
     #[test]

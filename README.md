@@ -100,6 +100,7 @@ ignisyeet [-q|--quiet] [--no-progress] <command> ...
 | `dispersion <config>` | Computes the landing dispersion in parallel (`dispersion.mode`) |
 | `report <config> [--out DIR] [--output FILE] [--no-plots]` | Writes one self-contained HTML report (`report.html`) from the result files of the output directory; nothing is recomputed. With `output.html = true` in the configuration, `geom`, `aero`, `sim` and `dispersion` write the same report when they finish |
 | `cfd-check <config> [--mesh]` | Checks the CFD tools; `--mesh` also builds the volume mesh and reports its quality |
+| `cfd-gci <dir> <dir> <dir>... [--out FILE] [--json FILE]` | Grid convergence index of three or more CFD runs that differ only in `aero.cfd.size_factor`; computed only where its applicability gates hold, otherwise reported as not computed with the failed gate |
 | `sample-stl <path>` | Writes the STL of the bundled sample rocket |
 
 The HTML report is one self-contained file (inline SVG, no scripts) with the inputs, geometry, aerodynamics, flight, landing dispersion and warnings:

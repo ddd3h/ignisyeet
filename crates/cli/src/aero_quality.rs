@@ -148,9 +148,19 @@ pub struct Findings {
     pub not_usable: Option<String>,
 }
 
+/// A fraction as a percentage: one decimal below 10 %, so that "5.0 %" and "4.6 %" stay apart.
+pub fn percent(f: f64) -> String {
+    let p = 100.0 * f;
+    if p < 10.0 {
+        format!("{p:.1} %")
+    } else {
+        format!("{p:.0} %")
+    }
+}
+
 /// `Mach 0.30 to 0.45, |alpha| up to 1.1 deg; dynamic pressure up to 63 % of the maximum` of a class of lookups.
 fn range_text(stats: &QualityStats, e: &Extent) -> String {
-    let q = stats.q_fraction(e).map_or(String::new(), |f| format!("; dynamic pressure up to {:.0} % of the maximum", 100.0 * f));
+    let q = stats.q_fraction(e).map_or(String::new(), |f| format!("; dynamic pressure up to {} of the maximum", percent(f)));
     format!("Mach {:.2} to {:.2}, |alpha| up to {:.1} deg{q}", e.mach_min, e.mach_max, e.alpha_max_deg)
 }
 
@@ -326,8 +336,8 @@ mod tests {
         let s = t.quality_stats();
         assert!(s.is_significant(&s.extrapolated) && s.is_significant(&s.unconverged));
         let f = findings(&s, &t);
-        assert!(f.not_usable.as_deref().unwrap().contains("dynamic pressure up to 5 % of the maximum"), "{:?}", f.not_usable);
-        assert!(f.warnings.iter().any(|w| w.starts_with("[IY-O551]") && w.contains("dynamic pressure up to 6 % of the maximum")), "{:?}", f.warnings);
+        assert!(f.not_usable.as_deref().unwrap().contains("dynamic pressure up to 5.0 % of the maximum"), "{:?}", f.not_usable);
+        assert!(f.warnings.iter().any(|w| w.starts_with("[IY-O551]") && w.contains("dynamic pressure up to 6.0 % of the maximum")), "{:?}", f.warnings);
         let j = json(&s, &t, "cfd");
         assert_eq!((j["nodes_converged"].as_bool(), j["within_mach_range"].as_bool()), (Some(false), Some(false)));
         // Lookups without a dynamic pressure all count (nothing says they do not matter).
@@ -506,6 +516,7 @@ mod tests {
         assert_eq!(side["provenance"]["method"], "barrowman");
         assert_eq!(side["provenance"]["ignisyeet_version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(side["provenance"]["config_hash"], side["source_hash"]);
+        assert!(side["provenance"].get("cfd").is_none(), "a table that is not from CFD has no cfd record: {}", side["provenance"]);
         assert_eq!(side["quality"]["states"], serde_json::json!([{"origin": "model"}]));
         let j = read(&cfg, "summary.json");
         let q = &j["aero_quality"];

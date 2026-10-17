@@ -895,7 +895,7 @@ fn class_text(q: &Value, key: &str, what: &str) -> Option<String> {
     let n = get(c, "lookups")? as u64;
     let range = span(c.get("mach"), 2, "").map_or(String::new(), |m| format!(", Mach {m}"));
     let alpha = get(c, "alpha_deg_max").map_or(String::new(), |a| format!(", |alpha| up to {a:.1} deg"));
-    let dyn_p = get(c, "q_fraction").map_or(String::new(), |f| format!(", dynamic pressure up to {:.0} % of the maximum", 100.0 * f));
+    let dyn_p = get(c, "q_fraction").map_or(String::new(), |f| format!(", dynamic pressure up to {} of the maximum", crate::aero_quality::percent(f)));
     Some(format!("{n} lookups {what}{range}{alpha}{dyn_p}"))
 }
 
@@ -1909,7 +1909,7 @@ mod tests {
         std::fs::write(d.join("dispersion_meta.json"), r#"{"cases":16,"failed":0,"errored":0,"config_hash":"bbbb","warnings":[]}"#).unwrap();
         let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
         assert!(!r.html.contains("Aerodynamics of doubtful quality"), "no notice below the line");
-        assert!(r.html.contains("below 5 % of the maximum dynamic pressure: not counted") && r.html.contains("dynamic pressure up to 3 % of the maximum"));
+        assert!(r.html.contains("below 5 % of the maximum dynamic pressure: not counted") && r.html.contains("dynamic pressure up to 3.0 % of the maximum"));
         assert!(r.html.contains("Largest dynamic pressure of the lookups") && r.html.contains("152.5 kPa"));
         // A clean quality object has no notice, only the block.
         std::fs::write(d.join("summary.json"), summary(&quality_json(0, 0, 0.0))).unwrap();

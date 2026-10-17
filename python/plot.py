@@ -534,7 +534,8 @@ def _extent_text(c):
     if isinstance(mach, list) and len(mach) == 2 and all(_finite(v) for v in mach):
         parts.append(f"Mach {mach[0]:.2f} to {mach[1]:.2f}")
     if _finite(c.get("q_fraction")):
-        parts.append(f"dynamic pressure up to {100 * c['q_fraction']:.0f} % of the maximum")
+        p = 100 * c["q_fraction"]
+        parts.append(f"dynamic pressure up to {p:.1f} % of the maximum" if p < 10 else f"dynamic pressure up to {p:.0f} % of the maximum")
     return ", ".join(parts)
 
 

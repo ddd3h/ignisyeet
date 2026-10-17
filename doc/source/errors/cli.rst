@@ -690,6 +690,121 @@ IY-O043
 関連
     :ref:`sec-cli-report`
 
+.. _IY-O044:
+
+IY-O044
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-O044]: cfd-gci: cannot read <DIR>/cfd_cases.csv: is it the output directory of a finished `ignisyeet aero` CFD run?
+
+意味
+    ``cfd-gci`` に渡したディレクトリに、CFD の実行の結果（``cfd_cases.csv`` と ``cfd_report.json``）がない、または読めない。
+
+主な原因
+    ディレクトリが CFD の出力先ではない。``aero.method`` が ``"cfd"`` でない実行の出力先を指した。実行がまだ終わっていない。
+
+対処
+    ``ignisyeet aero`` で ``aero.method = "cfd"`` の実行を終えた出力先を渡す。
+
+関連
+    :ref:`sec-cfd-gci-run`
+
+.. _IY-O045:
+
+IY-O045
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-O045]: cfd-gci: <DIR> records no size_factor of the mesh (neither mesh/mesh_stats.json nor `mesh_stats` of cfd_report.json): it was made before the refinement level was recorded; run `ignisyeet aero` again for this level
+
+意味
+    ディレクトリの結果に、メッシュの細かさの倍率（``size_factor``）が記録されていない。段の順序と細かさの比が決まらないので、格子収束指標を求めない。
+
+主な原因
+    倍率を記録しない版の IgnisYeet で作った出力先である。
+
+対処
+    この段を ``ignisyeet aero --force`` で作り直す。
+
+関連
+    :ref:`sec-cfd-size-factor`
+
+.. _IY-O046:
+
+IY-O046
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-O046]: cfd-gci: the directory <DIR> is given twice; every level needs its own output directory
+
+意味
+    同じディレクトリを 2 回渡した。同じ段を 2 回数えても、別の段にはならない。
+
+主な原因
+    コマンドのディレクトリの書き間違い。
+
+対処
+    段ごとの出力先を一つずつ渡す。
+
+関連
+    :ref:`sec-cfd-gci-run`
+
+.. _IY-O047:
+
+IY-O047
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-O047]: cfd-gci: <file> has no column `<name>`
+
+意味
+    ``cfd_cases.csv`` または ``cfd_report.json`` を読めない。列がない、行の欄の数が見出しと合わない、数値が読めない、JSON として正しくない、のいずれかである。
+
+主な原因
+    ファイルが途中で切れている、手で編集された、または別の形式である。
+
+対処
+    その段を ``ignisyeet aero --force`` で作り直す。
+
+関連
+    :ref:`sec-cfd-gci-run`
+
+.. _IY-O048:
+
+IY-O048
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    ignisyeet: INCOMPLETE RESULTS: [IY-O048] cfd-gci: the GCI of <n> of <N> quantities was not computed (<k> computed); the gate that failed is in the result column, the numbers are in the CSV and JSON (exit status 3)
+
+意味
+    格子収束指標を求められない量がある（終了コード 3）。適用条件（G1 から G6）のどれかが満たされなかったか、確かめるための情報が出力先になかった。表の ``result`` の欄に、量ごとに、満たされなかった条件が出る。段が 3 つに満たないときは ``no GCI was computed: …`` の形で、その理由が出る。
+
+主な原因
+    ケースが収束していない。反復の不確かさが差に比べて大きい。差が単調に小さくならない。観測された次数が範囲外である。メッシュが相似でない。
+
+対処
+    ``result`` の欄の条件を読む。それぞれの意味と対処は :ref:`sec-cfd-gci` の表にある。求められない量は、段を変えるか反復を増やして作り直す。
+
+関連
+    :ref:`sec-cfd-gci`
+
 .. _IY-O500:
 
 IY-O500

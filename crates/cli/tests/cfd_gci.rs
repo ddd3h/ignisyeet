@@ -239,7 +239,7 @@ fn a_case_that_is_not_converged_is_reported_with_its_gate_and_exits_with_status_
     let o = run_with(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>(), &["--json", js.to_str().unwrap()]);
     let (out, err) = text(&o);
     assert_eq!(o.status.code(), Some(3), "stdout:\n{out}\nstderr:\n{err}");
-    assert!(err.contains("INCOMPLETE RESULTS: [IY-F144]") && err.contains("(exit status 3)"), "{err}");
+    assert!(err.contains("INCOMPLETE RESULTS: [IY-O048]") && err.contains("(exit status 3)"), "{err}");
     assert!(out.contains("not computed: G4 iterative (not_converged)"), "{out}");
     assert!(out.contains("level 2 is stalled, not converged"), "{out}");
     let j: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
@@ -310,7 +310,7 @@ fn input_errors_exit_with_status_1_and_a_code() {
     std::fs::create_dir_all(&empty).unwrap();
     let o = run(&[paths[0], paths[1], &empty]);
     assert_eq!(o.status.code(), Some(1));
-    assert!(text(&o).1.contains("[IY-F140]"), "{}", text(&o).1);
+    assert!(text(&o).1.contains("[IY-O044]"), "{}", text(&o).1);
     // a level made before the refinement level was recorded
     let old = TempDir::new("gci_old");
     let old_dir = level_dir(&old, "old", &Spec { with_size_factor: false, ..spec(2) });
@@ -318,11 +318,11 @@ fn input_errors_exit_with_status_1_and_a_code() {
     std::fs::remove_file(old_dir.join("cfd").join("mesh").join("mesh_stats.json")).unwrap();
     let o = run(&[paths[0], paths[1], &old_dir]);
     assert_eq!(o.status.code(), Some(1));
-    assert!(text(&o).1.contains("[IY-F141]") && text(&o).1.contains("size_factor"), "{}", text(&o).1);
+    assert!(text(&o).1.contains("[IY-O045]") && text(&o).1.contains("size_factor"), "{}", text(&o).1);
     // the same directory twice
     let o = run(&[paths[0], paths[1], paths[0]]);
     assert_eq!(o.status.code(), Some(1));
-    assert!(text(&o).1.contains("[IY-F142]"), "{}", text(&o).1);
+    assert!(text(&o).1.contains("[IY-O046]"), "{}", text(&o).1);
     // two directories are a usage error
     let o = run(&[paths[0], paths[1]]);
     assert_eq!(o.status.code(), Some(2));
@@ -330,7 +330,7 @@ fn input_errors_exit_with_status_1_and_a_code() {
     std::fs::write(paths[2].join("cfd_cases.csv"), "mach,alpha_deg\n2,4\n").unwrap();
     let o = run(&paths);
     assert_eq!(o.status.code(), Some(1));
-    assert!(text(&o).1.contains("[IY-F143]"), "{}", text(&o).1);
+    assert!(text(&o).1.contains("[IY-O047]"), "{}", text(&o).1);
 }
 
 #[test]

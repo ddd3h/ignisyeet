@@ -55,7 +55,7 @@ pub fn run(dirs: &[PathBuf], csv: Option<&Path>, json: Option<&Path>) -> Result<
     for d in dirs {
         let canon = d.canonicalize().unwrap_or_else(|_| d.clone());
         if seen.contains(&canon) {
-            bail!("[IY-F142] cfd-gci: the directory {} is given twice; every level needs its own output directory", d.display());
+            bail!("[IY-O046] cfd-gci: the directory {} is given twice; every level needs its own output directory", d.display());
         }
         seen.push(canon);
     }
@@ -78,9 +78,9 @@ pub fn run(dirs: &[PathBuf], csv: Option<&Path>, json: Option<&Path>) -> Result<
     }
     Ok((!a.all_computed()).then(|| {
         if a.levels_gate.passed() {
-            format!("[IY-F144] cfd-gci: the GCI of {} of {all} quantities was not computed ({ok} computed); the gate that failed is in the result column, the numbers are in the CSV and JSON", all - ok)
+            format!("[IY-O048] cfd-gci: the GCI of {} of {all} quantities was not computed ({ok} computed); the gate that failed is in the result column, the numbers are in the CSV and JSON", all - ok)
         } else {
-            format!("[IY-F144] cfd-gci: no GCI was computed: {}", a.levels_gate.detail)
+            format!("[IY-O048] cfd-gci: no GCI was computed: {}", a.levels_gate.detail)
         }
     }))
 }
@@ -119,20 +119,20 @@ fn num(s: &str) -> Option<f64> {
 
 fn read_json(path: &Path) -> Result<Value> {
     let text = std::fs::read_to_string(path)
-        .with_context(|| format!("[IY-F140] cfd-gci: cannot read {}: is it the output directory of a finished `ignisyeet aero` CFD run?", path.display()))?;
-    serde_json::from_str(&text).with_context(|| format!("[IY-F143] cfd-gci: {} is not valid JSON", path.display()))
+        .with_context(|| format!("[IY-O044] cfd-gci: cannot read {}: is it the output directory of a finished `ignisyeet aero` CFD run?", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("[IY-O047] cfd-gci: {} is not valid JSON", path.display()))
 }
 
 /// The cases of `cfd_cases.csv` (without the `combined` rows of the mirror mode).
 fn read_cases(path: &Path) -> Result<Vec<CaseRow>> {
     let text = std::fs::read_to_string(path)
-        .with_context(|| format!("[IY-F140] cfd-gci: cannot read {}: is it the output directory of a finished `ignisyeet aero` CFD run?", path.display()))?;
+        .with_context(|| format!("[IY-O044] cfd-gci: cannot read {}: is it the output directory of a finished `ignisyeet aero` CFD run?", path.display()))?;
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let head: Vec<&str> = lines.next().with_context(|| format!("[IY-F143] cfd-gci: {} is empty", path.display()))?.split(',').collect();
+    let head: Vec<&str> = lines.next().with_context(|| format!("[IY-O047] cfd-gci: {} is empty", path.display()))?.split(',').collect();
     let col = |n: &str| head.iter().position(|h| *h == n);
     for need in ["mach", "alpha_deg", "status", "cn_raw", "ca_cfd", "nose_moment_raw", "xcp_raw_m"] {
         if col(need).is_none() {
-            bail!("[IY-F143] cfd-gci: {} has no column `{need}`", path.display());
+            bail!("[IY-O047] cfd-gci: {} has no column `{need}`", path.display());
         }
     }
     let (mach, alpha, status) = (col("mach").unwrap(), col("alpha_deg").unwrap(), col("status").unwrap());
@@ -142,15 +142,15 @@ fn read_cases(path: &Path) -> Result<Vec<CaseRow>> {
     for (i, l) in lines.enumerate() {
         let f: Vec<&str> = l.split(',').collect();
         if f.len() != head.len() {
-            bail!("[IY-F143] cfd-gci: {} line {} has {} fields, the header {}", path.display(), i + 2, f.len(), head.len());
+            bail!("[IY-O047] cfd-gci: {} line {} has {} fields, the header {}", path.display(), i + 2, f.len(), head.len());
         }
         if f[status] == "combined" {
             continue;
         }
         let get = |c: Option<usize>| c.and_then(|c| num(f[c])).unwrap_or(0.0);
         let spec = CaseSpec {
-            mach: num(f[mach]).with_context(|| format!("[IY-F143] cfd-gci: {} line {}: bad mach", path.display(), i + 2))?,
-            alpha_deg: num(f[alpha]).with_context(|| format!("[IY-F143] cfd-gci: {} line {}: bad alpha_deg", path.display(), i + 2))?,
+            mach: num(f[mach]).with_context(|| format!("[IY-O047] cfd-gci: {} line {}: bad mach", path.display(), i + 2))?,
+            alpha_deg: num(f[alpha]).with_context(|| format!("[IY-O047] cfd-gci: {} line {}: bad alpha_deg", path.display(), i + 2))?,
             beta_deg: get(beta),
             roll_hat: get(roll),
         };
@@ -271,7 +271,7 @@ fn read_level(dir: &Path) -> Result<Level> {
     let with_factor = [mesh_stats_file.as_ref(), from_report.as_ref()].into_iter().flatten().find(|s| s.get("size_factor").and_then(Value::as_f64).is_some());
     let Some(stats) = with_factor else {
         bail!(
-            "[IY-F141] cfd-gci: {} records no size_factor of the mesh (neither mesh/mesh_stats.json nor `mesh_stats` of {REPORT_JSON}): it was made before the refinement level was recorded; run `ignisyeet aero` again for this level",
+            "[IY-O045] cfd-gci: {} records no size_factor of the mesh (neither mesh/mesh_stats.json nor `mesh_stats` of {REPORT_JSON}): it was made before the refinement level was recorded; run `ignisyeet aero` again for this level",
             dir.display()
         );
     };

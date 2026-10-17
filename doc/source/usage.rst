@@ -459,7 +459,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
      - :ref:`IY-O029`
    * - ``cfd-gci`` で、格子収束指標を求められない量がある。
      - ``INCOMPLETE RESULTS``
-     - :ref:`IY-F144`
+     - :ref:`IY-O048`
    * - 静的に不安定な飛翔（``sim`` と、``dispersion`` の公称の飛翔）。
      - ``RESULTS NOT USABLE``
      - :ref:`IY-O020`

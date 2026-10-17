@@ -40,17 +40,14 @@ use std::sync::Arc;
 /// Counters of lookups outside the tabulated range (shared by all clones of a table).
 #[derive(Debug, Default)]
 struct RangeCounters {
-    lookups: AtomicU64,
+    /// The per-lookup counts, spread over shards so that the threads of a dispersion study do not contend for one cache line.
+    shards: [Shard; SHARDS],
     mach_below: AtomicU64,
     mach_above: AtomicU64,
     angle_beyond: AtomicU64,
     /// Largest requested Mach and |alpha| [deg] as non-negative f64 bit patterns (monotone in the bits).
     max_mach: AtomicU64,
     max_abs_alpha_deg: AtomicU64,
-    /// Lookups by the doubtful-most origin ([`Origin::rank`]) and convergence status (rank, 0: none) among the nodes
-    /// the interpolation used; only tables with a quality map count.
-    by_origin: [AtomicU64; 5],
-    by_status: [AtomicU64; 7],
     /// Smallest Mach requested over all lookups of a table with a quality map.
     min_mach: MinBits,
     /// Extents of the lookups that used extrapolated nodes, nodes of an unconverged case and nodes of a case of
@@ -58,6 +55,51 @@ struct RangeCounters {
     extrapolated: ExtentCounters,
     unconverged: ExtentCounters,
     unverified: ExtentCounters,
+}
+
+/// The counts of the lookups of the threads that map to one shard.
+#[derive(Debug, Default)]
+#[repr(align(128))]
+struct Shard {
+    lookups: AtomicU64,
+    /// Lookups by the doubtful-most origin ([`Origin::rank`]) and convergence status (rank, 0: none) among the nodes
+    /// the interpolation used; only tables with a quality map count.
+    by_origin: [AtomicU64; 5],
+    by_status: [AtomicU64; 7],
+}
+
+const SHARDS: usize = 32;
+
+/// The shard of the calling thread.
+fn shard_index() -> usize {
+    use std::cell::Cell;
+    use std::sync::atomic::AtomicUsize;
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static ID: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+    ID.with(|c| match c.get() {
+        Some(i) => i,
+        None => {
+            let i = NEXT.fetch_add(1, Ordering::Relaxed) % SHARDS;
+            c.set(Some(i));
+            i
+        }
+    })
+}
+
+/// Raises `a` to `v` when it is lower (a read first: the shared cache line stays unmodified once the extreme is found).
+fn raise(a: &AtomicU64, v: u64) {
+    if a.load(Ordering::Relaxed) < v {
+        a.fetch_max(v, Ordering::Relaxed);
+    }
+}
+
+/// Lowers `a` to `v` when it is higher.
+fn lower(a: &AtomicU64, v: u64) {
+    if a.load(Ordering::Relaxed) > v {
+        a.fetch_min(v, Ordering::Relaxed);
+    }
 }
 
 /// Mach and angle extent of a class of lookups (non-negative f64 bit patterns).
@@ -92,11 +134,11 @@ const STENCIL_EPS: f64 = 1e-9;
 impl ExtentCounters {
     fn add(&self, m: f64, alpha_deg: f64) {
         if m.is_finite() {
-            self.mach_min.fetch_min(m.max(0.0).to_bits(), Ordering::Relaxed);
-            self.mach_max.fetch_max(m.max(0.0).to_bits(), Ordering::Relaxed);
+            lower(&self.mach_min, m.max(0.0).to_bits());
+            raise(&self.mach_max, m.max(0.0).to_bits());
         }
         if alpha_deg.is_finite() {
-            self.alpha_max.fetch_max(alpha_deg.abs().to_bits(), Ordering::Relaxed);
+            raise(&self.alpha_max, alpha_deg.abs().to_bits());
         }
     }
 
@@ -969,7 +1011,7 @@ impl AeroTable {
     pub fn out_of_range_stats(&self) -> OutOfRangeStats {
         let c = &self.counters;
         OutOfRangeStats {
-            lookups: c.lookups.load(Ordering::Relaxed),
+            lookups: c.shards.iter().map(|sh| sh.lookups.load(Ordering::Relaxed)).sum(),
             mach_below: c.mach_below.load(Ordering::Relaxed),
             mach_above: c.mach_above.load(Ordering::Relaxed),
             angle_beyond: c.angle_beyond.load(Ordering::Relaxed),
@@ -981,11 +1023,13 @@ impl AeroTable {
     /// Resets the out-of-range lookup statistics and the quality statistics ([`quality_stats`](Self::quality_stats)).
     pub fn reset_out_of_range_stats(&self) {
         let c = &self.counters;
-        for a in [&c.lookups, &c.mach_below, &c.mach_above, &c.angle_beyond, &c.max_mach, &c.max_abs_alpha_deg] {
+        for a in [&c.mach_below, &c.mach_above, &c.angle_beyond, &c.max_mach, &c.max_abs_alpha_deg] {
             a.store(0, Ordering::Relaxed);
         }
-        for a in c.by_origin.iter().chain(c.by_status.iter()) {
-            a.store(0, Ordering::Relaxed);
+        for sh in &c.shards {
+            for a in std::iter::once(&sh.lookups).chain(sh.by_origin.iter()).chain(sh.by_status.iter()) {
+                a.store(0, Ordering::Relaxed);
+            }
         }
         c.min_mach.0.store(UNSET, Ordering::Relaxed);
         for e in [&c.extrapolated, &c.unconverged, &c.unverified] {
@@ -1004,8 +1048,8 @@ impl AeroTable {
     pub fn quality_stats(&self) -> QualityStats {
         let c = &self.counters;
         let load = |a: &AtomicU64| a.load(Ordering::Relaxed);
-        let by_origin: [u64; 5] = std::array::from_fn(|k| load(&c.by_origin[k]));
-        let by_status: [u64; 7] = std::array::from_fn(|k| load(&c.by_status[k]));
+        let by_origin: [u64; 5] = std::array::from_fn(|k| c.shards.iter().map(|sh| load(&sh.by_origin[k])).sum());
+        let by_status: [u64; 7] = std::array::from_fn(|k| c.shards.iter().map(|sh| load(&sh.by_status[k])).sum());
         let lookups: u64 = by_origin.iter().sum();
         let unconverged: u64 = by_status[Convergence::Unfinished.rank() as usize..].iter().sum();
         let min = load(&c.min_mach.0);
@@ -1075,11 +1119,12 @@ impl AeroTable {
 
     fn record(&self, m: f64, alpha_deg: f64, angle_out: bool, stencil: Option<(u8, u8)>) {
         let c = &self.counters;
+        let shard = &c.shards[shard_index()];
         if let Some((origin, status)) = stencil {
-            c.by_origin[origin as usize].fetch_add(1, Ordering::Relaxed);
-            c.by_status[status as usize].fetch_add(1, Ordering::Relaxed);
+            shard.by_origin[origin as usize].fetch_add(1, Ordering::Relaxed);
+            shard.by_status[status as usize].fetch_add(1, Ordering::Relaxed);
             if m.is_finite() {
-                c.min_mach.0.fetch_min(m.max(0.0).to_bits(), Ordering::Relaxed);
+                lower(&c.min_mach.0, m.max(0.0).to_bits());
             }
             if origin == Origin::Extrapolated.rank() {
                 c.extrapolated.add(m, alpha_deg);
@@ -1090,7 +1135,7 @@ impl AeroTable {
                 c.unverified.add(m, alpha_deg);
             }
         }
-        c.lookups.fetch_add(1, Ordering::Relaxed);
+        shard.lookups.fetch_add(1, Ordering::Relaxed);
         let (lo, hi) = (self.meta.machs.first().copied().unwrap_or(0.0), self.meta.machs.last().copied().unwrap_or(0.0));
         if m < lo - 1e-9 {
             c.mach_below.fetch_add(1, Ordering::Relaxed);
@@ -1101,11 +1146,11 @@ impl AeroTable {
             c.angle_beyond.fetch_add(1, Ordering::Relaxed);
         }
         if m.is_finite() && m > 0.0 {
-            c.max_mach.fetch_max(m.to_bits(), Ordering::Relaxed);
+            raise(&c.max_mach, m.to_bits());
         }
         let a = alpha_deg.abs();
         if a.is_finite() && a > 0.0 {
-            c.max_abs_alpha_deg.fetch_max(a.to_bits(), Ordering::Relaxed);
+            raise(&c.max_abs_alpha_deg, a.to_bits());
         }
     }
 

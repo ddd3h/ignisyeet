@@ -81,7 +81,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
 結果が不完全のまま終わった実行（終了ステータス 3）でもレポートを書き、不完全な状態をそのまま示す。エラーで終わった実行では書かない。
 レポートを書けなかったときは、警告 :ref:`IY-O546` を出して、実行は失敗にしない。``report`` コマンドは ``output.html`` によらず、常に書く。
 
-収束していない CFD のケースに依存するノードや、CFD のケースの Mach 数の範囲の外のノードを結果が使ったときは、レポートの冒頭に、その引き出しの回数と範囲を注意として書く。
+収束していない CFD のケースに依存するノードや、CFD のケースの Mach 数の範囲の外のノードを、空力の効く（動圧が最大の 5 % 以上の）引き出しで使ったときは、レポートの冒頭に、その引き出しの回数と範囲を注意として書く。
 付随ファイルに出所の記録がない表は、「記録なし」と表示する。
 
 レポートは、出力先にあるファイルだけを読んで作る。計算し直さないので、数秒で終わる。
@@ -394,7 +394,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - ``aero_table_range``
      - ``angles_in_range`` と ``machs_in_range`` が ``true`` であること。``false`` なら、係数表の範囲外の係数を使った結果で、使えない。
    * - ``aero_quality``
-     - ``nodes_converged`` が ``false`` でないこと。``false`` なら、収束していない CFD のケースに依存する係数を使った結果で、使えない。``within_hull`` が ``false`` なら、CFD のケースの Mach 数の範囲の外の係数（端の値で一定）を使っている。``null`` は、表に品質の記録がないことを示す。
+     - ``nodes_converged`` が ``false`` でないこと。``false`` なら、収束していない CFD のケースに依存する係数を空力の効く引き出しで使った結果で、使えない。``within_mach_range`` が ``false`` なら、CFD のケースの Mach 数の範囲の外の係数（端の値で一定）を、空力の効く引き出しで使っている。``null`` は、表に品質の記録がないことを示す。
    * - ``warnings``
      - 警告の配列。各文字列は ``[IY-O514] …`` のようにコードを角括弧で先頭に付ける。空でなければ、すべて読む。
 
@@ -481,7 +481,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - 係数表の迎角の範囲を超えて係数を引いた。
      - ``RESULTS NOT USABLE``
      - :ref:`IY-O024`
-   * - 収束していない CFD のケースに依存する係数表のノードを使った（``dispersion`` は全実行のうち 1 回でも）。
+   * - 収束していない CFD のケースに依存する係数表のノードを、動圧が最大の 5 % 以上の引き出しで使った（``dispersion`` は全実行のうち 1 回でも）。
      - ``RESULTS NOT USABLE``
      - :ref:`IY-O034`
 
@@ -517,7 +517,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    飛翔計算は全迎角を :math:`\min(\alpha_t,\,180^\circ-\alpha_t)` に折り返して表を引くので（:ref:`sec-aero-table`）、軸対称の表では ``aero.alpha_max_deg = 90`` で迎角の範囲を超えない。
 
 収束していない CFD のケースに依存するノードの使用
-   係数を引くときに補間に使ったノードの中に、収束していない CFD のケース（``unfinished``、``stalled``、``limit_cycle``、``diverged``）に依存するものが、1 回でもあること。
+   係数を引くときに補間に使ったノードの中に、収束していない CFD のケース（``unfinished``、``stalled``、``limit_cycle``、``diverged``）に依存するものがあり、その引き出しの動圧が、飛行（``dispersion`` は全実行）の最大動圧の 5 % 以上に達したこと。空気力が小さい発進直後や遅い降下だけで使ったときは数えない（:ref:`sec-aero-quality`）。
    ノードがケースに依存するかは、付随ファイルの記録で決まる（:ref:`sec-aero-quality`）。記録のない表（外部の表など）には適用しない。収束の状態が ``unknown`` のケースは、終了ステータスを変えず、警告だけにする（:ref:`IY-O552`）。
 
 着地しなかった飛翔
@@ -539,8 +539,8 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
      - 降下モードごとの、判定できないケースとサンプルの数。
    * - ``aero_table_range`` の ``angles_in_range`` と ``machs_in_range``
      - 係数表の範囲外の引き出しがあったとき ``false`` になる。
-   * - ``aero_quality`` の ``nodes_converged`` と ``within_hull``
-     - 収束していない CFD のケースに依存するノードを使ったとき ``nodes_converged`` が ``false``\ （終了ステータス 3）、計算した Mach 数の範囲の外のノードを使ったとき ``within_hull`` が ``false``\ （警告だけ）になる。記録のない表では ``null``\ （:ref:`sec-aero-quality`）。
+   * - ``aero_quality`` の ``nodes_converged`` と ``within_mach_range``
+     - 動圧が最大の 5 % 以上の引き出しが、収束していない CFD のケースに依存するノードを使ったとき ``nodes_converged`` が ``false``\ （終了ステータス 3）、計算した Mach 数の範囲の外のノードを使ったとき ``within_mach_range`` が ``false``\ （警告だけ）になる。記録のない表では ``null``\ （:ref:`sec-aero-quality`）。
    * - ``ignisyeet.kml``
      - 着地しなかった結果は入れない。``sim`` が着地しなかったときは、飛翔の層を除いたファイルを書き直す（``output.kml = true`` のとき）。モンテカルロの誤差楕円は、着地したサンプルが 2 つ未満の降下モードでは入れない。
 
@@ -720,13 +720,15 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
      - 係数表の範囲外の引き出しの集計。全引き出しの回数 ``lookups``、Mach 数が表の最小値未満・最大値超の回数 ``mach_below`` ``mach_above``、迎角または横滑り角が格子の外の回数 ``angle_beyond``、要求された最大の Mach 数 ``max_mach`` と最大の迎角 ``max_abs_alpha_deg`` [deg]（軸対称表では引いた全迎角、一般表では :math:`\alpha` と :math:`\beta` から求めた全迎角 :math:`\arccos(\cos\alpha\cos\beta)`）、範囲外が 1 回でもあったか ``out_of_range``\ （真偽値）、迎角の範囲外がなかったか ``angles_in_range`` と Mach 数の範囲外がなかったか ``machs_in_range``\ （真偽値。どちらかが ``false`` のときは結果を使えず、終了ステータス 3 で終わる。:ref:`sec-exit-status`）。範囲外の引き出しの内容は ``warnings`` にも、:ref:`IY-O547`、:ref:`IY-O548`、:ref:`IY-O549` として残る
    * - ``aero_quality``
      - 引き出しが使った係数表のノードの由来と収束の状態の集計（:ref:`sec-aero-quality`）。
-       ``known``\ （表に品質の記録があるか。``false`` のときは ``known``、``method``、``provenance`` と、``null`` の ``nodes_converged`` と ``within_hull`` だけを持つ）、
+       ``known``\ （表に品質の記録があるか。``false`` のときは ``known``、``method``、``provenance`` と、``null`` の ``nodes_converged`` と ``within_mach_range`` だけを持つ）、
        ``method``\ （``aero.method``）、``provenance`` と ``computed_hull``\ （付随ファイルの記録）、
        数えた引き出しの回数 ``lookups``、由来ごとの回数 ``by_origin``\ （``model`` ``computed`` ``interpolated`` ``empirical`` ``extrapolated``）、
        収束の状態ごとの回数 ``by_status``\ （``none``\ （CFD のケースに依存しない）と、``converged`` ``unfinished`` ``stalled`` ``limit_cycle`` ``diverged`` ``unknown``）、
        全引き出しの Mach 数の範囲と最大の迎角 ``extent``\ （``mach`` に最小と最大、``alpha_deg_max``）を持つ。
        そのほか、計算した Mach 数の範囲の外のノードを使った引き出し ``extrapolated``、収束していないケースに依存するノードを使った引き出し ``unconverged``、収束の状態が ``unknown`` のケースに依存するノードを使った引き出し ``unverified`` が、それぞれ回数 ``lookups`` と Mach 数の範囲 ``mach``、最大の迎角 ``alpha_deg_max`` を持つ（なければ ``null``）。
-       ``nodes_converged``\ （収束していないケースに依存するノードを使わなかったか。``false`` のときは結果を使えず、終了ステータス 3 で終わる）と ``within_hull``\ （計算した Mach 数の範囲の外のノードを使わなかったか）は真偽値である
+       ``nodes_converged``\ （収束していないケースに依存するノードを、空力の効く引き出しで使わなかったか。``false`` のときは結果を使えず、終了ステータス 3 で終わる）と ``within_mach_range``\ （計算した Mach 数の範囲の外のノードを、空力の効く引き出しで使わなかったか）は真偽値である。
+       空力の効く引き出しとは、動圧が最大の 5 % 以上に達した分類の引き出しである。``q_max_pa``\ （引き出しの最大の動圧 [Pa]）、``q_significance``\ （5 % を表す 0.05）、``q_fraction``\ （``by_origin`` と ``by_status`` の分類ごとの最大動圧の比。引き出しのない分類は ``null``）を持ち、``extrapolated`` ``unconverged`` ``unverified`` は ``q_fraction`` と ``significant``\ （比が 5 % 以上か）も持つ。
+       ``empirical`` は、解いた最大の迎角より大きい迎角のノードを使った引き出しの集計（回数、Mach 数と迎角の範囲）で、所見にはしない
 
 ``sim`` の実行が失敗したとき（積分の発散、``launch.elevation_deg`` が範囲外、ランチャを離れないなど）は、
 ``summary.json`` を失敗の印 ``{"failed": true, "error": "…"}`` だけで書き、``error`` にエラーの文を入れる。``trajectory.csv`` は書かない。``ignisyeet.kml`` があれば、飛翔の層を除いて書き直す（:ref:`sec-kml`）。
@@ -1032,7 +1034,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - ``INCOMPLETE``\ （橙）
      - 飛翔が着地しなかった（``landed`` が ``false``）、失敗または着地しなかったケースやサンプルがある
    * - ``CAUTION``\ （橙）
-     - 弾道落下が横向きに落ちた（``fell_broadside`` が ``true``、または ``broadside_runs`` が 1 以上）。``large-angle aerodynamics, not validated`` と書く。CFD のケースの Mach 数の範囲の外のノードを使った（``aero_quality`` の ``within_hull`` が ``false``）
+     - 弾道落下が横向きに落ちた（``fell_broadside`` が ``true``、または ``broadside_runs`` が 1 以上）。``large-angle aerodynamics, not validated`` と書く。CFD のケースの Mach 数の範囲の外のノードを使った（``aero_quality`` の ``within_mach_range`` が ``false``）
 
 条件が重なるときは、最も重い見出し（``RESULTS NOT USABLE``、``INCOMPLETE``、``CAUTION`` の順）を出し、理由はすべて並べる。
 これらの項目を持たない JSON では帯を描かない。

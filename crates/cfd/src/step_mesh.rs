@@ -1327,7 +1327,8 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
     fn step_inputs_of_the_default_options_are_pinned() {
         let g = sample_geom();
         let atm = aero::atmosphere::AtmosphereModel::default().at(0.0);
-        let digest = |p: &StepParams| hash_parts(&[serde_json::to_string(p).unwrap().as_bytes()]);
+        // The path of the CAD file is made absolute against the working directory, so it is left out of the digest.
+        let digest = |p: &StepParams| hash_parts(&[serde_json::to_string(&StepParams { step_file: String::new(), ..p.clone() }).unwrap().as_bytes()]);
         let euler = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), base_treatment: Some(BaseTreatment::Fairing), ..Default::default() };
         let rans = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), ..CfdOptions::rans() };
         let mut cases = Vec::new();
@@ -1354,10 +1355,10 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
             cases.push((name, prepare, digest(&p), step_mesh_hash(&p, b"x"), prepare_hash(&p, b"x")));
         }
         let want = [
-            ("euler", "16150a4bd1b3bbb6", "a386b0e8551d04f6", "089a5e6cff1e01e8", "b94365404ccc1c66"),
-            ("euler_wall4", "e13dac43c5cd535d", "267dc72ab891311d", "857f22d06a4743ff", "bdbf20b8ccf89c23"),
-            ("rans", "05612d364efcea2d", "53d2b808aee1bcee", "ac02d841444e91cc", "bdbf20b8ccf89c23"),
-            ("rans_wall3", "533ddd9ab6d65cc5", "0c6e22e19d9f9468", "2fc5b18ae485525e", "bdbf20b8ccf89c23"),
+            ("euler", "3b0b009d2b7a2f41", "8e0d68a28cd2eb01", "089a5e6cff1e01e8", "b94365404ccc1c66"),
+            ("euler_wall4", "069108e4f9196478", "95fb9efb3c7038b8", "857f22d06a4743ff", "bdbf20b8ccf89c23"),
+            ("rans", "8508ff33c42620cc", "95839b6ac0c188bb", "ac02d841444e91cc", "bdbf20b8ccf89c23"),
+            ("rans_wall3", "5d138314e4caaa94", "6294effe2b0df601", "2fc5b18ae485525e", "bdbf20b8ccf89c23"),
         ];
         assert_eq!(cases.len(), want.len());
         for ((n, a, b, c, d), (wn, wa, wb, wc, wd)) in cases.iter().zip(want) {

@@ -65,7 +65,7 @@ def load_protocol(path=PROTOCOL):
         m = g["mach"]
         if m in groups:
             raise Refused(f"protocol {path}: group Mach {m} is listed twice")
-        if abs(g["alpha_eff_deg"] - round(math.sqrt(g["dbsq_deg2"]), 3)) > EPS:
+        if abs(g["alpha_eff_deg"] - round(math.sqrt(g["dbsq_deg2"]), p["effective_yaw"]["decimals"])) > EPS:
             raise Refused(f"protocol {path}: alpha_eff_deg of Mach {m} is not sqrt(dbsq_deg2) rounded to three decimals")
         groups[m] = g
     dev, held = p["split"]["dev_machs"], p["split"]["held_out_machs"]
@@ -148,7 +148,14 @@ class Source:
         self.s_ref, self.x_ref, self.d_ref = r["area_m2"], r["moment_reference_m"], r["diameter_m"]
         self.x_ref_cal = r["moment_reference_cal"]
         self.ok_status = set(P["inputs"]["converged_status"])
+        self.verdicts = set(P["inputs"]["not_converged_verdicts"])
+        self.conv_col = P["inputs"]["convergence_column"]
         self.near = P["mach"]["near_window"]
+        self.companions = []
+
+    def companion_hashes(self):
+        """name:sha256 of the files read beside the input (sidecar, report, table of the run)."""
+        return " ".join(f"{c.name}:{sha256(c)}" for c in self.companions)
 
     def relevant(self, mach):
         return any(abs(mach - g) <= self.near + EPS for g in self.P["_groups"])
@@ -167,9 +174,7 @@ def area_scale(sidecar_area, s_ref):
 
 class AeroTableSource(Source):
     kind = "aero_table"
-    hint = ("regenerate the table on a Mach grid that contains the group Mach numbers, e.g. "
-            "--set aero.mach_min=1.0 --set aero.mach_max=4.4 --set aero.mach_step=0.001 "
-            "(every group Mach number is a multiple of 0.001)")
+    hint = "regenerate the table on a Mach grid that contains the group Mach numbers, e.g. {opts} (every group Mach number is a multiple of 0.001)"
 
     def __init__(self, path, P, sidecar=None):
         super().__init__(path, P)
@@ -182,6 +187,7 @@ class AeroTableSource(Source):
             raise Refused(f"{sc}: moment_ref {meta.get('moment_ref')!r} is not supported, the table moments must be about the nose tip")
         if meta.get("kind", "axisymmetric") != "axisymmetric":
             raise Refused(f"{sc}: only axisymmetric tables are scored (kind {meta.get('kind')!r})")
+        self.companions.append(sc)
         self.k = area_scale(meta["ref_area"], self.s_ref)
         self.notes.append(f"table reference area {meta['ref_area']:.8g} m^2, rescaled by {self.k:.6g} to the protocol area")
         rows = read_csv(self.path)
@@ -226,17 +232,21 @@ class CfdCasesSource(Source):
         sc = Path(sidecar) if sidecar else d / "aero_table.json"
         self.k = 1.0
         if sc.exists():
+            self.companions.append(sc)
             self.k = area_scale(json.load(open(sc))["ref_area"], self.s_ref)
             self.notes.append(f"CFD reference area from {sc.name}, rescaled by {self.k:.6g} to the protocol area")
         else:
             self.notes.append("no aero_table.json beside the cases: the CFD reference area is assumed to be the protocol area")
         rep = Path(report) if report else d / "cfd_report.json"
         info = json.load(open(rep)) if rep.exists() else {}
+        if rep.exists():
+            self.companions.append(rep)
         self.breakdown = info.get("axial_breakdown", [])
         self.alpha_mode = info.get("alpha_mode")
         tab = Path(table) if table else d / "aero_table.csv"
         self.table = {}
         if tab.exists():
+            self.companions.append(tab)
             for r in read_csv(tab):
                 if float(r["alpha_deg"]) == 0 and self.relevant(float(r["mach"])):
                     self.table[float(r["mach"])] = float(r["ca_off"]) * self.k
@@ -252,13 +262,21 @@ class CfdCasesSource(Source):
         return sorted(self.by_mach)
 
     def convergence(self, rows, alpha):
-        """Flags and detail of the raw cases behind the value at |alpha| (both signs in mirror mode)."""
+        """Flags and detail of the raw cases behind the value at |alpha| (both signs in mirror mode).
+
+        With the `convergence` column only its converged value counts as converged; without it the status and the
+        rans_verdict decide."""
         bad = []
+        col = self.conv_col["name"]
         for r in rows:
             if r["status"] == "combined" or abs(abs(float(r["alpha_deg"])) - alpha) > EPS:
                 continue
-            verdict = (r.get("rans_verdict") or "").strip()
-            why = ([r["status"]] if r["status"] not in self.ok_status else []) + ([verdict] if verdict in ("stalled", "limit_cycle") else [])
+            if col in r:
+                value = (r[col] or "").strip()
+                why = [] if value == self.conv_col["converged"] else [value or f"{col} empty"]
+            else:
+                verdict = (r.get("rans_verdict") or "").strip()
+                why = ([r["status"]] if r["status"] not in self.ok_status else []) + ([verdict] if verdict in self.verdicts else [])
             if why:
                 bad.append(f"{', '.join(why)} at alpha {float(r['alpha_deg']):g}")
         return (("not_converged",), "; ".join(bad)) if bad else ((), "")
@@ -294,16 +312,24 @@ class CfdCasesSource(Source):
         tail = "; " + bad if bad else ""
         tol = self.P["mach"]["tolerance"]
         ca_cfd = num(row["ca_cfd"]) * self.k
-        entry = next((b for b in self.breakdown if abs(b["mach"] - node) <= tol and abs(b["alpha_deg"]) <= EPS and b.get("cfd_wall_ca") is not None), None)
-        if entry is not None:
-            wall, base = entry["cfd_wall_ca"] * self.k, (entry.get("cfd_base_ca") or 0.0) * self.k
-            terms = (entry["roughness_increment"] + entry["fin_edge_increment"]) * self.k
+        entry = next((b for b in self.breakdown if abs(b["mach"] - node) <= tol and abs(b["alpha_deg"]) <= EPS), None)
+        if entry is not None and (entry["base_from_cfd"] or entry.get("cfd_wall_ca") is not None):
+            wall, base = entry.get("cfd_wall_ca"), entry.get("cfd_base_ca")
+            extra = entry.get("extra_cd")
+            terms = (entry["roughness_increment"] + entry["fin_edge_increment"] + (extra or 0.0)) * self.k
+            note = "extra_cd in the report" if extra is not None else "no extra_cd in the report (0 for the Basic Finner)"
             if entry["base_from_cfd"]:
-                cfd, emp, how = wall + base, terms, "wall + base marker (CFD) + roughness and fin-edge terms"
+                if wall is not None and base is not None:
+                    cfd, how = (wall + base) * self.k, "wall + base marker (CFD)"
+                else:
+                    # the runner writes the monitored total, which holds the base, as ca_cfd when a marker column is missing
+                    cfd, how = ca_cfd, "ca_cfd (monitored total with the base; no base marker in the report)"
+                emp = terms
+                how += " + roughness and fin-edge terms"
             else:
-                cfd, emp = wall, (entry["barrowman_base"] + entry["fin_te_base_increment"]) * self.k + terms
+                cfd, emp = wall * self.k, (entry["barrowman_base"] + entry["fin_te_base_increment"]) * self.k + terms
                 how = "wall (CFD) + model base, fin trailing-edge base, roughness and fin-edge terms"
-            return Cx0(total=cfd + emp, cfd=cfd, empirical=emp, flags=flags, detail=how + tail)
+            return Cx0(total=cfd + emp, cfd=cfd, empirical=emp, flags=flags, detail=f"{how}; {note}" + tail)
         near = [m for m in self.table if abs(m - node) <= tol]
         if near:
             total = self.table[min(near, key=lambda m: abs(m - node))]
@@ -386,7 +412,7 @@ def match_machs(P, source):
         machs = ", ".join(f"{m:g}" for m in P["mach"]["group_machs"])
         dev = ", ".join(f"{m:g}" for m in P["split"]["dev_machs"])
         raise Refused("the input is not at the Table IX group Mach numbers:\n  " + "\n  ".join(bad) + "\n  to fix: "
-                      + source.hint.format(machs=machs) + f"\n  group Mach numbers: [{machs}]; dev: [{dev}]")
+                      + source.hint.format(machs=machs, opts=" ".join(f"--set {o}" for o in P["mach"]["table_set_options"])) + f"\n  group Mach numbers: [{machs}]; dev: [{dev}]")
     return out
 
 
@@ -481,7 +507,7 @@ def evaluate_groups(P, source, machs, node_of=None):
     """Rows for the given group Mach numbers (the caller decides which are allowed to be shown)."""
     node_of = node_of or match_machs(P, source)
     rows = []
-    thr = P["probable_error"]["resolution_threshold_pct"]
+    target = P["target_pct"]
     fit_max = P["model_fit"]["fit_alpha_max_deg"]
     xref = P["reference_quantities"]["moment_reference_cal"]
     for mach in machs:
@@ -519,11 +545,11 @@ def evaluate_groups(P, source, machs, node_of=None):
                 flags.append("missing_data")
             if pe[q] is None:
                 flags.append("no_pe")
-            elif pe[q] > thr:
+            elif pe[q] > target:
                 flags.append(RESOLUTION_FLAG)
             err = None if v is None else 100 * (v - meas[q]) / abs(meas[q])
             rows.append(Row(mach, g["alpha_eff_deg"], q, P["coefficients"][q]["unit"], v, meas[q], err, pe[q], pe_src[q],
-                            "" if err is None else ("yes" if abs(err) <= 1.0 else "no"),
+                            "" if err is None else ("yes" if abs(err) <= target else "no"),
                             tuple(dict.fromkeys(flags)), "; ".join(d for d in detail if d)))
         if c is not None:
             kept = tuple(dict.fromkeys(list(source.global_flags) + [f for f in c.flags if f != "missing_data"]))
@@ -559,6 +585,8 @@ def write_csv(path, header, rows):
 
 def readable(P, rows, notes):
     label = P["probable_error"]["resolution_label"]
+    target = P["target_pct"]
+    zero = f"<{P['probable_error']['printed_zero_below_pct']:g} (0)"
 
     def flagtext(fl):
         return ", ".join(label if f == RESOLUTION_FLAG else f for f in fl)
@@ -568,9 +596,9 @@ def readable(P, rows, notes):
             return ""
         if r.pe_pct is None:
             return "no PE"
-        return {"printed_zero": "<0.5 (0)", "propagated": f"{r.pe_pct:.2f} (prop.)"}.get(r.pe_source, f"{r.pe_pct:g}")
+        return {"printed_zero": zero, "propagated": f"{r.pe_pct:.2f} (prop.)"}.get(r.pe_source, f"{r.pe_pct:g}")
 
-    head = ["Mach", "a_eff", "coef", "model", "measured", "err %", "PE %", "<=1 %", "flags"]
+    head = ["Mach", "a_eff", "coef", "model", "measured", "err %", "PE %", f"<={target:g} %", "flags"]
     table = [head]
     for r in rows:
         if r.coefficient == "*":
@@ -587,8 +615,8 @@ def readable(P, rows, notes):
         present.extend(f for f in r.flags if f not in present)
     legend = [f"  {label if f == RESOLUTION_FLAG else f}: {P['flags'][f]}" for f in present if f in P["flags"]]
     scored = [r for r in rows if r.error_pct is not None]
-    summary = f"{sum(1 for r in scored if r.within_1pct == 'yes')} of {len(scored)} compared points within 1 %"
-    out = [f"Protocol {P['protocol']} version {P['version']}"] + [f"  {n}" for n in notes] + [""] + lines + ["", summary]
+    summary = f"{sum(1 for r in scored if r.within_1pct == 'yes')} of {len(scored)} compared points within {target:g} %"
+    out = [f"Protocol {P['protocol']} version {P['version']}"] + [f"  {n}" for n in notes] + [""] + lines + ["", summary, P["probable_error"]["xcp_label"]]
     if legend:
         out += ["flags:"] + legend
     notable = {"missing_data", "not_converged", "one_alpha_secant", "extrapolated_alpha", "below_lowest_alpha", "cfd_table_interpolated"}
@@ -596,13 +624,13 @@ def readable(P, rows, notes):
     return "\n".join(out + (["details:"] + detail if detail else []))
 
 
-def log_unseal(path, P, reason, input_path, digest):
+def log_unseal(path, P, reason, input_path, digest, companions=""):
     cols = P["split"]["unseal"]["log_columns"]
     path = Path(path)
     fresh = not path.exists() or path.stat().st_size == 0
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     values = {"utc_time": now, "reason": " ".join(reason.split()), "input_sha256": digest, "input_file": str(input_path),
-              "protocol_version": P["version"]}
+              "companion_sha256": companions, "protocol_version": P["version"]}
     with open(path, "a", newline="") as fh:
         w = csv.writer(fh, lineterminator="\n")
         if fresh:
@@ -641,7 +669,7 @@ def run(argv):
     node_of = match_machs(P, source)
     dev, held = list(P["split"]["dev_machs"]), list(P["split"]["held_out_machs"])
     if args.unseal_held_out:
-        log_unseal(UNSEAL_LOG, P, args.reason, args.input, source.sha256)
+        log_unseal(UNSEAL_LOG, P, args.reason, args.input, source.sha256, source.companion_hashes())
         shown, sealed = sorted(dev + held), []
     else:
         shown, sealed = sorted(dev), sorted(held)
@@ -655,7 +683,8 @@ def run(argv):
                   f"{Path(args.input).name} {source.kind} sha256 {source.sha256}; "
                   + ("all Mach numbers (held-out unsealed)" if args.unseal_held_out else "dev Mach numbers only (held-out sealed)")
                   + "; " + "; ".join(source.notes)
-                  + ". Generated by doc/scripts/basic_finner_evaluate.py; error_pct = 100 (model - measured) / |measured|.")
+                  + (f"; companions {source.companion_hashes()}" if source.companions else "")
+                  + f". {P['probable_error']['xcp_label']}. Generated by doc/scripts/basic_finner_evaluate.py; error_pct = 100 (model - measured) / |measured|.")
         write_csv(args.out, header, rows)
     if not args.quiet:
         print(readable(P, rows, notes))

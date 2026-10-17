@@ -79,6 +79,21 @@ def exact_table(d, machs=ALL, alphas=(1.0, 2.0, 3.0, 4.0), ref_area=S):
                        lambda m, a: measured(m)["Cma"] * a * S / ref_area, lambda m: measured(m)["CX0"] * S / ref_area, ref_area=ref_area)
 
 
+def literal_table(d, machs, alphas, cn_per_rad, xcp_m, ca0=0.4):
+    """aero_table.csv with literal CN = cn_per_rad * alpha and a constant xcp [m]; no formula of the evaluator is used."""
+    d = Path(d)
+    d.mkdir(parents=True, exist_ok=True)
+    lines = [HEADER]
+    for m in machs:
+        for a in [0.0] + list(alphas):
+            cn = cn_per_rad * math.radians(a)
+            lines.append(",".join(repr(float(v)) for v in [m, a, cn, ca0, ca0, xcp_m, 0.0] + [0.0] * 10))
+    (d / "aero_table.csv").write_text("\n".join(lines) + "\n")
+    (d / "aero_table.json").write_text(json.dumps({"format_version": 4, "kind": "axisymmetric", "ref_area": S, "ref_diameter": D,
+                                                   "moment_ref": "nose_tip"}))
+    return d / "aero_table.csv"
+
+
 def by_key(rows):
     return {(r.mach, r.coefficient): r for r in rows}
 
@@ -100,7 +115,7 @@ def test_protocol_holds_the_decided_values():
     assert [g["mach"] for g in P["groups"]] == [1.077, 1.293, 1.832, 2.375, 2.718, 3.147, 3.734, 4.300]
     assert DEV == [1.293, 2.375, 3.734] and HELD == [1.077, 1.832, 2.718, 3.147, 4.300]
     assert (D, XREF, P["reference_quantities"]["moment_reference_cal"]) == (0.030, 0.165, 5.50)
-    assert P["mach"]["tolerance"] == 1e-3 and P["probable_error"]["resolution_threshold_pct"] == 1.0
+    assert P["mach"]["tolerance"] == 1e-3 and P["target_pct"] == 1.0
     assert P["model_fit"]["fit_alpha_max_deg"] == 4.0 and P["version"]
 
 
@@ -161,6 +176,52 @@ def test_command_line_reports_zero_percent_at_the_dev_machs(tmp_path, capsys):
         if float(r["mach"]) in DEV:
             assert r["error_pct"] != "" and abs(float(r["error_pct"])) < 1e-6
     assert "12 of 12 compared points within 1 %" in capsys.readouterr().out
+
+
+def test_xcp_probable_error_note_is_printed_and_written(tmp_path, capsys):
+    out = tmp_path / "eval.csv"
+    assert run_cli(exact_table(tmp_path / "t"), "--out", out) == 0
+    note = "xcp PE: propagated from the PE of CNa and Cma, errors assumed independent"
+    assert note in capsys.readouterr().out
+    assert note in out.read_text().splitlines()[0]
+
+
+# ---- literal values -------------------------------------------------------------------------------------------------
+
+
+def test_hand_case_cn_10_alpha_with_xcp_0_24_m(tmp_path):
+    # Cm = -CN (xcp - 0.165 m) / 0.030 m = -10 alpha 0.075 / 0.030 = -25 alpha; xcp = 5.50 + 25 / 10 = 8.0 cal
+    rows = by_key(ev.evaluate_groups(P, ev.AeroTableSource(literal_table(tmp_path, DEV, (2.0, 4.0), 10.0, 0.24), P), DEV))
+    for m in DEV:
+        assert rows[(m, "CNa")].model == pytest.approx(10.0, abs=1e-9)
+        assert rows[(m, "Cma")].model == pytest.approx(-25.0, abs=1e-9)
+        assert rows[(m, "xcp")].model == pytest.approx(8.0, abs=1e-9)
+        assert rows[(m, "CX0")].model == pytest.approx(0.4, abs=1e-12)
+    # at 1.293 the measured CNa is 18.27, Cma -50.968, xcp 8.2897: the model is 45.3 % low in CNa
+    assert rows[(1.293, "CNa")].error_pct == pytest.approx(100 * (10.0 - 18.27) / 18.27, abs=1e-9)
+    assert rows[(1.293, "Cma")].error_pct == pytest.approx(100 * (-25.0 + 50.968) / 50.968, abs=1e-9)
+
+
+def test_cm_sign_a_centre_of_pressure_aft_of_the_reference_is_stable(tmp_path):
+    aft = by_key(ev.evaluate_groups(P, ev.AeroTableSource(literal_table(tmp_path / "aft", DEV, (2.0, 4.0), 10.0, 0.24), P), [2.375]))
+    fwd = by_key(ev.evaluate_groups(P, ev.AeroTableSource(literal_table(tmp_path / "fwd", DEV, (2.0, 4.0), 10.0, 0.10), P), [2.375]))
+    assert aft[(2.375, "Cma")].model < 0 < fwd[(2.375, "Cma")].model      # aft xcp: restoring moment; forward xcp: destabilising
+    assert fwd[(2.375, "Cma")].model == pytest.approx(10.0 * 0.065 / 0.030, abs=1e-9)   # +21.6667
+    assert fwd[(2.375, "xcp")].model == pytest.approx(5.5 - 21.6667 / 10.0, abs=1e-4)   # 3.3333 cal: forward of the reference
+    assert aft[(2.375, "xcp")].model > 5.5 > fwd[(2.375, "xcp")].model
+
+
+def test_a_model_1_1_times_the_measurement_is_10_percent_high_in_cna_and_low_in_cma(tmp_path):
+    t = write_table(tmp_path, DEV, (1.0, 2.0, 3.0, 4.0), lambda m, a: 1.1 * measured(m)["CNa"] * a, lambda m, a: 1.1 * measured(m)["Cma"] * a,
+                    lambda m: 1.1 * measured(m)["CX0"])
+    rows = by_key(ev.evaluate_groups(P, ev.AeroTableSource(t, P), DEV))
+    assert rows[(1.293, "CNa")].model == pytest.approx(20.097, abs=1e-9) and rows[(1.293, "Cma")].model == pytest.approx(-56.0648, abs=1e-9)
+    for m in DEV:
+        assert rows[(m, "CNa")].error_pct == pytest.approx(10.0, abs=1e-9)
+        assert rows[(m, "Cma")].error_pct == pytest.approx(-10.0, abs=1e-9)   # the more negative Cma is 10 % low: divide by |meas|
+        assert rows[(m, "CX0")].error_pct == pytest.approx(10.0, abs=1e-9)
+        assert rows[(m, "xcp")].error_pct == pytest.approx(0.0, abs=1e-9)
+        assert [rows[(m, q)].within_1pct for q in ("CNa", "Cma", "CX0", "xcp")] == ["no", "no", "no", "yes"]
 
 
 # ---- the cubic fit ---------------------------------------------------------------------------------------------------
@@ -416,13 +477,14 @@ def case_row(**kw):
     return [r[c] for c in CASE_COLS]
 
 
-def write_cases(d, rows, report=None, table=None):
+def write_cases(d, rows, report=None, table=None, convergence=None):
+    """cfd_cases.csv; `convergence` (optional) maps a row to the value of an appended column `convergence`."""
     d = Path(d)
     d.mkdir(parents=True, exist_ok=True)
     with open(d / "cfd_cases.csv", "w", newline="") as fh:
         w = csv.writer(fh, lineterminator="\n")
-        w.writerow(CASE_COLS)
-        w.writerows(rows)
+        w.writerow(CASE_COLS + (["convergence"] if convergence else []))
+        w.writerows(r + ([convergence(r)] if convergence else []) for r in rows)
     if report is not None:
         (d / "cfd_report.json").write_text(json.dumps(report))
     (d / "aero_table.json").write_text(json.dumps({"ref_area": S, "moment_ref": "nose_tip", "kind": "axisymmetric"}))
@@ -526,6 +588,47 @@ def test_rans_cx0_parts_come_from_the_axial_breakdown(tmp_path):
         assert got[(2.375, "CX0_cfd")].model == pytest.approx(cfd) and got[(2.375, "CX0_empirical")].model == pytest.approx(emp)
 
 
+def test_rans_base_from_cfd_without_a_base_marker_takes_the_monitored_total(tmp_path):
+    # the runner writes wall + base (or, without the base column, the monitored total that holds the base) as ca_cfd
+    rows = [case_row(mach=2.375, alpha_deg=0, status="converged", cn_raw=0.0, ca_cfd=0.85, nose_moment_raw=0.0)]
+    for wall in (0.30, None):
+        entry = dict(breakdown(2.375, True), cfd_base_ca=None, cfd_wall_ca=wall)
+        src = ev.CfdCasesSource(write_cases(tmp_path / str(wall), rows, {"alpha_mode": "single", "axial_breakdown": [entry]}), P)
+        c = src.data(2.375).cx0
+        assert c.cfd == pytest.approx(0.85) and c.empirical == pytest.approx(0.004) and c.total == pytest.approx(0.854), wall
+        assert "monitored total" in c.detail and "missing_data" not in c.flags
+    # with both markers the CFD part is wall + base
+    src = ev.CfdCasesSource(write_cases(tmp_path / "both", rows, {"alpha_mode": "single", "axial_breakdown": [breakdown(2.375, True)]}), P)
+    assert src.data(2.375).cx0.cfd == pytest.approx(0.85)
+    # base from the model but no wall column cannot happen in a runner report: the table route is used instead
+    entry = dict(breakdown(2.375, False), cfd_wall_ca=None)
+    src = ev.CfdCasesSource(write_cases(tmp_path / "nowall", rows, {"alpha_mode": "single", "axial_breakdown": [entry]}), P)
+    assert "missing_data" in src.data(2.375).cx0.flags
+
+
+def test_rans_extra_cd_is_added_when_the_report_has_it_and_noted_when_not(tmp_path):
+    rows = [case_row(mach=2.375, alpha_deg=0, status="converged", cn_raw=0.0, ca_cfd=0.85, nose_moment_raw=0.0)]
+    for base_cfd, emp in ((False, 0.19 + 0.04 + 0.004), (True, 0.004)):
+        plain = ev.CfdCasesSource(write_cases(tmp_path / f"p{base_cfd}", rows, {"alpha_mode": "single", "axial_breakdown": [breakdown(2.375, base_cfd)]}), P)
+        c = plain.data(2.375).cx0
+        assert c.empirical == pytest.approx(emp) and "no extra_cd in the report" in c.detail
+        entry = dict(breakdown(2.375, base_cfd), extra_cd=0.01)
+        withx = ev.CfdCasesSource(write_cases(tmp_path / f"x{base_cfd}", rows, {"alpha_mode": "single", "axial_breakdown": [entry]}), P)
+        c = withx.data(2.375).cx0
+        assert c.empirical == pytest.approx(emp + 0.01) and "extra_cd in the report" in c.detail and "no extra_cd" not in c.detail
+
+
+def test_cfd_cases_hand_case_nose_moment_gives_the_stable_sign(tmp_path):
+    # CN = 10 alpha and nose moment = CN 0.24 m: Cma = -25, xcp 8.0 cal (single mode, raw columns)
+    rows = [case_row(mach=1.293, alpha_deg=0, status="converged", cn_raw=0.0, ca_cfd=0.2, nose_moment_raw=0.0)]
+    for a in (2, 4):
+        cn = 10.0 * math.radians(a)
+        rows.append(case_row(mach=1.293, alpha_deg=a, status="converged", cn_raw=cn, ca_cfd=0.2, nose_moment_raw=0.24 * cn))
+    got = by_key(ev.evaluate_groups(P, ev.CfdCasesSource(write_cases(tmp_path, rows, {"alpha_mode": "single"}), P), [1.293]))
+    assert got[(1.293, "CNa")].model == pytest.approx(10.0) and got[(1.293, "Cma")].model == pytest.approx(-25.0)
+    assert got[(1.293, "xcp")].model == pytest.approx(8.0)
+
+
 def test_euler_cx0_empirical_part_is_the_table_minus_the_cfd_part(tmp_path):
     rows = [case_row(mach=2.375, alpha_deg=0, status="converged", cn_raw=0.0, ca_cfd=0.13, nose_moment_raw=0.0)]
     cases = write_cases(tmp_path, rows, {"alpha_mode": "single", "axial_breakdown": []})
@@ -560,6 +663,84 @@ def test_cfd_table_beside_a_cfd_report_is_flagged(tmp_path):
     assert all("cfd_table_interpolated" in r.flags for r in rows)
 
 
+def single_rows(status="converged", verdict=""):
+    rows = [case_row(mach=1.293, alpha_deg=0, status="converged", cn_raw=0.0, ca_cfd=0.2, nose_moment_raw=0.0)]
+    for a in (2, 4):
+        c = 12.0 * math.radians(a)
+        rows.append(case_row(mach=1.293, alpha_deg=a, status=status, cn_raw=c, ca_cfd=0.2, nose_moment_raw=XREF * c, rans_verdict=verdict))
+    return rows
+
+
+def test_convergence_column_decides_when_present(tmp_path):
+    rep = {"alpha_mode": "single"}
+    for value in ("unfinished", "stalled", "limit_cycle", "diverged", "unknown", ""):
+        rows = single_rows()
+        src = ev.CfdCasesSource(write_cases(tmp_path / (value or "empty"), rows, rep, convergence=lambda r, v=value: "converged" if r[1] == 0 else v), P)
+        got = by_key(ev.evaluate_groups(P, src, [1.293]))
+        assert "not_converged" in got[(1.293, "CNa")].flags, value
+        assert (value or "convergence empty") in got[(1.293, "CNa")].detail
+        assert "not_converged" not in got[(1.293, "CX0_cfd")].flags     # the alpha = 0 case is converged
+    # a case whose status and verdict look bad but whose convergence is converged is converged: the column decides
+    rows = single_rows(status="accepted", verdict="stalled")
+    src = ev.CfdCasesSource(write_cases(tmp_path / "col", rows, rep, convergence=lambda r: "converged"), P)
+    assert "not_converged" not in by_key(ev.evaluate_groups(P, src, [1.293]))[(1.293, "CNa")].flags
+    # without the column the status and the verdict decide, as before
+    src = ev.CfdCasesSource(write_cases(tmp_path / "nocol", rows, rep), P)
+    assert "not_converged" in by_key(ev.evaluate_groups(P, src, [1.293]))[(1.293, "CNa")].flags
+    # the values of the column are those of the protocol
+    assert P["inputs"]["convergence_column"]["values"] == ["converged", "unfinished", "stalled", "limit_cycle", "diverged", "unknown"]
+
+
+def edited_protocol(tmp_path, monkeypatch, edit):
+    p = json.load(open(ev.PROTOCOL))
+    edit(p)
+    f = tmp_path / "protocol.json"
+    f.write_text(json.dumps(p))
+    monkeypatch.setattr(ev, "PROTOCOL", f)
+    return ev.load_protocol(f)
+
+
+def test_target_and_not_converged_verdicts_are_read_from_the_protocol(tmp_path, monkeypatch):
+    t = write_table(tmp_path / "t", DEV, (1.0, 2.0, 3.0, 4.0), lambda m, a: 1.1 * measured(m)["CNa"] * a, lambda m, a: 1.1 * measured(m)["Cma"] * a,
+                    lambda m: 1.1 * measured(m)["CX0"])
+    P2 = edited_protocol(tmp_path, monkeypatch, lambda p: p.update(target_pct=12.0))
+    rows = by_key(ev.evaluate_groups(P2, ev.AeroTableSource(t, P2), DEV))
+    assert all(rows[(1.293, q)].within_1pct == "yes" for q in ("CNa", "Cma", "xcp", "CX0"))      # 10 % <= 12 %
+    assert ev.RESOLUTION_FLAG not in rows[(1.293, "CNa")].flags                                    # PE 3 % is not above 12 %
+    # a 2.5 % limit: the PE of 3 % is above it, the error of 10 % is too
+    P3 = edited_protocol(tmp_path, monkeypatch, lambda p: p.update(target_pct=2.5))
+    rows = by_key(ev.evaluate_groups(P3, ev.AeroTableSource(t, P3), DEV))
+    assert ev.RESOLUTION_FLAG in rows[(1.293, "CNa")].flags and rows[(1.293, "CNa")].within_1pct == "no"
+    # verdicts: only limit_cycle counts when the list says so
+    P4 = edited_protocol(tmp_path, monkeypatch, lambda p: p["inputs"].update(not_converged_verdicts=["limit_cycle"]))
+    src = ev.CfdCasesSource(write_cases(tmp_path / "c", single_rows(verdict="stalled"), {"alpha_mode": "single"}), P4)
+    assert "not_converged" not in by_key(ev.evaluate_groups(P4, src, [1.293]))[(1.293, "CNa")].flags
+    src = ev.CfdCasesSource(write_cases(tmp_path / "c2", single_rows(verdict="limit_cycle"), {"alpha_mode": "single"}), P4)
+    assert "not_converged" in by_key(ev.evaluate_groups(P4, src, [1.293]))[(1.293, "CNa")].flags
+
+
+def test_unseal_logs_the_companion_files_of_a_cfd_run(tmp_path, log):
+    rows = []
+    for m in ALL:
+        rows.append(case_row(mach=m, alpha_deg=0, status="converged", cn_raw=0.0, ca_cfd=0.2, nose_moment_raw=0.0))
+        for a in (2, 4):
+            c = 12.0 * math.radians(a)
+            rows.append(case_row(mach=m, alpha_deg=a, status="converged", cn_raw=c, ca_cfd=0.2, nose_moment_raw=XREF * c))
+    cases = write_cases(tmp_path / "run", rows, {"alpha_mode": "single", "axial_breakdown": [breakdown(m, False) for m in ALL]})
+    write_table(tmp_path / "run", ALL, (2.0, 4.0), lambda m, a: 7.0 * a, lambda m, a: -11.0 * a, lambda m: 0.35)
+    assert run_cli(cases, "--quiet", "--unseal-held-out", "--reason", "frozen") == 0
+    row = read_out(log)[0]
+    assert row["input_sha256"] == hashlib.sha256(cases.read_bytes()).hexdigest()
+    companions = dict(c.split(":") for c in row["companion_sha256"].split())
+    assert set(companions) == {"cfd_report.json", "aero_table.json", "aero_table.csv"}
+    for name, digest in companions.items():
+        assert digest == hashlib.sha256((cases.parent / name).read_bytes()).hexdigest()
+    # a table input logs its sidecar, a summary input nothing
+    t = exact_table(tmp_path / "t")
+    assert run_cli(t, "--quiet", "--unseal-held-out", "--reason", "again") == 0
+    assert read_out(log)[1]["companion_sha256"] == f"aero_table.json:{hashlib.sha256(t.with_suffix('.json').read_bytes()).hexdigest()}"
+
+
 EULER_COLS = ("base_treatment,mach,alpha_deg,status,iterations,residual_last,cn,ca_pressure,xcp_cal,cna,friction_model,base_model,"
               "fin_te_base_model,cx0,cells,wall_seconds,ignisyeet").split(",")
 
@@ -579,6 +760,8 @@ def test_stored_euler_summary_is_read_per_base_treatment(tmp_path):
     src = ev.EulerSummarySource(f, P, base_treatment="fairing")
     got = by_key(ev.evaluate_groups(P, src, [1.293]))
     assert got[(1.293, "CNa")].model == pytest.approx(12.0)
+    # xcp 8.0 cal for CN = 12 alpha: Cm = -CN (xcp - 5.50) = -30 alpha
+    assert got[(1.293, "Cma")].model == pytest.approx(-30.0) and got[(1.293, "xcp")].model == pytest.approx(8.0)
     assert got[(1.293, "CX0")].model == pytest.approx(0.54)
     assert got[(1.293, "CX0_cfd")].model == pytest.approx(0.18) and got[(1.293, "CX0_empirical")].model == pytest.approx(0.36)
     assert run_cli(f, "--quiet", "--base-treatment", "none") == 2

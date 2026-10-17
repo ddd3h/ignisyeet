@@ -1,11 +1,14 @@
 {
   "protocol": "Basic Finner evaluation protocol (IgnisYeet v0.5.0)",
   "version": "1.0.0",
+  "target_pct": 1.0,
+  "target_pct_meaning": "the goal of the comparison: |error_pct| of a point at or below this value, and the limit that the probable error of the measured coefficient must not exceed for the point to be resolved",
   "purpose": "Fixes how an IgnisYeet result for the Army-Navy Basic Finner is scored against the DREV-TM-9703 Table IX measurement. Every number the scoring uses is in this file; doc/scripts/basic_finner_evaluate.py reads it and contains no reference values. A change of any value here is a new version of the protocol.",
   "reference_data": {
     "report": "A. D. Dupuis and W. Hathaway, DREV-TM-9703 (August 1997), DTIC ADA636861",
     "table": "Table IX, 6DOF multiple fit of 2 to 4 shots per group (PDF p. 48-49)",
-    "transcription": "doc/data/validation/basic_finner/measured.csv, rows with table = IX; the values of 'groups' are copies of those rows",
+    "transcription": "doc/data/validation/basic_finner/measured.csv, rows with table = IX: the CNa, Cma, Cma3 and CX0 values, probable errors and held flags of 'groups' are copies of those rows (a test compares them)",
+    "dbsq": "dbsq_deg2 of 'groups' is the DBSQ column of Table IX (PDF p. 48-49), read from the page images and checked against them; it is not a copy of measured.csv",
     "units": "CNa, Cma, Cma3: per rad (Cma3 per rad^3); CX0: dimensionless; probable errors: percent of the coefficient"
   },
   "reference_quantities": {
@@ -46,11 +49,13 @@
     "near_window": 0.05,
     "rule": "A result is evaluated at the exact Table IX group Mach numbers and never interpolated in Mach. An input node within 'tolerance' of a group Mach is used. An input whose nearest node to a group Mach is farther than 'tolerance' but within 'near_window' (for example the rounded 1.08, 1.29, 1.83, 2.38, 2.72, 3.15, 3.73, 4.30) is refused. A group Mach with no input node within 'near_window' has no data and its rows carry the flag missing_data.",
     "how_to_set": "CFD: aero.cfd.machs = [1.077, 1.293, 1.832, 2.375, 2.718, 3.147, 3.734, 4.3]. Every group Mach is a multiple of 0.001, so aero.mach_step = 0.001 puts a node on each of them in an aero_table.csv: for Barrowman and panel tables (aero.mach_min and aero.mach_max covering 1.0 to 4.4 are enough), and for the table of an Euler run, whose model terms of CX0 are read from it.",
+    "table_set_options": ["aero.mach_min=1.0", "aero.mach_max=4.4", "aero.mach_step=0.001"],
     "reason": "Cma changes by up to 1.2 % for a Mach shift of 0.01 (CmaM of Table IX), more than the 1 % being tested"
   },
   "effective_yaw": {
     "status": "interpretation, not a statement of the report",
     "rule": "alpha_eff = sqrt(DBSQ) of the Table IX group, DBSQ being the mean squared yaw of the group in deg^2; alpha_eff is rounded to three decimals and the rounded value is used",
+    "decimals": 3,
     "evidence": "For the six shots above Mach 3.6 the linear-theory Cma of Table VII (PDF p. 43) agrees within 3 % with Table IX (PDF p. 48-49) Cma + CmaM (M - M_group) + Cma3 delta_rms^2, delta_rms^2 = DBSQ (pi/180)^2 (-0.6, -2.9, +0.3, +2.3, -0.7, -2.7 %), so the single-shot Cma behaves like a secant at the mean-square yaw. The report does not state at which yaw its CNa and Cma apply, nor whether DBSQ is the mean of alpha^2 or of sin^2(alpha) (below 1 % here).",
     "limit": "If another yaw is meant, the compared CNa and Cma change; at Mach 3.734 and 4.300 by a few percent, where Cma3 is fitted"
   },
@@ -73,16 +78,18 @@
     "xcp_meas": "5.50 - Cma_meas / CNa_meas",
     "CX0_meas": "CX0",
     "CX0_model": "CX0_cfd + CX0_empirical: the axial coefficient integrated by the CFD (Euler: wall pressure, base excluded; RANS: wall, plus the base marker when the base comes from CFD) plus the model terms that complete it (Euler: friction, base, fin trailing-edge base; RANS: base, fin edges, roughness)",
+    "CX0_rans_parts": "RANS, from the axial_breakdown of cfd_report.json at alpha = 0: base_from_cfd false: CFD part = cfd_wall_ca, model terms = barrowman_base + fin_te_base_increment + roughness_increment + fin_edge_increment (+ extra_cd); base_from_cfd true: CFD part = cfd_wall_ca + cfd_base_ca, or ca_cfd of cfd_cases.csv (the monitored total, which holds the base) when cfd_base_ca is absent, model terms = roughness_increment + fin_edge_increment (+ extra_cd). extra_cd (the extra drag of hybrid_axial) is added when the breakdown entry carries an extra_cd field; the report has no such field today and it is 0 for the Basic Finner, so it is then taken as 0",
     "error_pct": "100 (model - meas) / |meas|",
     "xcp_pe_pct": "100 |Cma_meas / CNa_meas| sqrt((PE_CNa / 100)^2 + (PE_Cma / 100)^2) / |xcp_meas|, assuming independent errors of CNa and Cma"
   },
   "probable_error": {
     "definition": "not defined in the report. Tables VIII and IX print it in percent as 'the probable error for that particular coefficient' (PDF p. 22-23). It is used as printed and is not converted to a standard deviation.",
-    "printed_zero": "the report prints integer percent; a printed 0 means below 0.5 % and is used as 0 (so the propagated xcp value is a lower bound)",
+    "printed_zero": "the report prints integer percent; a printed 0 means below printed_zero_below_pct and is used as 0 (so the propagated xcp value is a lower bound)",
+    "printed_zero_below_pct": 0.5,
     "none": "Table IX holds CX0 fixed in the groups of Mach 1.832 to 3.147 (a CX0 per shot was solved); it has no probable error there and the rows carry no_pe",
     "xcp": "xcp has no probable error of its own; it is propagated from those of CNa and Cma (formula xcp_pe_pct), assuming independence. The Cma3 term of Cma_meas adds below 0.15 % and is not propagated.",
-    "resolution_threshold_pct": 1.0,
-    "resolution_rule": "where the probable error of the compared coefficient is greater than 1 %, the point is marked below_data_resolution_for_1pct",
+    "resolution_rule": "where the probable error of the compared coefficient is greater than target_pct, the point is marked below_data_resolution_for_1pct",
+    "xcp_label": "xcp PE: propagated from the PE of CNa and Cma, errors assumed independent",
     "resolution_label": "below data resolution for 1 %"
   },
   "split": {
@@ -93,8 +100,8 @@
       "flag": "--unseal-held-out",
       "reason_flag": "--reason",
       "log_file": "heldout_unseal_log.csv",
-      "log_columns": ["utc_time", "reason", "input_sha256", "input_file", "protocol_version"],
-      "rule": "the flag needs a non-empty reason; before anything held-out is shown, one line is appended to the log file (committed beside this file), so every look is on record"
+      "log_columns": ["utc_time", "reason", "input_sha256", "input_file", "companion_sha256", "protocol_version"],
+      "rule": "the flag needs a non-empty reason; before anything held-out is shown, one line is appended to the log file (committed beside this file), so every look is on record. companion_sha256 lists name:sha256 of the files read beside the input (sidecar aero_table.json, cfd_report.json, aero_table.csv) that supply the reference area and the model terms of CX0"
     },
     "note": "The split separates the Mach numbers used while the models are changed from those looked at once when the configuration is frozen. It is not an independent validation: all groups come from one experiment and one reconstructed CAD."
   },
@@ -103,7 +110,14 @@
     "cfd_cases": "cfd_cases.csv of a CFD run: per-case CN, nose moment and CA; CX0_cfd = ca_cfd at alpha = 0; the model terms of CX0 come from the axial_breakdown of cfd_report.json (RANS) or from the ca_off of the aero_table.csv of the run (Euler)",
     "cfd_summary": "doc/data/validation/basic_finner/cfd_euler.csv (rows of one base_treatment): cn, xcp_cal, ca_pressure and the model terms",
     "converged_status": ["converged"],
-    "not_converged": "a status other than converged (accepted, unconverged, failed, or a stalled or limit_cycle rans_verdict) on any case that enters a value marks the value not_converged; a failed case gives no value",
+    "not_converged_verdicts": ["stalled", "limit_cycle"],
+    "convergence_column": {
+      "name": "convergence",
+      "converged": "converged",
+      "values": ["converged", "unfinished", "stalled", "limit_cycle", "diverged", "unknown"],
+      "rule": "when cfd_cases.csv has this column, only the value converged counts as converged and every other value (and an empty one) marks the value not_converged; status and rans_verdict are then not consulted"
+    },
+    "not_converged": "without the convergence column: a status other than converged (accepted, unconverged, failed) or a rans_verdict in not_converged_verdicts on any case that enters a value marks the value not_converged; a failed case gives no value",
     "table_of_a_cfd_run": "the aero_table.csv of a CFD run is interpolated between the solved Mach numbers and angles; a result is scored from cfd_cases.csv, and a table with a cfd_report.json beside it carries cfd_table_interpolated"
   },
   "flags": {

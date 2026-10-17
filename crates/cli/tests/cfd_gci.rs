@@ -548,3 +548,45 @@ fn the_reported_gci_follows_the_conservative_rule_and_the_gci_of_celik_is_beside
     let at = |c: &str| cn[head.iter().position(|h| *h == c).unwrap()].parse::<f64>().unwrap();
     assert!((at("gci_fine_pct") / at("gci_celik_pct") - 3.0 / 1.25).abs() < 1e-6);
 }
+
+#[test]
+fn an_order_outside_0_5_to_3_is_reported_with_a_warning_and_without_the_gci_of_celik() {
+    let td = TempDir::new("gci_g6");
+    // an observed order of 0.3: the conservative rule uses p = 0.5 and Fs = 3
+    ORDER.set(0.3);
+    let dirs = family(&td, |_, _| {});
+    ORDER.set(2.0);
+    let (csv, js) = (td.join("gci.csv"), td.join("gci.json"));
+    let paths: Vec<&Path> = dirs.iter().map(|d| d.as_path()).collect();
+    let o = run_with(&paths, &["--out", csv.to_str().unwrap(), "--json", js.to_str().unwrap()]);
+    let (out, err) = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{out}\n{err}");
+    assert!(out.contains("warning[IY-F544]") && out.contains("outside 0.5 to 3; the conservative rule uses p = 0.500, Fs = 3"), "{out}");
+    assert!(out.contains("not computed (G6)") && out.contains("5 of 5 quantities computed."), "{out}");
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
+    let r = find(&j, "cn", "alpha 4");
+    assert_eq!(r["computed"], true, "{r}");
+    assert!(r["gci_celik"].is_null() && r["gci_celik_status"] == "not computed (G6)", "{r}");
+    assert!(r["nominal"].get("gci_celik").is_none() && r["nominal"]["fs"] == 3.0 && r["nominal"]["p_gci"] == 0.5, "{}", r["nominal"]);
+    let e_a = (0.5 + 0.04 * 0.7f64.powf(0.3) - (0.5 + 0.04 * 0.5f64.powf(0.3))) / (0.5 + 0.04 * 0.5f64.powf(0.3));
+    let expect = 3.0 * e_a / (1.4f64.sqrt() - 1.0);
+    assert!((r["gci_fine"].as_f64().unwrap() - expect).abs() < 5e-3 * expect, "{} against {expect}", r["gci_fine"]);
+    let rows = std::fs::read_to_string(&csv).unwrap();
+    let head: Vec<&str> = rows.lines().next().unwrap().split(',').collect();
+    let cn = rows.lines().find(|l| l.starts_with("cn,")).unwrap().split(',').collect::<Vec<_>>();
+    let at = |c: &str| cn[head.iter().position(|h| *h == c).unwrap()];
+    assert_eq!((at("gci_celik_pct"), at("gci_celik_pct_nominal"), at("gci_celik_status")), ("", "", "not computed (G6)"));
+    assert!(!at("gci_fine_pct").is_empty() && !at("gci_fine_pct_nominal").is_empty());
+    // an order of 0.05 is noise or not asymptotic: refused
+    ORDER.set(0.05);
+    let td2 = TempDir::new("gci_g6_noise");
+    let dirs = family(&td2, |_, _| {});
+    ORDER.set(2.0);
+    let o = run_with(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>(), &["--json", js.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o).0);
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
+    let r = find(&j, "cn", "alpha 4");
+    assert_eq!(r["computed"], false);
+    assert!(r["result"].as_str().unwrap().starts_with("not computed: G6 order"), "{r}");
+    assert!(r["gci_fine"].is_null() && r["gci_celik"].is_null());
+}

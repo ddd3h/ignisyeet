@@ -49,6 +49,9 @@ const CASES_CSV: &str = "cfd_cases.csv";
 const REPORT_JSON: &str = "cfd_report.json";
 
 /// Order of the quantities in the output.
+/// What the column of the GCI of Celik et al. says where the observed order is outside the range in which it is computed.
+const NOT_COMPUTED_G6: &str = "not computed (G6)";
+
 const QUANTITY_ORDER: [&str; 9] = ["cn", "ca_cfd", "ca_total", "ca_wall", "ca_base", "nose_moment", "xcp", "cna", "xcp_alpha0"];
 
 /// Runs the command. Returns the message of exit status 3 when a quantity could not be computed.
@@ -655,7 +658,7 @@ fn table_text(a: &Assessment) -> String {
     if a.rows.is_empty() {
         s += "\nno quantity to assess\n";
     } else {
-        s += "\nQuantities (p: observed order, nominal/measured ratios; GCI_fine: the reported GCI, the conservative rule of Oberkampf and Roy; GCI_Celik: the rule of Celik et al.; both the larger of the two ratios, in percent of the finest-level value)\n";
+        s += "\nQuantities (p: observed order, nominal/measured ratios; GCI_fine: the reported GCI, the conservative rule of Oberkampf and Roy; GCI_Celik: the rule of Celik et al., computed only for an observed order of 0.5 to 3; both the larger of the two ratios, in percent of the finest-level value)\n";
         let mut lines: Vec<[String; 8]> =
             vec![["quantity".into(), "case".into(), "f1".into(), "p".into(), "f_ext".into(), "GCI_fine %".into(), "GCI_Celik %".into(), "result".into()]];
         for r in &a.rows {
@@ -677,7 +680,8 @@ fn table_text(a: &Assessment) -> String {
                     format!("not computed: {} {}{}", g.gate.id(), g.gate.name(), if g.reason.is_empty() { String::new() } else { format!(" ({})", g.reason) })
                 }
             };
-            lines.push([r.key.quantity.clone(), case, sig(t.values[0], 5), p_text, f_ext, pct_text(t.gci_fine), pct_text(t.gci_celik), result]);
+            let celik = if t.computed && !t.celik_in_range { NOT_COMPUTED_G6.to_string() } else { pct_text(t.gci_celik) };
+            lines.push([r.key.quantity.clone(), case, sig(t.values[0], 5), p_text, f_ext, pct_text(t.gci_fine), celik, result]);
         }
         let w: Vec<usize> = (0..8).map(|c| lines.iter().map(|l| l[c].chars().count()).max().unwrap_or(0)).collect();
         for l in &lines {
@@ -764,7 +768,7 @@ fn csv_text(a: &Assessment) -> String {
     for g in Gate::ALL {
         head.push(format!("{}_{}", g.id().to_lowercase(), g.name()));
     }
-    head.extend(["computed", "gci_fine_pct", "gci_celik_pct", "result", "flags", "gate_details", "warnings"].iter().map(|h| h.to_string()));
+    head.extend(["computed", "gci_fine_pct", "gci_celik_pct", "gci_celik_status", "result", "flags", "gate_details", "warnings"].iter().map(|h| h.to_string()));
     s += &head.join(",");
     s += "\n";
     for r in &a.rows {
@@ -796,8 +800,20 @@ fn csv_text(a: &Assessment) -> String {
                         Some(e) => {
                             f.push(e10(e.p));
                             let c = &e.conservative;
-                            for v in [e.extrapolated, 100.0 * e.e_a, 100.0 * e.e_ext, 100.0 * e.gci_fine, 100.0 * e.gci_coarse, c.fs, c.p, 100.0 * c.gci_fine] {
-                                f.push(if t.computed { e10(v) } else { String::new() });
+                            // the GCI of Celik et al. only for an order in 0.5 to 3
+                            let celik_ok = e.p >= a.criteria.order_min && e.p <= a.criteria.order_max;
+                            let values = [
+                                (e.extrapolated, true),
+                                (100.0 * e.e_a, true),
+                                (100.0 * e.e_ext, true),
+                                (100.0 * e.gci_fine, celik_ok),
+                                (100.0 * e.gci_coarse, celik_ok),
+                                (c.fs, true),
+                                (c.p, true),
+                                (100.0 * c.gci_fine, true),
+                            ];
+                            for (v, shown) in values {
+                                f.push(if t.computed && shown { e10(v) } else { String::new() });
                             }
                         }
                         None => f.extend(std::iter::repeat_n(String::new(), 8)),
@@ -810,6 +826,7 @@ fn csv_text(a: &Assessment) -> String {
         f.push(t.computed.to_string());
         f.push(t.gci_fine.map_or(String::new(), |g| e10(100.0 * g)));
         f.push(t.gci_celik.map_or(String::new(), |g| e10(100.0 * g)));
+        f.push(celik_status(t).to_string());
         f.push(csv_field(&t.status()));
         f.push(csv_field(&t.flags.join("; ")));
         f.push(csv_field(&t.gates.iter().map(|g| format!("{} {}: {}", g.gate.id(), g.verdict.name(), g.detail)).collect::<Vec<_>>().join(" | ")));
@@ -820,12 +837,22 @@ fn csv_text(a: &Assessment) -> String {
     s
 }
 
+/// `computed`, `not computed (G6)` (the row is computed, the observed order is outside the range of the GCI of Celik et al.) or
+/// empty (the row is not computed).
+fn celik_status(t: &cfd::gci::TripletResult) -> &'static str {
+    match (t.computed, t.celik_in_range) {
+        (true, true) => "computed",
+        (true, false) => NOT_COMPUTED_G6,
+        _ => "",
+    }
+}
+
 fn gate_json(g: &GateResult) -> Value {
     json!({"gate": g.gate.id(), "name": g.gate.name(), "verdict": g.verdict.name(), "reason": g.reason, "detail": g.detail, "warnings": g.warnings})
 }
 
 /// An estimate as JSON; the GCI-related values only for a computed row.
-fn basis_json(b: &cfd::gci::BasisResult, computed: bool) -> Value {
+fn basis_json(b: &cfd::gci::BasisResult, computed: bool, criteria: &GciCriteria) -> Value {
     let mut v = json!({"basis": b.basis, "r21": b.r21, "r32": b.r32, "error": b.error});
     if let Some(e) = &b.estimate {
         v["p"] = json!(e.p);
@@ -836,8 +863,10 @@ fn basis_json(b: &cfd::gci::BasisResult, computed: bool) -> Value {
             v["f_ext"] = json!(e.extrapolated);
             v["e_a"] = json!(e.e_a);
             v["e_ext"] = json!(e.e_ext);
-            v["gci_celik"] = json!(e.gci_fine);
-            v["gci_celik_coarse"] = json!(e.gci_coarse);
+            if e.p >= criteria.order_min && e.p <= criteria.order_max {
+                v["gci_celik"] = json!(e.gci_fine);
+                v["gci_celik_coarse"] = json!(e.gci_coarse);
+            }
             v["fs"] = json!(e.conservative.fs);
             v["p_gci"] = json!(e.conservative.p);
             v["gci_fine"] = json!(e.conservative.gci_fine);
@@ -865,14 +894,15 @@ fn json_value(a: &Assessment) -> Value {
                 "size_factors": r.size_factors,
                 "values": t.values,
                 "iterative_uncertainty": t.iterative,
-                "nominal": basis_json(&t.nominal, t.computed),
-                "measured": t.measured.as_ref().map(|m| basis_json(m, t.computed)),
+                "nominal": basis_json(&t.nominal, t.computed, &a.criteria),
+                "measured": t.measured.as_ref().map(|m| basis_json(m, t.computed, &a.criteria)),
                 "gates": t.gates.iter().map(gate_json).collect::<Vec<_>>(),
                 "computed": t.computed,
                 "gci_fine": t.gci_fine,
                 "gci_fine_percent": t.gci_fine.map(|g| 100.0 * g),
                 "gci_celik": t.gci_celik,
                 "gci_celik_percent": t.gci_celik.map(|g| 100.0 * g),
+                "gci_celik_status": celik_status(t),
                 "result": t.status(),
                 "flags": t.flags,
                 "warnings": t.warnings,
@@ -883,7 +913,7 @@ fn json_value(a: &Assessment) -> Value {
         "tool": "ignisyeet cfd-gci",
         "version": env!("CARGO_PKG_VERSION"),
         "statement": CONDITIONAL_STATEMENT,
-        "method": "observed order and extrapolation of Celik, Ghia, Roache, Freitas, Coleman and Raad, J. Fluids Eng. 130 (2008) 078001 (gci_celik: safety factor 1.25 with the observed order); the reported gci_fine follows the conservative rule of Oberkampf and Roy (2010, section 8.6) and Roy and Oberkampf (2011): safety factor 1.25 and the observed order within 10 % of the formal order 2, else 3 and min(max(0.5, p), 2)",
+        "method": "observed order and extrapolation of Celik, Ghia, Roache, Freitas, Coleman and Raad, J. Fluids Eng. 130 (2008) 078001 (gci_celik: safety factor 1.25 with the observed order); the reported gci_fine follows the conservative rule of Oberkampf and Roy (2010, chapter 8, discretization error) and Roy and Oberkampf (2011); gci_celik is computed only for an observed order of 0.5 to 3: safety factor 1.25 and the observed order within 10 % of the formal order 2, else 3 and min(max(0.5, p), 2)",
         "criteria": a.criteria,
         "levels": a.levels,
         "gates": {"levels": gate_json(&a.levels_gate)},

@@ -412,7 +412,7 @@ CFD の出力ファイル
    * - ``residual_reference`` / ``residual_drop`` / ``rans_verdict``
      - RANS の受け入れの記録（:ref:`sec-cfd-int-rans-accept`）。``residual_reference`` は基準の最大値（密度の残差。対数）、``residual_drop`` は判定の根拠にした密度の残差の下がり [桁]、``rans_verdict`` は ``converged``、``limit_cycle``、``stalled`` のいずれか。Euler のケース、失敗したケース、``combined`` の行では空
    * - ``convergence``
-     - 収束の分類（:ref:`sec-cfd-int-classification`）。``converged``、``unfinished``、``stalled``、``limit_cycle``、``diverged``、``unknown`` のいずれか。失敗したケースも、残された履歴から分類される。``combined`` の行では空
+     - 収束の分類（:ref:`sec-cfd-int-classification`）。``converged``、``unfinished``、``stalled``、``limit_cycle``、``diverged``、``unknown`` のいずれか。失敗したケースも、残された履歴だけから分類される。そのため ``status`` が ``failed`` のケースで ``convergence`` が ``converged`` になることがある。履歴は収束を示していても、SU2 が異常終了した、係数を作れなかったなど、収束以外の理由で失敗したケースである。このケースの係数は使われない。``combined`` の行では空
    * - ``worst_equation`` / ``worst_equation_drop``
      - 下がりが最も足りない方程式の残差の列名（``rms[Rho]``、``rms[nu]`` など）と、その残差が基準の最大値から下がった桁数。結果も履歴もないケースと、``combined`` の行では空
    * - ``coefficient_half_range_max``

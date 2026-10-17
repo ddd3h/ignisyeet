@@ -13,6 +13,12 @@
 //! * `f_ext = (r21^p f1 - f2) / (r21^p - 1)`, `e_a = |(f1 - f2) / f1|`, `e_ext = |(f_ext - f1) / f_ext|`,
 //!   `GCI_fine = 1.25 e_a / (r21^p - 1)`.
 //!
+//! Two GCIs are computed for every triplet and basis. **`gci_celik`** is the one above: `Fs = 1.25` with the observed order.
+//! The reported GCI (**`gci_fine`**) follows the conservative rule of Oberkampf and Roy (2010, section 8.6) and Roy and Oberkampf
+//! (2011): where the observed order is within 10 % of the formal order `p_f = 2`, `Fs = 1.25` and `p = p_hat`; otherwise
+//! `Fs = 3` and `p = min(max(0.5, p_hat), p_f)`, in `Fs e_a / (r21^p - 1)`. The factor of 3 covers an observed order that does not
+//! describe the error, which the 1.25 of Celik et al. does not (see the exact-solution rows of the tests).
+//!
 //! The estimate is **conditional**: it assumes that the levels are geometrically similar, that the differences are
 //! discretisation error and not iteration error, that the sequence converges monotonically and that the levels are in the
 //! asymptotic range. On an exact-solution test in which these premises were not checked, the bound did not contain the true
@@ -70,6 +76,12 @@ pub struct GciCriteria {
     /// G6: the formal order of the scheme and the deviation from it that is a warning.
     pub formal_order: f64,
     pub order_warn_deviation: f64,
+    /// Conservative GCI (Oberkampf and Roy): the observed order is "close" to the formal order when it is within this
+    /// fraction of it; the safety factor is then [`GciCriteria::safety_factor`] and the order the observed one.
+    pub conservative_tolerance: f64,
+    /// Conservative GCI: safety factor otherwise, and the lowest order used then (the highest is the formal order).
+    pub conservative_safety_factor: f64,
+    pub conservative_order_min: f64,
     /// G7: levels needed.
     pub asymptotic_levels: usize,
     /// G7: relative difference of the orders of two neighbouring triplets, relative to the order of the finer one.
@@ -92,6 +104,9 @@ impl Default for GciCriteria {
             order_max: 3.0,
             formal_order: 2.0,
             order_warn_deviation: 1.0,
+            conservative_tolerance: 0.1,
+            conservative_safety_factor: 3.0,
+            conservative_order_min: 0.5,
             asymptotic_levels: 4,
             asymptotic_order_agreement: 0.25,
             asymptotic_ratio_min: 0.85,
@@ -207,10 +222,34 @@ pub struct Estimate {
     pub e_a: f64,
     /// `|(f_ext - f1) / f_ext|`.
     pub e_ext: f64,
-    /// `Fs e_a / (r21^p - 1)`.
+    /// Celik et al. (2008): `Fs e_a / (r21^p - 1)` with `Fs = 1.25` and the observed order.
     pub gci_fine: f64,
-    /// `Fs |(f2 - f3) / f2| / (r32^p - 1)`.
+    /// Celik et al. (2008): `Fs |(f2 - f3) / f2| / (r32^p - 1)`.
     pub gci_coarse: f64,
+    /// The conservative GCI (Oberkampf and Roy), the one that is reported.
+    pub conservative: Conservative,
+}
+
+/// The conservative GCI of Oberkampf and Roy: the safety factor and the order the rule chose, and the resulting GCI.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Conservative {
+    pub fs: f64,
+    pub p: f64,
+    /// `fs e_a / (r21^p - 1)`, a fraction of `|f1|`.
+    pub gci_fine: f64,
+}
+
+/// The conservative rule (Oberkampf and Roy 2010, section 8.6; Roy and Oberkampf 2011): `Fs = 1.25` with `p = p_hat` if
+/// `|p_hat - p_f| / p_f <= 0.1`, else `Fs = 3` with `p = min(max(0.5, p_hat), p_f)`.
+pub fn conservative_gci(p_hat: f64, e_a: f64, r21: f64, c: &GciCriteria) -> Conservative {
+    let pf = c.formal_order;
+    // the boundary belongs to "close" (a relative rounding of 1e-12 is not a difference of the orders)
+    let (fs, p) = if (p_hat - pf).abs() <= c.conservative_tolerance * pf * (1.0 + 1e-12) {
+        (c.safety_factor, p_hat)
+    } else {
+        (c.conservative_safety_factor, p_hat.max(c.conservative_order_min).min(pf))
+    };
+    Conservative { fs, p, gci_fine: fs * e_a / (r21.powf(p) - 1.0) }
 }
 
 /// Why a triplet has no estimate.
@@ -309,9 +348,10 @@ fn observed_order(r21: f64, r32: f64, abs_ratio: f64) -> Result<f64, EstimateErr
 }
 
 /// The Richardson extrapolation and the GCI of `f = [f1, f2, f3]` (finest first) with the refinement ratios `r21`, `r32`
-/// (coarse over fine size) and the safety factor `fs`. Fails for a sequence that is not monotone or does not converge
-/// (see [`EstimateError`]).
-pub fn estimate(f: [f64; 3], r21: f64, r32: f64, fs: f64) -> Result<Estimate, EstimateError> {
+/// (coarse over fine size), with the safety factor and the conservative rule of `c`. Fails for a sequence that is not
+/// monotone or does not converge (see [`EstimateError`]).
+pub fn estimate(f: [f64; 3], r21: f64, r32: f64, c: &GciCriteria) -> Result<Estimate, EstimateError> {
+    let fs = c.safety_factor;
     if !(r21.is_finite() && r32.is_finite() && r21 > 1.0 && r32 > 1.0) {
         return Err(EstimateError::Ratio);
     }
@@ -337,7 +377,8 @@ pub fn estimate(f: [f64; 3], r21: f64, r32: f64, fs: f64) -> Result<Estimate, Es
     let e_ext = ((extrapolated - f[0]) / extrapolated).abs();
     let gci_fine = fs * e_a / (r21.powf(p) - 1.0);
     let gci_coarse = fs * (eps32 / f[1]).abs() / (r32.powf(p) - 1.0);
-    Ok(Estimate { r21, r32, eps21, eps32, ratio: eps21 / eps32, p, extrapolated, e_a, e_ext, gci_fine, gci_coarse })
+    let conservative = conservative_gci(p, e_a, r21, c);
+    Ok(Estimate { r21, r32, eps21, eps32, ratio: eps21 / eps32, p, extrapolated, e_a, e_ext, gci_fine, gci_coarse, conservative })
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -715,8 +756,10 @@ pub struct TripletResult {
     pub gates: Vec<GateResult>,
     /// Every gate passed (G7 may be `not_tested`).
     pub computed: bool,
-    /// `max` of the GCI of the two bases when computed.
+    /// The reported GCI (the conservative rule of Oberkampf and Roy): the larger of the two bases, when computed.
     pub gci_fine: Option<f64>,
+    /// The GCI of Celik et al. (`Fs = 1.25` with the observed order): the larger of the two bases, when computed.
+    pub gci_celik: Option<f64>,
     /// Remarks that go with a computed GCI (for example "asymptotic range not tested").
     pub flags: Vec<String>,
     /// The warnings of all gates.
@@ -876,8 +919,8 @@ fn gate_order(bases: &[&BasisResult], c: &GciCriteria) -> GateResult {
     GateResult::pass(Gate::G6, ps.join(", ")).with_warnings(warns)
 }
 
-fn basis_of(name: &'static str, f: [f64; 3], r: [f64; 2], fs: f64) -> BasisResult {
-    match estimate(f, r[0], r[1], fs) {
+fn basis_of(name: &'static str, f: [f64; 3], r: [f64; 2], c: &GciCriteria) -> BasisResult {
+    match estimate(f, r[0], r[1], c) {
         Ok(e) => BasisResult { basis: name, r21: r[0], r32: r[1], estimate: Some(e), error: None },
         Err(e) => BasisResult { basis: name, r21: r[0], r32: r[1], estimate: None, error: Some(e.to_string()) },
     }
@@ -960,9 +1003,8 @@ pub fn assess_series(samples: &[Sample], ratios: &Ratios, family: &[FamilyGates]
     }
     let t = n - 2;
     let triple = |k: usize| [samples[k].value, samples[k + 1].value, samples[k + 2].value];
-    let nominal: Vec<BasisResult> = (0..t).map(|k| basis_of("nominal", triple(k), [ratios.nominal[k], ratios.nominal[k + 1]], c.safety_factor)).collect();
-    let measured: Option<Vec<BasisResult>> =
-        ratios.measured.as_ref().map(|m| (0..t).map(|k| basis_of("measured", triple(k), [m[k], m[k + 1]], c.safety_factor)).collect());
+    let nominal: Vec<BasisResult> = (0..t).map(|k| basis_of("nominal", triple(k), [ratios.nominal[k], ratios.nominal[k + 1]], c)).collect();
+    let measured: Option<Vec<BasisResult>> = ratios.measured.as_ref().map(|m| (0..t).map(|k| basis_of("measured", triple(k), [m[k], m[k + 1]], c)).collect());
     let mut out = Vec::with_capacity(t);
     for k in 0..t {
         let s = [&samples[k], &samples[k + 1], &samples[k + 2]];
@@ -988,16 +1030,20 @@ pub fn assess_series(samples: &[Sample], ratios: &Ratios, family: &[FamilyGates]
         let g7 = gate_asymptotic(k, &nominal, measured.as_deref(), c);
         let gates = vec![g1, family[k].g2.clone(), family[k].g3.clone(), g4, g5, g6, g7];
         let computed = gates.iter().all(|g| g.passed() || (g.gate == Gate::G7 && g.verdict == Verdict::NotTested));
-        let gci_fine = computed
-            .then(|| {
-                let a = nominal[k].estimate.as_ref().map(|e| e.gci_fine);
-                let b = measured.as_ref().and_then(|m| m[k].estimate.as_ref().map(|e| e.gci_fine));
-                match (a, b) {
-                    (Some(a), Some(b)) => Some(a.max(b)),
-                    (a, b) => a.or(b),
-                }
-            })
-            .flatten();
+        let larger = |get: &dyn Fn(&Estimate) -> f64| {
+            computed
+                .then(|| {
+                    let a = nominal[k].estimate.as_ref().map(get);
+                    let b = measured.as_ref().and_then(|m| m[k].estimate.as_ref().map(get));
+                    match (a, b) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (a, b) => a.or(b),
+                    }
+                })
+                .flatten()
+        };
+        let gci_fine = larger(&|e| e.conservative.gci_fine);
+        let gci_celik = larger(&|e| e.gci_fine);
         let mut flags = Vec::new();
         if computed && gates[Gate::G7.index()].verdict == Verdict::NotTested {
             flags.push("asymptotic range not tested".to_string());
@@ -1016,6 +1062,7 @@ pub fn assess_series(samples: &[Sample], ratios: &Ratios, family: &[FamilyGates]
             gates,
             computed,
             gci_fine,
+            gci_celik,
             flags,
             warnings,
         });
@@ -1255,7 +1302,7 @@ mod tests {
         for p in [1.0, 2.0, 1.5] {
             for r in [[2.0, 2.0], [1.3, 1.3], [1.3, 1.6], [1.5, 1.5], [1.2, 1.7], [1.25, 1.5]] {
                 let f = sequence(10.0, 0.7, p, 0.1, &r);
-                let e = estimate([f[0], f[1], f[2]], r[0], r[1], 1.25).unwrap();
+                let e = estimate([f[0], f[1], f[2]], r[0], r[1], &GciCriteria::default()).unwrap();
                 assert!((e.p - p).abs() < 1e-6, "p {p} r {r:?}: {}", e.p);
                 assert!((e.extrapolated - 10.0).abs() < 1e-9 * 10.0, "p {p} r {r:?}: {}", e.extrapolated);
                 // the true error of the finest level is |f1 - f0| and the extrapolated value reproduces it
@@ -1270,7 +1317,31 @@ mod tests {
         // R = (r21^p - 1) / (r21^p (r32^p - 1)) reaches 1 for p = 1, r21 = 1.5, r32 = 1.25: the finer pair then changes
         // more than the coarser pair although the data follow an exact power law. G5 (0 < R < 1) refuses such a triplet.
         let f = sequence(10.0, 0.7, 1.0, 0.1, &[1.5, 1.25]);
-        assert_eq!(estimate([f[0], f[1], f[2]], 1.5, 1.25, 1.25).unwrap_err(), EstimateError::NotConverging);
+        assert_eq!(estimate([f[0], f[1], f[2]], 1.5, 1.25, &GciCriteria::default()).unwrap_err(), EstimateError::NotConverging);
+    }
+
+    #[test]
+    fn the_conservative_rule_of_oberkampf_and_roy() {
+        let c = GciCriteria::default();
+        // within 10 % of the formal order: Fs 1.25, the observed order (the boundary included)
+        for p in [1.8, 1.9, 2.0, 2.1, 2.2] {
+            let r = conservative_gci(p, 0.01, 2.0, &c);
+            assert_eq!((r.fs, r.p), (1.25, p), "p {p}");
+            assert!((r.gci_fine - 1.25 * 0.01 / (2f64.powf(p) - 1.0)).abs() < 1e-15);
+        }
+        // otherwise Fs 3 and the order clamped to [0.5, 2]
+        for (p, used) in [(1.79, 1.79), (1.0, 1.0), (0.3, 0.5), (0.07, 0.5), (2.21, 2.0), (3.39, 2.0), (8.45, 2.0)] {
+            let r = conservative_gci(p, 0.01, 2.0, &c);
+            assert_eq!((r.fs, r.p), (3.0, used), "p {p}");
+            assert!((r.gci_fine - 3.0 * 0.01 / (2f64.powf(used) - 1.0)).abs() < 1e-15);
+        }
+        // the estimate carries both
+        let f = sequence(5.0, 2.0, 3.4, 0.2, &[2.0, 2.0]);
+        let e = estimate([f[0], f[1], f[2]], 2.0, 2.0, &c).unwrap();
+        assert!((e.p - 3.4).abs() < 1e-9);
+        assert_eq!((e.conservative.fs, e.conservative.p), (3.0, 2.0));
+        assert!((e.conservative.gci_fine - 3.0 * e.e_a / 3.0).abs() < 1e-12);
+        assert!(e.conservative.gci_fine > e.gci_fine, "the conservative GCI is the larger where the order is far above 2");
     }
 
     #[test]
@@ -1280,7 +1351,7 @@ mod tests {
         for r in [2.0f64, 1.5, 1.3] {
             let h1 = 0.2;
             let f: Vec<f64> = (0..3).map(|i| h1 * r.powi(i)).map(|h| f0 + cc * h * h + d * h * h * h).collect();
-            let e = estimate([f[0], f[1], f[2]], r, r, 1.25).unwrap();
+            let e = estimate([f[0], f[1], f[2]], r, r, &GciCriteria::default()).unwrap();
             let true_error = (f[0] - f0).abs();
             assert!(e.gci_fine * f[0].abs() >= true_error, "r {r}: GCI {} vs error {true_error}", e.gci_fine * f[0].abs());
             assert!(e.p > 1.5 && e.p < 2.5, "p {}", e.p);
@@ -1292,7 +1363,7 @@ mod tests {
     #[test]
     fn the_constant_ratio_has_the_closed_form_order() {
         let f = sequence(1.0, 0.3, 2.0, 0.5, &[1.4, 1.4]);
-        let e = estimate([f[0], f[1], f[2]], 1.4, 1.4, 1.25).unwrap();
+        let e = estimate([f[0], f[1], f[2]], 1.4, 1.4, &GciCriteria::default()).unwrap();
         let p = ((f[2] - f[1]) / (f[1] - f[0])).ln() / 1.4f64.ln();
         assert!((e.p - p).abs() < 1e-12);
         assert!((e.ratio - (f[1] - f[0]) / (f[2] - f[1])).abs() < 1e-15);
@@ -1302,12 +1373,12 @@ mod tests {
 
     #[test]
     fn estimate_refuses_what_celik_does_not_cover() {
-        assert_eq!(estimate([1.0, 1.1, 1.05], 2.0, 2.0, 1.25).unwrap_err(), EstimateError::Oscillatory);
-        assert_eq!(estimate([1.0, 1.1, 1.15], 2.0, 2.0, 1.25).unwrap_err(), EstimateError::NotConverging);
-        assert_eq!(estimate([1.0, 1.0, 1.1], 2.0, 2.0, 1.25).unwrap_err(), EstimateError::NoChange);
-        assert_eq!(estimate([0.0, 0.1, 0.3], 2.0, 2.0, 1.25).unwrap_err(), EstimateError::Value);
-        assert_eq!(estimate([1.0, f64::NAN, 1.3], 2.0, 2.0, 1.25).unwrap_err(), EstimateError::Value);
-        assert_eq!(estimate([1.0, 1.1, 1.3], 1.0, 2.0, 1.25).unwrap_err(), EstimateError::Ratio);
+        assert_eq!(estimate([1.0, 1.1, 1.05], 2.0, 2.0, &GciCriteria::default()).unwrap_err(), EstimateError::Oscillatory);
+        assert_eq!(estimate([1.0, 1.1, 1.15], 2.0, 2.0, &GciCriteria::default()).unwrap_err(), EstimateError::NotConverging);
+        assert_eq!(estimate([1.0, 1.0, 1.1], 2.0, 2.0, &GciCriteria::default()).unwrap_err(), EstimateError::NoChange);
+        assert_eq!(estimate([0.0, 0.1, 0.3], 2.0, 2.0, &GciCriteria::default()).unwrap_err(), EstimateError::Value);
+        assert_eq!(estimate([1.0, f64::NAN, 1.3], 2.0, 2.0, &GciCriteria::default()).unwrap_err(), EstimateError::Value);
+        assert_eq!(estimate([1.0, 1.1, 1.3], 1.0, 2.0, &GciCriteria::default()).unwrap_err(), EstimateError::Ratio);
     }
 
     /// The study every gate test starts from: three levels of ratio 1.4, a pure power law of order 2 and tiny iterative
@@ -1340,7 +1411,10 @@ mod tests {
         assert_eq!(r.triplet.status(), "computed");
         // the GCI is the larger of the two bases and both are reported
         let (n, m) = (r.triplet.nominal.estimate.unwrap(), r.triplet.measured.as_ref().unwrap().estimate.unwrap());
-        assert_eq!(r.triplet.gci_fine, Some(n.gci_fine.max(m.gci_fine)));
+        assert_eq!(r.triplet.gci_celik, Some(n.gci_fine.max(m.gci_fine)));
+        // the order is the formal one: the conservative rule is the rule of Celik et al.
+        assert_eq!(r.triplet.gci_fine, Some(n.conservative.gci_fine.max(m.conservative.gci_fine)));
+        assert!((n.conservative.gci_fine - n.gci_fine).abs() < 1e-15 && n.conservative.fs == 1.25);
         assert!((n.p - 2.0).abs() < 1e-9);
         assert!(a.all_computed() && a.counts() == (1, 1));
     }
@@ -1683,7 +1757,7 @@ mod tests {
     fn the_asymptotic_ratio_of_a_triplet_in_itself_is_one_by_construction() {
         // GCI_32 = r21^p GCI_21 f1/f2 for the fixed-point order, whatever the ratios: it says nothing with three levels
         let f = sequence(5.0, 2.0, 1.7, 0.2, &[1.3, 1.6]);
-        let e = estimate([f[0], f[1], f[2]], 1.3, 1.6, 1.25).unwrap();
+        let e = estimate([f[0], f[1], f[2]], 1.3, 1.6, &GciCriteria::default()).unwrap();
         assert!((e.gci_coarse / (e.r21.powf(e.p) * e.gci_fine) - f[0] / f[1]).abs() < 1e-9);
     }
 

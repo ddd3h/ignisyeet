@@ -28,13 +28,14 @@ struct Row {
     gci_fine: f64,
     gci_coarse: f64,
     asymptotic_ratio: f64,
+    fs_roy: f64,
+    p_roy: f64,
+    gci_roy: f64,
     printed_order: String,
     printed_extrapolated: String,
     printed_gci_fine_pct: String,
     printed_gci_coarse_pct: String,
     printed_asymptotic_ratio: String,
-    true_error_pct: Option<f64>,
-    gci_bounds_error: Option<bool>,
 }
 
 fn rows() -> Vec<Row> {
@@ -63,17 +64,14 @@ fn rows() -> Vec<Row> {
                 gci_fine: num("gci_fine"),
                 gci_coarse: num("gci_coarse"),
                 asymptotic_ratio: num("asymptotic_ratio"),
+                fs_roy: num("fs_roy"),
+                p_roy: num("p_roy"),
+                gci_roy: num("gci_roy"),
                 printed_order: m["printed_order"].into(),
                 printed_extrapolated: m["printed_extrapolated"].into(),
                 printed_gci_fine_pct: m["printed_gci_fine_pct"].into(),
                 printed_gci_coarse_pct: m["printed_gci_coarse_pct"].into(),
                 printed_asymptotic_ratio: m["printed_asymptotic_ratio"].into(),
-                true_error_pct: m["true_error_pct"].parse().ok(),
-                gci_bounds_error: match m["gci_bounds_error"] {
-                    "True" => Some(true),
-                    "False" => Some(false),
-                    _ => None,
-                },
             }
         })
         .collect()
@@ -115,7 +113,8 @@ fn the_fixture_covers_constant_and_non_constant_ratios_of_every_result_file() {
 fn the_estimate_reproduces_the_research_implementation_to_1e_9() {
     let mut worst = 0.0f64;
     for r in rows() {
-        let e = estimate(r.f, r.r21, r.r32, 1.25).unwrap_or_else(|err| panic!("row {} ({} {} {}): {err}", r.id, r.condition, r.quantity, r.study));
+        let e = estimate(r.f, r.r21, r.r32, &GciCriteria::default())
+            .unwrap_or_else(|err| panic!("row {} ({} {} {}): {err}", r.id, r.condition, r.quantity, r.study));
         let ratio = e.gci_coarse / (e.r21.powf(e.p) * e.gci_fine);
         for (name, a, b) in [
             ("p", e.p, r.p),
@@ -124,6 +123,10 @@ fn the_estimate_reproduces_the_research_implementation_to_1e_9() {
             ("gci_fine", e.gci_fine, r.gci_fine),
             ("gci_coarse", e.gci_coarse, r.gci_coarse),
             ("asymptotic ratio (inverse of the research column)", ratio, 1.0 / r.asymptotic_ratio),
+            // the conservative rule (Oberkampf and Roy), written independently in the generator
+            ("conservative Fs", e.conservative.fs, r.fs_roy),
+            ("conservative order", e.conservative.p, r.p_roy),
+            ("conservative GCI", e.conservative.gci_fine, r.gci_roy),
         ] {
             let d = rel(a, b);
             worst = worst.max(d);
@@ -141,7 +144,7 @@ fn the_estimate_reproduces_the_research_implementation_to_1e_9() {
 fn the_estimate_agrees_with_the_printed_values_of_the_result_files() {
     let mut worst = [0.0f64; 5];
     for r in rows() {
-        let e = estimate(r.f, r.r21, r.r32, 1.25).unwrap();
+        let e = estimate(r.f, r.r21, r.r32, &GciCriteria::default()).unwrap();
         // the printed column is r21^p GCI21 / GCI32
         let printed_ratio = 1.0 / (e.gci_coarse / (e.r21.powf(e.p) * e.gci_fine));
         let items = [
@@ -174,66 +177,199 @@ fn assess(r: &Row) -> TripletResult {
     assess_series(&samples, &ratios, &family, &GciCriteria::default()).remove(0)
 }
 
-fn verdict_line(t: &TripletResult) -> String {
-    t.gates.iter().map(|g| format!("{}={}", g.gate.id(), g.verdict.name())).collect::<Vec<_>>().join(" ")
+/// One triplet with an exact solution (`data/gci/exact_solution_rows.csv`, written by `make_exact_solution_rows.py`).
+struct Exact {
+    id: String,
+    group: String,
+    condition: String,
+    quantity: String,
+    basis: String,
+    r21: f64,
+    r32: f64,
+    f: [f64; 3],
+    exact: f64,
 }
 
-/// The rows of the exact-solution study (layer 0) in which the TR found the GCI not to contain the true error, against what
-/// the gates of the product say about them. The outcome is recorded as it is: the gates flag the cone Cp row through the
-/// order limit of 3, and none of the others.
-#[test]
-fn the_exact_solution_rows_where_the_gci_failed_to_bound_the_error() {
-    let rows: Vec<Row> = rows().into_iter().filter(|r| r.source == "layer0_gci.csv").collect();
-    assert_eq!(rows.len(), 12);
-    let mut violated = Vec::new();
-    let mut flagged_violated = Vec::new();
-    let mut table = String::new();
-    for r in &rows {
-        let t = assess(r);
-        let e = estimate(r.f, r.r21, r.r32, 1.25).unwrap();
-        let bound_pct = 100.0 * e.gci_fine;
-        let true_err = r.true_error_pct.expect("layer 0 rows carry the true error");
-        let bounds = r.gci_bounds_error.expect("layer 0 rows record whether the GCI bounds the error");
-        // the TR's own flag agrees with the numbers
-        assert_eq!(bounds, bound_pct >= true_err * 0.999, "{} {}: bound {bound_pct} true {true_err}", r.condition, r.quantity);
-        let name = format!("{} / {}", r.condition, r.quantity);
-        table += &format!(
-            "{name:<42} p {:6.3}  GCI {:8.4} %  true error {:8.4} %  {}  {}  {}\n",
-            e.p,
-            bound_pct,
-            true_err,
-            if bounds { "bounds    " } else { "VIOLATED  " },
-            if t.computed { "computed    " } else { "not computed" },
-            verdict_line(&t)
-        );
-        if !bounds {
-            violated.push(name.clone());
-            if !t.computed {
-                flagged_violated.push(name);
+fn exact_rows() -> Vec<Exact> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gci/exact_solution_rows.csv");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut lines = text.lines();
+    let head: Vec<&str> = lines.next().unwrap().split(',').collect();
+    lines
+        .map(|l| {
+            let v: Vec<&str> = l.split(',').collect();
+            assert_eq!(v.len(), head.len(), "{l}");
+            let m: HashMap<&str, &str> = head.iter().copied().zip(v.iter().copied()).collect();
+            let num = |k: &str| m[k].parse::<f64>().unwrap_or_else(|_| panic!("{k} of {l}"));
+            Exact {
+                id: m["id"].into(),
+                group: m["group"].into(),
+                condition: m["condition"].into(),
+                quantity: m["quantity"].into(),
+                basis: m["basis"].into(),
+                r21: num("r21"),
+                r32: num("r32"),
+                f: [num("f1"), num("f2"), num("f3")],
+                exact: num("exact"),
             }
+        })
+        .collect()
+}
+
+/// The quantities of the exact-solution rows: the rows of one quantity are its bases (the layer-1 and d'Alembert families have a
+/// nodes basis, the measured ratio, and a wall-size basis, the nominal ratio; the structured layer-0 grids have one).
+fn exact_quantities() -> Vec<Vec<Exact>> {
+    let mut out: Vec<Vec<Exact>> = Vec::new();
+    for r in exact_rows() {
+        match out.iter_mut().find(|q| q[0].group == r.group && q[0].condition == r.condition && q[0].quantity == r.quantity) {
+            Some(q) => q.push(r),
+            None => out.push(vec![r]),
         }
     }
-    println!("{table}");
-    assert_eq!(violated.len(), 5, "{table}");
-    assert!(violated.iter().any(|v| v.contains("cone M=2.35 / wall_cp")) && violated.iter().filter(|v| v.starts_with("plate")).count() == 3, "{table}");
-    // the order limit of 3 flags the cone Cp row (p = 3.39, true error 3.2 times the GCI), the research flag of 4 did not
-    let cone = rows.iter().find(|r| r.condition == "cone M=2.35" && r.quantity == "wall_cp").unwrap();
-    let t = assess(cone);
-    assert!(!t.computed);
-    assert_eq!(t.gate(Gate::G6).verdict, Verdict::Fail);
-    assert_eq!(t.gate(Gate::G6).reason, "order_out_of_range");
-    assert!(t.status().starts_with("not computed: G6 order"), "{}", t.status());
-    // ... and no gate flags the other four rows: the GCI is reported and does not contain the error
-    assert_eq!(flagged_violated, ["cone M=2.35 / wall_cp"], "{table}");
-    for (cond, q) in [("cone_sym_axis M=2.35", "wall_cp"), ("plate M=0.2", "theta_eta"), ("plate M=0.2", "delta_star_eta_ue"), ("plate M=0.2", "theta_eta_ue")]
-    {
-        let r = rows.iter().find(|r| r.condition == cond && r.quantity == q).unwrap();
-        let t = assess(r);
-        assert!(t.computed, "{cond} {q}: {}", t.status());
-        assert_eq!(t.gate(Gate::G7).verdict, Verdict::NotTested, "three levels");
-        assert_eq!(t.flags, ["asymptotic range not tested"]);
-        assert_eq!(r.gci_bounds_error, Some(false));
+    out
+}
+
+/// What the two rules give for one quantity (the larger over its bases that have an estimate), and the actual error of the
+/// finest level, all as a fraction of |f1|.
+struct Coverage {
+    /// Observed order of the bases.
+    p: Vec<f64>,
+    celik: f64,
+    roy: f64,
+    err: f64,
+}
+
+fn coverage(q: &[Exact]) -> Option<Coverage> {
+    let est: Vec<_> = q.iter().filter_map(|r| estimate(r.f, r.r21, r.r32, &GciCriteria::default()).ok()).collect();
+    if est.is_empty() {
+        return None;
     }
+    let max = |g: fn(&cfd::gci::Estimate) -> f64| est.iter().map(g).fold(0.0, f64::max);
+    Some(Coverage {
+        p: est.iter().map(|e| e.p).collect(),
+        celik: max(|e| e.gci_fine),
+        roy: max(|e| e.conservative.gci_fine),
+        err: (q[0].f[0] - q[0].exact).abs() / q[0].f[0].abs(),
+    })
+}
+
+/// The product's assessment of a quantity: the gates of the levels are set to pass (an exact-solution study is one problem
+/// with similar grids by construction, and its runs reached their residual target), so G1, G5, G6 and G7 speak.
+fn exact_assessment(q: &[Exact]) -> TripletResult {
+    let r = &q[0];
+    let samples: Vec<Sample> = r.f.iter().map(|&v| Sample { value: v, state: CaseState::Converged, iterative: Iterative::Known(0.0) }).collect();
+    let nodes = q.iter().find(|x| x.basis.starts_with("nodes")).unwrap_or(r);
+    let size = q.iter().find(|x| x.basis.starts_with("wall_size")).unwrap_or(r);
+    let ratios = Ratios { nominal: vec![size.r21, size.r32], measured: Some(vec![nodes.r21, nodes.r32]) };
+    let family = [FamilyGates { g2: pass(Gate::G2), g3: pass(Gate::G3) }];
+    assess_series(&samples, &ratios, &family, &GciCriteria::default()).remove(0)
+}
+
+/// The estimator against the exact solutions: for every exact-solution quantity of the research results (layer 0: the Euler
+/// wedge, cone and expansion and the laminar plate on three structured grids; layer 1: the cone-cylinder through the product;
+/// d'Alembert: the axial force at M 0.3), whether the GCI of each rule is at least the actual error of the finest level, and
+/// what the gates of the product do with the triplet. The outcome is recorded as it is.
+#[test]
+fn the_estimator_against_the_exact_solutions_with_both_rules() {
+    let quantities = exact_quantities();
+    assert_eq!(quantities.len(), 17);
+    let mut table = String::from("id   group      quantity                         p(bases)         Celik %   rule %  error %   Celik  rule   product\n");
+    let (mut with_estimate, mut celik_ok, mut roy_ok) = (0, Vec::new(), 0);
+    let (mut reported, mut reported_celik, mut reported_roy) = (Vec::new(), 0, 0);
+    let mut celik_misses = Vec::new();
+    for q in &quantities {
+        let t = exact_assessment(q);
+        let name = format!("{} {}", q[0].condition, q[0].quantity);
+        let Some(c) = coverage(q) else {
+            table += &format!(
+                "{:<4} {:<10} {:<32} no estimate (the sequence does not converge)  error {:.4} %   {}\n",
+                q[0].id,
+                q[0].group,
+                name,
+                100.0 * (q[0].f[0] - q[0].exact).abs() / q[0].f[0].abs(),
+                t.status()
+            );
+            continue;
+        };
+        with_estimate += 1;
+        let (celik_covers, roy_covers) = (c.celik >= c.err, c.roy >= c.err);
+        if celik_covers {
+            celik_ok.push(q[0].id.clone());
+        } else {
+            celik_misses.push(name.clone());
+        }
+        roy_ok += roy_covers as usize;
+        if t.computed {
+            reported.push(name.clone());
+            reported_celik += celik_covers as usize;
+            reported_roy += roy_covers as usize;
+            // the reported value is the one of the conservative rule; the Celik value is beside it
+            assert!((t.gci_fine.unwrap() - c.roy).abs() <= 1e-12 * c.roy.max(1.0), "{name}");
+        }
+        let ps = c.p.iter().map(|p| format!("{p:.3}")).collect::<Vec<_>>().join("/");
+        table += &format!(
+            "{:<4} {:<10} {:<32} {:<16} {:>8.4} {:>8.4} {:>8.4}   {:<5}  {:<5}  {}\n",
+            q[0].id,
+            q[0].group,
+            name,
+            ps,
+            100.0 * c.celik,
+            100.0 * c.roy,
+            100.0 * c.err,
+            if celik_covers { "yes" } else { "NO" },
+            if roy_covers { "yes" } else { "NO" },
+            t.status().chars().take(60).collect::<String>()
+        );
+    }
+    println!("{table}");
+    // without the gates: the exact-solution quantities that have an estimate (all but the expansion Mach number, which does not converge)
+    assert_eq!(with_estimate, 16, "{table}");
+    assert_eq!(roy_ok, 16, "the conservative rule covers every one of them\n{table}");
+    assert_eq!(celik_ok.len(), 11, "{table}");
+    assert_eq!(
+        celik_misses,
+        ["cone M=2.35 wall_cp", "cone_sym_axis M=2.35 wall_cp", "plate M=0.2 theta_eta", "plate M=0.2 delta_star_eta_ue", "plate M=0.2 theta_eta_ue"],
+        "{table}"
+    );
+    // with the gates: what the product reports. Layer 1 is refused by the order limit on the nodes basis (p = 3.4 to 4.6) and the
+    // d'Alembert rows by p < 0.5 on the wall-size basis; the order limit also stops the cone Cp (p = 3.39), the cone Mach number
+    // and the expansion pressure.
+    assert_eq!(
+        reported,
+        [
+            "wedge M=2.5 wall_p_ratio",
+            "wedge M=2.5 shock_angle_deg",
+            "cone_sym_axis M=2.35 wall_cp",
+            "cone_sym_axis M=2.35 wall_mach",
+            "plate M=0.2 cf_x0.5",
+            "plate M=0.2 delta_star_eta",
+            "plate M=0.2 theta_eta",
+            "plate M=0.2 delta_star_eta_ue",
+            "plate M=0.2 theta_eta_ue"
+        ],
+        "{table}"
+    );
+    assert_eq!((reported_roy, reported_celik), (9, 5), "of the 9 reported GCIs the conservative rule covers all, the rule of Celik et al. 5\n{table}");
+}
+
+/// The conservative rule on the cone Cp row the TR found 3.2 times above the GCI (p = 3.39, rule: Fs 3 and p = 2), and the plate
+/// rows (orders 1.05 to 1.11: Fs 3 with the observed order).
+#[test]
+fn the_rows_the_celik_gci_failed_to_cover_and_what_the_rule_gives() {
+    let quantities = exact_quantities();
+    let get = |cond: &str, q: &str| quantities.iter().find(|x| x[0].condition == cond && x[0].quantity == q).unwrap();
+    let cone = coverage(get("cone M=2.35", "wall_cp")).unwrap();
+    assert!(cone.err > 3.0 * cone.celik && cone.err < 3.3 * cone.celik, "the true error is 3.2 times the Celik GCI: {} / {}", cone.err, cone.celik);
+    assert!(cone.roy > 2.0 * cone.err, "the rule covers it with a factor {}", cone.roy / cone.err);
+    let e = estimate(get("cone M=2.35", "wall_cp")[0].f, 2.0, 2.0, &GciCriteria::default()).unwrap();
+    assert_eq!((e.conservative.fs, e.conservative.p), (3.0, 2.0));
+    for q in ["theta_eta", "delta_star_eta_ue", "theta_eta_ue"] {
+        let c = coverage(get("plate M=0.2", q)).unwrap();
+        assert!(c.celik < c.err && c.roy >= c.err, "plate {q}: Celik {} rule {} error {}", c.celik, c.roy, c.err);
+    }
+    // the margin of the plate momentum thickness is 1.6 %: the rule covers it, narrowly
+    let theta = coverage(get("plate M=0.2", "theta_eta")).unwrap();
+    assert!(theta.roy / theta.err > 1.0 && theta.roy / theta.err < 1.05, "{}", theta.roy / theta.err);
 }
 
 /// Where the product gates and the research screens disagree on the 46 triplets. The research code refuses a triplet that is
@@ -264,7 +400,8 @@ fn the_gates_against_the_research_flags() {
         // a computed row carries the larger GCI of two identical bases, i.e. the research value
         if t.computed {
             let g = t.gci_fine.unwrap();
-            assert!(rel(g, r.gci_fine) < 1e-9, "row {}", r.id);
+            assert!(rel(t.gci_celik.unwrap(), r.gci_fine) < 1e-9, "row {}", r.id);
+            assert!(rel(g, r.gci_roy) < 1e-9, "row {}", r.id);
         }
     }
     println!("rows on which G6 and the research flag (p < 0.5 or p > 4) differ:\n{}", disagree.join("\n"));
@@ -272,4 +409,32 @@ fn the_gates_against_the_research_flags() {
     // p in (3, 4]: refused by G6, not flagged by the research notes
     assert!(disagree.iter().any(|d| d.contains("wall_cp") && d.contains("3.39")), "{disagree:?}");
     assert!(disagree.iter().all(|d| d.contains("(p ")));
+}
+
+/// The table of the documentation (`doc/data/cfd/gci_exact_solution.csv`, written from the same rows by a script) agrees with the
+/// numbers of the library: the order, both GCIs, the actual error, which rule covers it, and the gate on the order.
+#[test]
+fn the_documentation_table_of_the_exact_solution_rows_is_the_library_result() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../doc/data/cfd/gci_exact_solution.csv");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).skip(1).collect();
+    let quantities = exact_quantities();
+    assert_eq!(lines.len(), quantities.len());
+    for (line, q) in lines.iter().zip(&quantities) {
+        // the label is quoted and may hold commas: the other 7 fields are taken from the end
+        let f: Vec<&str> = line.rsplitn(8, ',').collect();
+        let (gates, rule_covers, celik_covers, err, rule, celik, p) = (f[0], f[1], f[2], f[3], f[4], f[5], f[6]);
+        match coverage(q) {
+            None => assert!(p.is_empty() && celik.is_empty() && gates.starts_with("no estimate"), "{line}"),
+            Some(c) => {
+                let near = |s: &str, v: f64| (s.parse::<f64>().unwrap() - 100.0 * v).abs() < 6e-5 + 1e-6 * 100.0 * v.abs();
+                assert!(near(celik, c.celik) && near(rule, c.roy) && near(err, c.err), "{line}: {} {} {}", c.celik, c.roy, c.err);
+                assert_eq!(p.split('/').count(), c.p.len(), "{line}");
+                assert_eq!(celik_covers == "yes", c.celik >= c.err, "{line}");
+                assert_eq!(rule_covers == "yes", c.roy >= c.err, "{line}");
+                let out = c.p.iter().any(|p| !(0.5..=3.0).contains(p));
+                assert_eq!(gates == "G6 fail", out, "{line}");
+            }
+        }
+    }
 }

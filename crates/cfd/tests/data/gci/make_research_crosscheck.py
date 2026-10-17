@@ -29,9 +29,21 @@ spec.loader.exec_module(gci)
 FIELDS = [
     "id", "source", "study", "condition", "quantity", "h_basis", "r21", "r32", "f1", "f2", "f3",
     "p", "extrapolated", "e_ext21", "gci_fine", "gci_coarse", "asymptotic_ratio",
+    "fs_roy", "p_roy", "gci_roy",
     "printed_order", "printed_extrapolated", "printed_gci_fine_pct", "printed_gci_coarse_pct", "printed_asymptotic_ratio",
     "true_error_pct", "gci_bounds_error",
 ]
+
+
+def conservative(p_hat, e_a, r21, p_formal=2.0):
+    """The rule of Oberkampf and Roy (2010, section 8.6) and Roy and Oberkampf (2011), written from the formula, independently of
+    the Rust code: Fs 1.25 with the observed order when it is within 10 % of the formal order, else Fs 3 with the order clamped
+    to [0.5, p_formal]. Returns (Fs, p, GCI as a fraction of |f1|)."""
+    if abs(p_hat - p_formal) <= 0.1 * p_formal * (1.0 + 1e-12):
+        fs, p = 1.25, p_hat
+    else:
+        fs, p = 3.0, min(max(0.5, p_hat), p_formal)
+    return fs, p, fs * e_a / (r21 ** p - 1.0)
 
 
 def rows():
@@ -48,6 +60,7 @@ def rows():
             if g.order is None:
                 raise SystemExit(f"{name}: {r['condition']} {r['quantity']}: the research code gives no order ({g.note})")
             n += 1
+            fs_roy, p_roy, gci_roy = conservative(g.order, abs(f2 - f1) / abs(f1), r21)
             yield {
                 "id": f"{n:03d}",
                 "source": name,
@@ -63,6 +76,7 @@ def rows():
                 "gci_fine": repr(g.gci_fine),
                 "gci_coarse": repr(g.gci_coarse),
                 "asymptotic_ratio": repr(g.asymptotic_ratio),
+                "fs_roy": repr(fs_roy), "p_roy": repr(p_roy), "gci_roy": repr(gci_roy),
                 "printed_order": r["order"],
                 "printed_extrapolated": r["extrapolated"],
                 "printed_gci_fine_pct": r["gci_fine_pct"],

@@ -838,17 +838,23 @@ pub fn mesh_machs(opt: &CfdOptions) -> Vec<f64> {
     }
 }
 
-/// Layout of the RANS meshes of a run of several Mach numbers: 2 = one mesh per Mach number, each with the prism layer of its
-/// own freestream (1 was one mesh for all, sized for the largest Mach number). Part of the table cache key of such a run
-/// ([`table_stamp`]); raise it when a change alters the meshes of a RANS run of several Mach numbers without changing its
-/// configuration.
-pub const RANS_MESH_LAYOUT: u32 = 2;
+/// Layout of the RANS meshes of a run of several Mach numbers: one mesh per Mach number, each with the prism layer of its own
+/// freestream. Part of the table cache key of such a run ([`table_stamp`]); raise it when a change alters the meshes of a RANS
+/// run of several Mach numbers without changing its configuration.
+pub const RANS_MESH_LAYOUT: u32 = 1;
 
 /// The layout stamp the table cache key of a CFD run carries: [`RANS_MESH_LAYOUT`] for RANS with more than one Mach number,
-/// `None` otherwise. A run of one Mach number has the same mesh as before the layout existed, and Euler has one mesh whatever
-/// the Mach numbers are, so their tables and cache keys do not change.
+/// `None` otherwise. A run of one Mach number has one mesh of its own and Euler has one mesh whatever the Mach numbers are, so
+/// the layout does not enter their cache keys.
 pub fn table_stamp(opt: &CfdOptions) -> Option<u32> {
     (opt.model == FlowModel::Rans && opt.machs.len() > 1).then_some(RANS_MESH_LAYOUT)
+}
+
+/// The error of the mesh of one Mach number of a RANS run with the Mach number named after its code (`[IY-F010] RANS mesh of
+/// M = 1.832: gmsh meshing failed ...`; an uncoded error gets the text in front): a run builds several meshes, and the
+/// failed one must be told.
+pub(crate) fn mesh_error_at(e: anyhow::Error, mach: f64) -> anyhow::Error {
+    anyhow::anyhow!("{}", crate::scoped(&format!("RANS mesh of M = {mach}:"), &format!("{e:#}")))
 }
 
 /// The line printed as the mesh of one Mach number of a RANS run is ready (a run holds one per Mach number and meshes them
@@ -1209,6 +1215,15 @@ mod tests {
             (mesh_slot(FlowModel::Rans, 2.0), mesh_slot(FlowModel::Rans, 1.832), mesh_slot(FlowModel::Euler, 1.832)),
             ("mesh-M2".into(), "mesh-M1.832".into(), "mesh".into())
         );
+    }
+
+    #[test]
+    fn the_error_of_a_mesh_names_the_mach_number_after_its_code() {
+        let e = anyhow::anyhow!("[IY-F010] gmsh meshing failed (log: /w/mesh-M1.832/mesh.log):\nlast line");
+        assert_eq!(mesh_error_at(e, 1.832).to_string(), "[IY-F010] RANS mesh of M = 1.832: gmsh meshing failed (log: /w/mesh-M1.832/mesh.log):\nlast line");
+        // Without a code the name leads; the causes of a chain stay in the message.
+        let e = anyhow::anyhow!("no python with gmsh").context("cannot run the mesher");
+        assert_eq!(mesh_error_at(e, 2.0).to_string(), "RANS mesh of M = 2: cannot run the mesher: no python with gmsh");
     }
 
     #[test]

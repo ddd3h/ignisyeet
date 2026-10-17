@@ -1074,6 +1074,7 @@ pub fn ensure_mesh_step(
                     half_instead_of_quarter(&mut decision);
                     continue 'meshes;
                 }
+                Err(e) if opt.model == FlowModel::Rans => return Err(mesh::mesh_error_at(e, mach)),
                 Err(e) => return Err(e),
             }
         }

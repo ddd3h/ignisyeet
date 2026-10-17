@@ -493,7 +493,7 @@ pub fn mesh_only(
 
 /// How the CFD part of the table was made: solver, flow model, mesh and the cases by convergence status.
 ///
-/// `size_factor` is read from the serialised options, where it appears only when the configuration sets one.
+/// `size_factor` is the refinement factor of the mesh and `wall_size` the element size at the wall on that level.
 fn cfd_provenance(cfd: &CfdOptions, tools: &tools::ToolReport, stats: &mesh::MeshStats, results: &[runner::CaseOutcome]) -> aero::quality::CfdProvenance {
     let opts = serde_json::to_value(cfd).unwrap_or_default();
     let rans = cfd.model == FlowModel::Rans;
@@ -504,8 +504,8 @@ fn cfd_provenance(cfd: &CfdOptions, tools: &tools::ToolReport, stats: &mesh::Mes
         turbulence_model: rans.then(|| "Spalart-Allmaras (SA-neg, FT2)".to_string()),
         surface: opts.get("surface").and_then(|v| v.as_str()).unwrap_or("panel_mesh").to_string(),
         mesh: aero::quality::MeshProvenance {
-            size_factor: opts.get("size_factor").and_then(|v| v.as_f64()),
-            wall_size: Some(cfd.wall_size),
+            size_factor: Some(cfd.size_factor),
+            wall_size: Some(cfd.level_wall_size()),
             cells: Some(stats.cells as u64),
             nodes: Some(stats.nodes as u64),
         },
@@ -795,7 +795,11 @@ mod tests {
         assert_eq!((p.solver.as_str(), p.solver_version.as_deref()), ("SU2", Some("SU2 v8.3.0 \"Harrier\"")));
         assert_eq!((p.model.as_str(), p.turbulence_model.as_deref(), p.surface.as_str()), ("euler", None, "panel_mesh"));
         assert_eq!((p.mesh.wall_size, p.mesh.cells, p.mesh.nodes), (Some(0.002), Some(1_415_504), Some(302_867)));
-        assert_eq!(p.mesh.size_factor, None, "the configuration has no size_factor key");
+        assert_eq!(p.mesh.size_factor, Some(1.0), "the default level is recorded, not left out");
+        // On another level the record holds the factor and the wall size of that level.
+        let fine = CfdOptions { wall_size: 0.002, size_factor: 0.5, ..Default::default() };
+        let q = cfd_provenance(&fine, &report, &stats, &[]);
+        assert_eq!((q.mesh.size_factor, q.mesh.wall_size), (Some(0.5), Some(0.001)));
         assert_eq!(p.cases, aero::quality::CaseCounts::default());
         opt.model = FlowModel::Rans;
         opt.surface = config::SurfaceKind::Step;

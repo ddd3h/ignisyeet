@@ -225,7 +225,7 @@ fn far_field_text(p: &Value) -> Option<String> {
 /// Descriptors of the table that must agree between the levels (from the report and the sidecar).
 fn descriptor_text(report: &Value, sidecar: Option<&Value>) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
-    for k in ["alpha_mode", "table_kind", "shape_symmetry", "domain", "betas_deg", "base_treatment", "fin_cant_ref_deg", "clp_source"] {
+    for k in ["alpha_mode", "table_kind", "shape_symmetry", "domain", "betas_deg", "base_treatment", "fin_cant_ref_deg"] {
         if let Some(v) = report.get(k).filter(|v| !v.is_null()) {
             parts.push(format!("{k}={v}"));
         }
@@ -853,6 +853,31 @@ mod tests {
         assert!((relative(&c, &["CFz", "CL"]).unwrap() - 0.005).abs() < 1e-15);
         assert!(relative(&c, &["xcp"]).is_err());
         assert!(relative(&c, &["CFx", "CD"]).unwrap_err().contains("no CFx series"));
+    }
+
+    /// The series names the reader looks for (`CFz`, `CFx`, `xcp`) are the ones the classifier writes into `done.json`, on the
+    /// real SU2 histories of the convergence fixtures.
+    #[test]
+    fn the_series_of_a_real_classification_are_the_ones_the_reader_looks_for() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cfd/tests/data/convergence");
+        for (file, rans) in [("euler_converged.csv", false), ("rans_converged.csv", true)] {
+            let h = cfd::history::History::read(&dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let run = cfd::convergence::Run {
+                window: if rans { 200 } else { 60 },
+                budget: 3000,
+                kind: cfd::history::StabilityKind::Pitch,
+                length_ratio: 10.0,
+                reference: Default::default(),
+                target: None,
+                aborted_diverging: false,
+            };
+            let c = cfd::convergence::classify(&h, h.rows.len(), &run, &cfd::convergence::Criteria::default());
+            let back: Classification = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+            for names in [&["CFz", "CL"][..], &["CFx", "CD"], &["xcp"]] {
+                let r = relative(&back, names).unwrap_or_else(|e| panic!("{file}: {e}"));
+                assert!(r.is_finite() && r > 0.0 && r < 0.1, "{file} {names:?}: relative uncertainty {r}");
+            }
+        }
     }
 
     #[test]

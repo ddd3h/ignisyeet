@@ -370,6 +370,15 @@ pub struct ProblemFingerprint {
     pub descriptors: Option<String>,
 }
 
+/// The mesh of one Mach number (a RANS run builds one mesh per Mach number).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MachMesh {
+    pub mach: f64,
+    /// Cells of the mesh (0: not recorded).
+    pub cells: u64,
+    pub bands: Vec<LevelBand>,
+}
+
 /// One level of a series: the output directory of one run.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LevelInfo {
@@ -377,10 +386,32 @@ pub struct LevelInfo {
     pub label: String,
     /// `aero.cfd.size_factor`.
     pub size_factor: f64,
-    /// Cells of the mesh (0: not recorded).
+    /// Cells of the mesh (0: not recorded). With a mesh per Mach number: of the mesh the run reports as its mesh.
     pub cells: u64,
     pub bands: Vec<LevelBand>,
+    /// One mesh per Mach number (RANS). When it is not empty, the quantities of a Mach number are judged on the mesh of
+    /// that Mach number (`cells` and `bands` above are not used).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mach_meshes: Vec<MachMesh>,
     pub problem: ProblemFingerprint,
+}
+
+impl LevelInfo {
+    pub fn has_mach_meshes(&self) -> bool {
+        !self.mach_meshes.is_empty()
+    }
+
+    /// The cell count and the size bands of the mesh a quantity at `mach` is judged on: the mesh of that Mach number when the
+    /// level has one mesh per Mach number (nothing is known of a Mach number without one), else the single mesh.
+    pub fn mesh_for(&self, mach: Option<f64>) -> (u64, &[LevelBand]) {
+        if self.mach_meshes.is_empty() {
+            return (self.cells, &self.bands);
+        }
+        match mach.and_then(|m| self.mach_meshes.iter().find(|x| (x.mach - m).abs() < 1e-6)) {
+            Some(x) => (x.cells, &x.bands),
+            None => (0, &[]),
+        }
+    }
 }
 
 /// The state of the case a sample comes from.
@@ -418,14 +449,11 @@ pub struct Ratios {
     pub measured: Option<Vec<f64>>,
 }
 
-/// The ratios of levels sorted finest first.
-pub fn pair_ratios(levels: &[LevelInfo]) -> Ratios {
+/// The ratios of levels sorted finest first, the measured ones from the mesh of `mach` ([`LevelInfo::mesh_for`]).
+pub fn pair_ratios(levels: &[LevelInfo], mach: Option<f64>) -> Ratios {
     let nominal = levels.windows(2).map(|w| w[1].size_factor / w[0].size_factor).collect();
-    let measured = if levels.iter().all(|l| l.cells > 0) {
-        Some(levels.windows(2).map(|w| (w[0].cells as f64 / w[1].cells as f64).powf(1.0 / 3.0)).collect())
-    } else {
-        None
-    };
+    let cells: Vec<u64> = levels.iter().map(|l| l.mesh_for(mach).0).collect();
+    let measured = if cells.iter().all(|&n| n > 0) { Some(cells.windows(2).map(|w| (w[0] as f64 / w[1] as f64).powf(1.0 / 3.0)).collect()) } else { None };
     Ratios { nominal, measured }
 }
 
@@ -537,11 +565,17 @@ fn compare_all<T: PartialEq + std::fmt::Debug>(levels: &[&LevelInfo], get: impl 
     Verdict::Pass
 }
 
-/// G3 for the levels of a triplet with their ratios.
-fn gate_similarity(levels: [&LevelInfo; 3], r_nom: [f64; 2], r_meas: Option<[f64; 2]>, c: &GciCriteria) -> GateResult {
+/// G3 for the levels of a triplet with their ratios, on the meshes of `mach` ([`LevelInfo::mesh_for`]).
+fn gate_similarity(levels: [&LevelInfo; 3], mach: Option<f64>, r_nom: [f64; 2], r_meas: Option<[f64; 2]>, c: &GciCriteria) -> GateResult {
     let tol = c.similarity_tolerance;
+    let scope = mach.filter(|_| levels.iter().any(|l| l.has_mach_meshes())).map_or(String::new(), |m| format!("M {m}: "));
+    let views: Vec<(&str, &[LevelBand])> = levels.iter().map(|l| (l.label.as_str(), l.mesh_for(mach).1)).collect();
     let Some(r_meas) = r_meas else {
-        return GateResult::not_tested(Gate::G3, "no_cell_counts", "the measured refinement ratio needs the cell count of every level, which is not recorded");
+        return GateResult::not_tested(
+            Gate::G3,
+            "no_cell_counts",
+            format!("{scope}the measured refinement ratio needs the cell count of every level's mesh, which is not recorded"),
+        );
     };
     let mut fails: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
@@ -559,17 +593,17 @@ fn gate_similarity(levels: [&LevelInfo; 3], r_nom: [f64; 2], r_meas: Option<[f64
     }
     let ratio_reason = !fails.is_empty();
     let mut compared = 0usize;
-    let any_bands = levels.iter().all(|l| !l.bands.is_empty());
+    let any_bands = views.iter().all(|v| !v.1.is_empty());
     if any_bands {
         for i in 0..2 {
-            let (fine, coarse) = (levels[i], levels[i + 1]);
-            let names_f: Vec<&str> = fine.bands.iter().map(|b| b.name.as_str()).collect();
-            let names_c: Vec<&str> = coarse.bands.iter().map(|b| b.name.as_str()).collect();
+            let (fine, coarse) = (views[i], views[i + 1]);
+            let names_f: Vec<&str> = fine.1.iter().map(|b| b.name.as_str()).collect();
+            let names_c: Vec<&str> = coarse.1.iter().map(|b| b.name.as_str()).collect();
             if names_f != names_c {
-                fails.push(format!("the size bands of {} ({}) and {} ({}) are not the same", fine.label, names_f.join(" "), coarse.label, names_c.join(" ")));
+                fails.push(format!("the size bands of {} ({}) and {} ({}) are not the same", fine.0, names_f.join(" "), coarse.0, names_c.join(" ")));
                 continue;
             }
-            for (bf, bc) in fine.bands.iter().zip(&coarse.bands) {
+            for (bf, bc) in fine.1.iter().zip(coarse.1) {
                 let same_edges = (bf.from_m - bc.from_m).abs() <= 1e-6 * bf.from_m.abs().max(bc.from_m.abs()).max(1e-12)
                     && match (bf.to_m, bc.to_m) {
                         (Some(a), Some(b)) => (a - b).abs() <= 1e-6 * a.abs().max(b.abs()),
@@ -577,7 +611,7 @@ fn gate_similarity(levels: [&LevelInfo; 3], r_nom: [f64; 2], r_meas: Option<[f64
                         _ => false,
                     };
                 if !same_edges {
-                    fails.push(format!("band {} has other edges on {} and {}", bf.name, fine.label, coarse.label));
+                    fails.push(format!("band {} has other edges on {} and {}", bf.name, fine.0, coarse.0));
                     continue;
                 }
                 let (Some(mf), Some(mc)) = (bf.median_m, bc.median_m) else { continue };
@@ -591,8 +625,8 @@ fn gate_similarity(levels: [&LevelInfo; 3], r_nom: [f64; 2], r_meas: Option<[f64
                             "[IY-F542] the prism layer band (0..T) is {:+.1} % off the nominal ratio {:.3} between {} and {}: it is known not to follow size_factor exactly",
                             100.0 * dev,
                             r_nom[i],
-                            fine.label,
-                            coarse.label
+                            fine.0,
+                            coarse.0
                         ));
                     }
                     continue;
@@ -600,15 +634,15 @@ fn gate_similarity(levels: [&LevelInfo; 3], r_nom: [f64; 2], r_meas: Option<[f64
                 compared += 1;
                 if dev.abs() > worst {
                     worst = dev.abs();
-                    worst_what = format!("band {} between {} and {}", bf.name, fine.label, coarse.label);
+                    worst_what = format!("band {} between {} and {}", bf.name, fine.0, coarse.0);
                 }
                 if dev.abs() > tol {
                     fails.push(format!(
                         "the median cell size of band {} changes by {:.3} between {} and {} against the nominal ratio {:.3} ({:+.1} %)",
                         bf.name,
                         mc / mf,
-                        fine.label,
-                        coarse.label,
+                        fine.0,
+                        coarse.0,
                         r_nom[i],
                         100.0 * dev
                     ));
@@ -618,15 +652,23 @@ fn gate_similarity(levels: [&LevelInfo; 3], r_nom: [f64; 2], r_meas: Option<[f64
     }
     if !fails.is_empty() {
         let reason = if ratio_reason { "ratio_mismatch" } else { "bands_not_similar" };
-        return GateResult::fail(Gate::G3, reason, format!("the levels are not geometrically similar: {}", fails.join("; "))).with_warnings(warnings);
+        return GateResult::fail(Gate::G3, reason, format!("{scope}the levels are not geometrically similar: {}", fails.join("; "))).with_warnings(warnings);
     }
     if !any_bands || compared == 0 {
-        return GateResult::not_tested(Gate::G3, "no_size_bands", "the cell size by distance from the wall is not recorded (or no band outside the prism layer holds cells), so the similarity of the meshes cannot be checked")
+        return GateResult::not_tested(
+            Gate::G3,
+            "no_size_bands",
+            format!("{scope}the cell size by distance from the wall is not recorded (or no band outside the prism layer holds cells), so the similarity of the meshes cannot be checked"),
+        )
             .with_warnings(warnings);
     }
     GateResult::pass(
         Gate::G3,
-        format!("measured and nominal ratios agree and {compared} band comparisons are within {}; largest deviation {} ({worst_what})", pct(tol), pct(worst)),
+        format!(
+            "{scope}measured and nominal ratios agree and {compared} band comparisons are within {}; largest deviation {} ({worst_what})",
+            pct(tol),
+            pct(worst)
+        ),
     )
     .with_warnings(warnings)
 }
@@ -1012,9 +1054,11 @@ pub struct QuantityInput {
     pub samples: Vec<Sample>,
 }
 
-/// The G1 to G3 results of one triplet of levels (the same for every quantity).
+/// The G1 to G3 results of one triplet of levels (the same for every quantity of the mesh).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TripletFamily {
+    /// The Mach number whose mesh the measured ratio and the size bands come from (`None`: the single mesh of the run).
+    pub mach: Option<f64>,
     pub first_level: usize,
     pub labels: [String; 3],
     pub size_factors: [f64; 3],
@@ -1030,17 +1074,25 @@ pub struct Row {
     pub size_factors: [f64; 3],
 }
 
+/// The ratios and the gates of the levels for one mesh: the single mesh of the run, or the mesh of one Mach number.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MeshAssessment {
+    pub mach: Option<f64>,
+    pub ratios: Ratios,
+    /// G1 to G3 of every consecutive triplet of levels.
+    pub families: Vec<TripletFamily>,
+}
+
 /// The result of [`assess_study`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Assessment {
     pub criteria: GciCriteria,
     /// The levels, finest first.
     pub levels: Vec<LevelInfo>,
-    pub ratios: Ratios,
     /// G1 of the whole series (at least 3 distinct levels).
     pub levels_gate: GateResult,
-    /// G1 to G3 of every consecutive triplet of levels.
-    pub families: Vec<TripletFamily>,
+    /// One entry for the single mesh of the runs, or one per Mach number when the runs have one mesh per Mach number.
+    pub meshes: Vec<MeshAssessment>,
     pub rows: Vec<Row>,
 }
 
@@ -1062,13 +1114,37 @@ impl Assessment {
     }
 }
 
+/// The ratios and the gates of the levels (G1 to G3 of every consecutive triplet) for the mesh of `mach`.
+fn mesh_assessment(sorted: &[LevelInfo], mach: Option<f64>, c: &GciCriteria) -> (MeshAssessment, Vec<FamilyGates>) {
+    let ratios = pair_ratios(sorted, mach);
+    let t = sorted.len().saturating_sub(2);
+    let mut families = Vec::with_capacity(t);
+    let mut fam_gates = Vec::with_capacity(t);
+    for k in 0..t {
+        let three = [&sorted[k], &sorted[k + 1], &sorted[k + 2]];
+        let r_nom = [ratios.nominal[k], ratios.nominal[k + 1]];
+        let r_meas = ratios.measured.as_ref().map(|m| [m[k], m[k + 1]]);
+        let g1 = gate_levels(r_nom, r_meas, c);
+        let g2 = gate_same_problem(&three);
+        let g3 = gate_similarity(three, mach, r_nom, r_meas, c);
+        families.push(TripletFamily {
+            mach,
+            first_level: k,
+            labels: [three[0].label.clone(), three[1].label.clone(), three[2].label.clone()],
+            size_factors: [three[0].size_factor, three[1].size_factor, three[2].size_factor],
+            gates: vec![g1, g2.clone(), g3.clone()],
+        });
+        fam_gates.push(FamilyGates { g2, g3 });
+    }
+    (MeshAssessment { mach, ratios, families }, fam_gates)
+}
+
 /// Assesses the quantities over the levels. The levels may come in any order: they are sorted by `size_factor`, finest
 /// (smallest factor) first, and the samples of every quantity follow (`samples[i]` belongs to `levels[i]` of the argument).
 pub fn assess_study(levels: Vec<LevelInfo>, quantities: Vec<QuantityInput>, c: &GciCriteria) -> Assessment {
     let mut order: Vec<usize> = (0..levels.len()).collect();
     order.sort_by(|&a, &b| levels[a].size_factor.total_cmp(&levels[b].size_factor));
     let sorted: Vec<LevelInfo> = order.iter().map(|&i| levels[i].clone()).collect();
-    let ratios = pair_ratios(&sorted);
     // G1 of the series
     let distinct = {
         let mut v: Vec<f64> = sorted.iter().map(|l| l.size_factor).collect();
@@ -1084,33 +1160,33 @@ pub fn assess_study(levels: Vec<LevelInfo>, quantities: Vec<QuantityInput>, c: &
     } else {
         GateResult::pass(Gate::G1, format!("{} levels with distinct size_factor", sorted.len()))
     };
-    let t = sorted.len().saturating_sub(2);
-    let mut families = Vec::with_capacity(t);
-    let mut fam_gates: Vec<FamilyGates> = Vec::with_capacity(t);
-    for k in 0..t {
-        let three = [&sorted[k], &sorted[k + 1], &sorted[k + 2]];
-        let r_nom = [ratios.nominal[k], ratios.nominal[k + 1]];
-        let r_meas = ratios.measured.as_ref().map(|m| [m[k], m[k + 1]]);
-        let g1 = gate_levels(r_nom, r_meas, c);
-        let g2 = gate_same_problem(&three);
-        let g3 = gate_similarity(three, r_nom, r_meas, c);
-        families.push(TripletFamily {
-            first_level: k,
-            labels: [three[0].label.clone(), three[1].label.clone(), three[2].label.clone()],
-            size_factors: [three[0].size_factor, three[1].size_factor, three[2].size_factor],
-            gates: vec![g1, g2.clone(), g3.clone()],
-        });
-        fam_gates.push(FamilyGates { g2, g3 });
+    // The gates of the levels depend on the mesh: the single mesh of the run, or the mesh of the Mach number of a quantity.
+    let per_mach = sorted.iter().any(|l| l.has_mach_meshes());
+    let key_of = |mach: Option<f64>| mach.filter(|_| per_mach).map(|m| (m * 1e6).round() as i64);
+    let mut meshes: BTreeMap<Option<i64>, (MeshAssessment, Vec<FamilyGates>)> = BTreeMap::new();
+    if quantities.is_empty() {
+        match sorted.first() {
+            Some(first) if per_mach => {
+                for m in &first.mach_meshes {
+                    meshes.entry(key_of(Some(m.mach))).or_insert_with(|| mesh_assessment(&sorted, Some(m.mach), c));
+                }
+            }
+            _ => {
+                meshes.entry(None).or_insert_with(|| mesh_assessment(&sorted, None, c));
+            }
+        }
     }
     let mut rows = Vec::new();
     for q in quantities {
+        let mach = per_mach.then_some(q.key.mach);
+        let (m, fam_gates) = meshes.entry(key_of(mach)).or_insert_with(|| mesh_assessment(&sorted, mach, c));
         let samples: Vec<Sample> = order.iter().map(|&i| q.samples[i].clone()).collect();
-        for tr in assess_series(&samples, &ratios, &fam_gates, c) {
+        for tr in assess_series(&samples, &m.ratios, fam_gates, c) {
             let k = tr.first_level;
-            rows.push(Row { key: q.key.clone(), triplet: tr, labels: families[k].labels.clone(), size_factors: families[k].size_factors });
+            rows.push(Row { key: q.key.clone(), triplet: tr, labels: m.families[k].labels.clone(), size_factors: m.families[k].size_factors });
         }
     }
-    Assessment { criteria: c.clone(), levels: sorted, ratios, levels_gate, families, rows }
+    Assessment { criteria: c.clone(), levels: sorted, levels_gate, meshes: meshes.into_values().map(|(m, _)| m).collect(), rows }
 }
 
 #[cfg(test)]
@@ -1127,6 +1203,7 @@ mod tests {
             label: label.into(),
             size_factor: sf,
             cells,
+            mach_meshes: Vec::new(),
             bands: vec![
                 band("0.01L", 0.0, Some(0.01), 1.0e-3 * sf),
                 band("0.01L..0.1L", 0.01, Some(0.1), 6.0e-3 * sf),
@@ -1582,6 +1659,65 @@ mod tests {
         let f = sequence(5.0, 2.0, 1.7, 0.2, &[1.3, 1.6]);
         let e = estimate([f[0], f[1], f[2]], 1.3, 1.6, 1.25).unwrap();
         assert!((e.gci_coarse / (e.r21.powf(e.p) * e.gci_fine) - f[0] / f[1]).abs() < 1e-9);
+    }
+
+    /// The levels of `good_study` with one mesh per Mach number: the single mesh of the run (`cells`, `bands`) is made
+    /// useless on purpose, as the report of a run with one mesh per Mach number describes one of them only.
+    fn per_mach_levels(machs: &[f64]) -> Vec<LevelInfo> {
+        family(3, 1.4)
+            .into_iter()
+            .map(|mut l| {
+                l.mach_meshes = machs.iter().map(|&m| MachMesh { mach: m, cells: l.cells, bands: l.bands.clone() }).collect();
+                l.cells = 123;
+                l.bands = vec![band("0.01L", 0.0, Some(0.01), 1.0e-3)];
+                l
+            })
+            .collect()
+    }
+
+    fn at_mach(mut q: QuantityInput, mach: f64) -> QuantityInput {
+        q.key.mach = mach;
+        q
+    }
+
+    #[test]
+    fn the_mesh_of_the_mach_number_of_a_quantity_decides_the_similarity() {
+        let (_, q) = good_study(3);
+        let a = assess_study(per_mach_levels(&[2.0]), q.clone(), &GciCriteria::default());
+        let r = first_row(&a);
+        assert!(r.triplet.computed, "{}", r.triplet.status());
+        assert_eq!(a.meshes.len(), 1);
+        assert_eq!(a.meshes[0].mach, Some(2.0));
+        assert!(
+            a.meshes[0].ratios.measured.as_ref().is_some_and(|m| (m[0] - 1.4).abs() < 1e-3),
+            "measured ratios come from the Mach mesh, not from cells = 123"
+        );
+        // another Mach number has its own mesh: here the coarsest level is 15 % too fine in a band
+        let mut levels = per_mach_levels(&[2.0, 3.0]);
+        levels[2].mach_meshes[1].bands[1].median_m = Some(levels[2].mach_meshes[1].bands[1].median_m.unwrap() * 0.85);
+        let both = vec![q[0].clone(), at_mach(q[0].clone(), 3.0)];
+        let a = assess_study(levels.clone(), both, &GciCriteria::default());
+        assert_eq!(a.meshes.iter().map(|m| m.mach).collect::<Vec<_>>(), [Some(2.0), Some(3.0)]);
+        let (m2, m3) = (&a.rows[0], &a.rows[1]);
+        assert_eq!((m2.key.mach, m3.key.mach), (2.0, 3.0));
+        assert!(m2.triplet.computed, "{}", m2.triplet.status());
+        assert!(!m3.triplet.computed);
+        assert_eq!(m3.triplet.gate(Gate::G3).reason, "bands_not_similar");
+        assert!(m3.triplet.gate(Gate::G3).detail.starts_with("M 3: "), "{}", m3.triplet.gate(Gate::G3).detail);
+        // a Mach number without a mesh in a level cannot be judged
+        let a = assess_study(levels, vec![at_mach(q[0].clone(), 4.0)], &GciCriteria::default());
+        assert_eq!(first_row(&a).triplet.gate(Gate::G3).verdict, Verdict::NotTested);
+        assert!(first_row(&a).triplet.measured.is_none());
+    }
+
+    #[test]
+    fn a_level_without_a_mesh_per_mach_keeps_the_single_mesh() {
+        let (levels, q) = good_study(3);
+        assert!(levels.iter().all(|l| !l.has_mach_meshes()));
+        let a = assess_study(levels, vec![at_mach(q[0].clone(), 5.5)], &GciCriteria::default());
+        assert_eq!(a.meshes.len(), 1);
+        assert_eq!(a.meshes[0].mach, None);
+        assert!(first_row(&a).triplet.computed);
     }
 
     #[test]

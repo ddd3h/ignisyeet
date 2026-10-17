@@ -399,7 +399,7 @@ Basic Finner の層の外側の帯は、倍率の 4 % 以内である。層の�
 前の節の :math:`2^{-1/3}` ずつの倍率は比が 1.26 で、1.3 を下回るという警告（:ref:`IY-F540 <IY-F540>`）が出る。
 4 つ以上の段を渡すと、連続する 3 段ごとに求め、漸近範囲（:ref:`sec-cfd-gci`）も確かめる。
 
-読むのは、各段の出力先の ``cfd_cases.csv``、``cfd_report.json``、``aero_table.json`` と、作業ディレクトリのメッシュの統計（``mesh/mesh_stats.json``）、遠方境界の記録（``mesh/params.json``）、ケースごとの ``done.json`` と ``case.cfg`` である。
+読むのは、各段の出力先の ``cfd_cases.csv``、``cfd_report.json``、``aero_table.json`` と、作業ディレクトリのメッシュの統計（``mesh/mesh_stats.json``。Mach 数ごとにメッシュを作る実行では ``mesh-M<Mach 数>/mesh_stats.json``、または ``cfd_report.json`` の ``mach_meshes``）、遠方境界の記録（各メッシュの ``params.json``）、ケースごとの ``done.json`` と ``case.cfg`` である。
 作業ディレクトリを消した出力先では、反復の不確かさや遠方境界を確かめられず、その条件（G4、G2）は ``not_tested`` になって GCI は出ない。
 ``size_factor`` や収束の分類を記録しない版で作った出力先は、:ref:`IY-O045 <IY-O045>` で止まる。作り直す。
 

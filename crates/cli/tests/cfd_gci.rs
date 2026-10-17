@@ -25,6 +25,9 @@ struct Spec {
     mach_cfg: &'static str,
     /// RANS: per-marker axial coefficients, wall part in the table, and the slope and centre of pressure per Mach number.
     rans: bool,
+    /// One mesh per Mach number (`cfd/mesh-M2.000`, `mach_meshes` in the report); the top-level `mesh_stats` of the report then
+    /// describes a mesh that is not similar to the others on purpose.
+    per_mach: bool,
 }
 
 fn spec(i: i32) -> Spec {
@@ -39,6 +42,7 @@ fn spec(i: i32) -> Spec {
         with_size_factor: true,
         mach_cfg: "MACH_NUMBER= 2.000000",
         rans: false,
+        per_mach: false,
     }
 }
 
@@ -95,6 +99,16 @@ fn level_dir(root: &Path, name: &str, s: &Spec) -> PathBuf {
     if let Some(hash) = s.family_hash {
         report["family_hash"] = json!(hash);
     }
+    if s.per_mach {
+        report["mach_meshes"] = json!([{"mach": 2.0, "dir": "mesh-M2.000", "stats": stats}]);
+        // the report's own mesh_stats: the mesh of another Mach number, not similar across the levels
+        let mut other = json!({"nodes": 10, "cells": 123, "size_bands": [{"name": "0.01L", "from_m": 0.0, "to_m": 0.003, "cells": 1, "median_m": 1.0e-3}]});
+        if s.with_size_factor {
+            other["size_factor"] = json!(s.size_factor);
+        }
+        report["mesh_stats"] = other;
+        report["mesh_cells"] = json!(123);
+    }
     if s.rans {
         let part = |f0: f64, c: f64| law(f0, c, h);
         report["axial_breakdown"] = json!([
@@ -106,9 +120,10 @@ fn level_dir(root: &Path, name: &str, s: &Spec) -> PathBuf {
     write(&dir.join("cfd_report.json"), serde_json::to_string_pretty(&report).unwrap());
     write(&dir.join("aero_table.json"), json!({"ref_area": 7.0e-4, "ref_diameter": 0.03, "length": 0.3, "moment_ref": "nose_tip"}).to_string());
     let work = dir.join("cfd");
-    write(&work.join("mesh").join("mesh_stats.json"), stats.to_string());
+    let mesh_dir = if s.per_mach { "mesh-M2.000" } else { "mesh" };
+    write(&work.join(mesh_dir).join("mesh_stats.json"), stats.to_string());
     write(
-        &work.join("mesh").join("params.json"),
+        &work.join(mesh_dir).join("params.json"),
         json!({"farfield_radius": s.far_field_radius, "center_x": 0.15, "length": 0.3, "domain": "half", "kind": "cad", "symmetry": true}).to_string(),
     );
     for (case, alpha, cls, ca, cn_v, mom_v) in
@@ -214,7 +229,8 @@ fn a_similar_converged_family_gets_a_gci_for_every_quantity() {
     assert!(!results(&j).iter().any(|r| r["quantity"] != "ca_cfd" && r["case"].as_str().unwrap().contains("alpha 0")));
     // the family-level gates are in the JSON
     assert_eq!(j["gates"]["levels"]["verdict"], "pass");
-    assert_eq!(j["gates"]["triplets"][0]["gates"].as_array().unwrap().len(), 3);
+    assert_eq!(j["meshes"][0]["triplets"][0]["gates"].as_array().unwrap().len(), 3);
+    assert!(j["meshes"][0]["mach"].is_null() && j["meshes"].as_array().unwrap().len() == 1);
     // the CSV: one row per quantity and triplet with a verdict per gate
     let rows = std::fs::read_to_string(&csv).unwrap();
     let mut lines = rows.lines();
@@ -395,4 +411,72 @@ fn rans_axial_parts_the_total_and_the_table_quantities_per_mach() {
     assert_eq!(cna["computed"], false);
     assert!(cna["result"].as_str().unwrap().starts_with("not computed: G4"), "{cna}");
     assert!(cna["gates"][3]["detail"].as_str().unwrap().contains("limit_cycle"), "{cna}");
+}
+
+fn edit_json(path: &Path, f: impl Fn(&mut Value)) {
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    f(&mut v);
+    std::fs::write(path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+}
+
+/// Scales the band medians of a level's mesh of M 2 in the mesh directory and in the report.
+fn scale_bands(dir: &Path, factor: f64) {
+    let scale = |stats: &mut Value| {
+        for b in stats["size_bands"].as_array_mut().unwrap() {
+            let m = b["median_m"].as_f64().unwrap();
+            b["median_m"] = json!(m * factor);
+        }
+    };
+    edit_json(&dir.join("cfd").join("mesh-M2.000").join("mesh_stats.json"), scale);
+    edit_json(&dir.join("cfd_report.json"), |r| scale(&mut r["mach_meshes"][0]["stats"]));
+}
+
+#[test]
+fn one_mesh_per_mach_number_is_judged_on_the_mesh_of_its_mach_number() {
+    let td = TempDir::new("gci_permach");
+    let dirs = family(&td, |_, s| s.per_mach = true);
+    let paths: Vec<&Path> = dirs.iter().map(|d| d.as_path()).collect();
+    let js = td.join("gci.json");
+    // the top-level mesh_stats of the reports is not similar across the levels (and has other cell counts): it is not used
+    let o = run_with(&paths, &["--json", js.to_str().unwrap()]);
+    let (out, err) = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{out}\n{err}");
+    assert!(out.contains("1 Mach meshes") && out.contains("mesh of M 2"), "{out}");
+    assert!(out.contains("M 2: 1.400 1.400"), "the measured ratio comes from the cells of the mesh of M 2:\n{out}");
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
+    assert_eq!(j["meshes"][0]["mach"], 2.0);
+    let g3 = &find(&j, "cn", "alpha 4")["gates"][2];
+    assert_eq!(g3["verdict"], "pass", "{g3}");
+    assert!(g3["detail"].as_str().unwrap().starts_with("M 2: "), "{g3}");
+    // only the report: no mesh directories
+    for d in &dirs {
+        std::fs::remove_dir_all(d.join("cfd").join("mesh-M2.000")).unwrap();
+    }
+    let o = run_with(&paths, &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o).0);
+    // the report names the mesh directory and not the Mach number
+    for d in &dirs {
+        edit_json(&d.join("cfd_report.json"), |r| {
+            r["mach_meshes"][0].as_object_mut().unwrap().remove("mach");
+        });
+    }
+    let o = run_with(&paths, &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o).0);
+}
+
+#[test]
+fn a_mesh_of_one_mach_number_that_is_not_similar_fails_g3_for_that_mach_number() {
+    let td = TempDir::new("gci_permach_bad");
+    let dirs = family(&td, |_, s| s.per_mach = true);
+    // the coarsest level's mesh is 25 % finer than its size_factor says
+    scale_bands(&dirs[2], 0.75);
+    let js = td.join("gci.json");
+    let o = run_with(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>(), &["--json", js.to_str().unwrap()]);
+    let (out, _) = text(&o);
+    assert_eq!(o.status.code(), Some(3), "{out}");
+    assert!(out.contains("not computed: G3 similarity (bands_not_similar)"), "{out}");
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
+    let g3 = &find(&j, "cn", "alpha 4")["gates"][2];
+    assert_eq!(g3["verdict"], "fail");
+    assert!(g3["detail"].as_str().unwrap().starts_with("M 2: "), "{g3}");
 }

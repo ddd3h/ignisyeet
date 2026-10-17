@@ -36,8 +36,8 @@ use anyhow::{bail, Context, Result};
 use cfd::case::{CaseResult, CaseSpec};
 use cfd::convergence::{Classification, CoefficientEvidence};
 use cfd::gci::{
-    assess_study, Assessment, CaseState, Gate, GateResult, GciCriteria, Iterative, LevelBand, LevelInfo, ProblemFingerprint, QuantityInput, QuantityKey, Row,
-    Sample, CONDITIONAL_STATEMENT,
+    assess_study, Assessment, CaseState, Gate, GateResult, GciCriteria, Iterative, LevelBand, LevelInfo, MachMesh, ProblemFingerprint, QuantityInput,
+    QuantityKey, Row, Sample, CONDITIONAL_STATEMENT,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -255,32 +255,64 @@ fn bands_of(stats: &Value) -> Vec<LevelBand> {
         .collect()
 }
 
+fn mach_key(m: f64) -> i64 {
+    (m * 1e6).round() as i64
+}
+
+/// The Mach number of a mesh directory `mesh-M<mach>`.
+fn mach_of_mesh_dir(name: &str) -> Option<f64> {
+    name.rsplit('/').next()?.strip_prefix("mesh-M")?.parse::<f64>().ok().filter(|m| m.is_finite())
+}
+
+/// The Mach number of an entry of `mach_meshes` of the report: its `mach`, else the name of its mesh directory.
+fn entry_mach(e: &Value) -> Option<f64> {
+    json_f64(e, "mach").or_else(|| ["dir", "name", "mesh", "path"].iter().find_map(|k| e.get(*k).and_then(Value::as_str).and_then(mach_of_mesh_dir)))
+}
+
 fn read_level(dir: &Path) -> Result<Level> {
     let rows = read_cases(&dir.join(CASES_CSV))?;
     let report = read_json(&dir.join(REPORT_JSON))?;
     let sidecar = std::fs::read_to_string(dir.join("aero_table.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let workdir = find_workdir(dir);
-    // the mesh statistics: the mesh directory (they hold the bands), else the report
-    let mesh_stats_file = workdir
-        .as_ref()
-        .map(|w| w.join("mesh").join("mesh_stats.json"))
-        .filter(|p| p.exists())
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    // The mesh statistics: the files of the mesh directories (they hold the bands), else the report. A run with one mesh per Mach
+    // number (RANS) has `mesh-M<mach>/` directories and `mach_meshes` in the report, and its top-level `mesh_stats` describes one
+    // of them only; the single mesh of other runs is `mesh/`.
+    let read_stats = |p: PathBuf| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let single_file = workdir.as_ref().and_then(|w| read_stats(w.join("mesh").join("mesh_stats.json")));
     let from_report = report.get("mesh_stats").filter(|v| v.is_object()).cloned();
-    let with_factor = [mesh_stats_file.as_ref(), from_report.as_ref()].into_iter().flatten().find(|s| s.get("size_factor").and_then(Value::as_f64).is_some());
-    let Some(stats) = with_factor else {
+    let mut per_mach: BTreeMap<i64, (f64, Vec<Value>)> = BTreeMap::new();
+    if let Some(w) = &workdir {
+        for e in std::fs::read_dir(w).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let (Some(m), Some(st)) = (mach_of_mesh_dir(&name), read_stats(e.path().join("mesh_stats.json"))) {
+                per_mach.entry(mach_key(m)).or_insert((m, Vec::new())).1.push(st);
+            }
+        }
+    }
+    for e in report.get("mach_meshes").and_then(Value::as_array).into_iter().flatten() {
+        if let (Some(m), Some(st)) = (entry_mach(e), e.get("stats").filter(|v| v.is_object())) {
+            per_mach.entry(mach_key(m)).or_insert((m, Vec::new())).1.push(st.clone());
+        }
+    }
+    let all_stats: Vec<&Value> = per_mach.values().flat_map(|(_, v)| v.iter()).chain(single_file.iter()).chain(from_report.iter()).collect();
+    let Some(stats) = all_stats.iter().copied().find(|s| s.get("size_factor").and_then(Value::as_f64).is_some()) else {
         bail!(
-            "[IY-O045] cfd-gci: {} records no size_factor of the mesh (neither mesh/mesh_stats.json nor `mesh_stats` of {REPORT_JSON}): it was made before the refinement level was recorded; run `ignisyeet aero` again for this level",
+            "[IY-O045] cfd-gci: {} records no size_factor of the mesh (neither a mesh_stats.json of the mesh directories nor `mesh_stats` or `mach_meshes` of {REPORT_JSON}): it was made before the refinement level was recorded; run `ignisyeet aero` again for this level",
             dir.display()
         );
     };
     let size_factor = stats.get("size_factor").and_then(Value::as_f64).unwrap();
-    let cells = stats.get("cells").and_then(Value::as_u64).or_else(|| report.get("mesh_cells").and_then(Value::as_u64)).unwrap_or(0);
-    let mut bands = bands_of(stats);
-    if bands.is_empty() {
-        bands = [mesh_stats_file.as_ref(), from_report.as_ref()].into_iter().flatten().map(bands_of).find(|b| !b.is_empty()).unwrap_or_default();
-    }
+    let top: Vec<&Value> = single_file.iter().chain(from_report.iter()).collect();
+    let cells = top.iter().find_map(|s| s.get("cells").and_then(Value::as_u64)).or_else(|| report.get("mesh_cells").and_then(Value::as_u64)).unwrap_or(0);
+    let bands = top.iter().map(|s| bands_of(s)).find(|b| !b.is_empty()).unwrap_or_default();
+    let mach_meshes: Vec<MachMesh> = per_mach
+        .values()
+        .map(|(m, list)| MachMesh {
+            mach: *m,
+            cells: list.iter().find_map(|s| s.get("cells").and_then(Value::as_u64)).unwrap_or(0),
+            bands: list.iter().map(bands_of).find(|b| !b.is_empty()).unwrap_or_default(),
+        })
+        .collect();
     // the problem
     let cases: BTreeSet<String> = rows.iter().map(CaseRow::dir_name).collect();
     let far_field = workdir.as_ref().and_then(|w| {
@@ -307,7 +339,7 @@ fn read_level(dir: &Path) -> Result<Level> {
         solver_settings,
         descriptors: descriptor_text(&report, sidecar.as_ref()),
     };
-    let info = LevelInfo { label: dir.display().to_string(), size_factor, cells, bands, problem };
+    let info = LevelInfo { label: dir.display().to_string(), size_factor, cells, bands, mach_meshes, problem };
     Ok(Level { info, rows, workdir, report })
 }
 
@@ -352,10 +384,6 @@ fn sample(value: Option<f64>, state: CaseState, rel: Result<f64, String>) -> Sam
 
 fn key(q: &str, spec: &CaseSpec) -> QuantityKey {
     QuantityKey { quantity: q.into(), mach: spec.mach, alpha_deg: Some(spec.alpha_deg), beta_deg: spec.beta_deg, roll_hat: spec.roll_hat }
-}
-
-fn mach_key(m: f64) -> i64 {
-    (m * 1e6).round() as i64
 }
 
 /// Identity of a quantity across levels.
@@ -559,26 +587,45 @@ fn table_text(a: &Assessment) -> String {
     let mut s = String::new();
     s += &format!("Grid convergence index of {} levels (finest first)\n", a.levels.len());
     for (i, l) in a.levels.iter().enumerate() {
-        s += &format!("  L{}  size_factor {:<8} {:>12} cells  {}\n", i + 1, l.size_factor, l.cells, l.label);
+        let size = if l.has_mach_meshes() { format!("{} Mach meshes", l.mach_meshes.len()) } else { format!("{} cells", l.cells) };
+        s += &format!("  L{}  size_factor {:<8} {:>12}  {}\n", i + 1, l.size_factor, size, l.label);
     }
     let fmt_r = |v: &[f64]| v.iter().map(|r| format!("{r:.3}")).collect::<Vec<_>>().join(" ");
-    s += &format!("  refinement ratios: nominal {}", fmt_r(&a.ratios.nominal));
-    match &a.ratios.measured {
-        Some(m) => s += &format!(", measured {}\n", fmt_r(m)),
-        None => s += ", measured: cell counts not recorded\n",
+    let per_mach = a.meshes.iter().any(|m| m.mach.is_some());
+    if let Some(first) = a.meshes.first() {
+        s += &format!("  refinement ratios: nominal {}", fmt_r(&first.ratios.nominal));
+        if per_mach {
+            s += "; measured from the cell count of the mesh of each Mach number:\n";
+            for m in &a.meshes {
+                let r = m.ratios.measured.as_ref().map_or("cell counts not recorded".to_string(), |r| fmt_r(r));
+                s += &format!("    M {}: {r}\n", m.mach.unwrap_or(f64::NAN));
+            }
+        } else {
+            match &first.ratios.measured {
+                Some(m) => s += &format!(", measured {}\n", fmt_r(m)),
+                None => s += ", measured: cell counts not recorded\n",
+            }
+        }
     }
     s += "\nGates of the levels\n";
     if !a.levels_gate.passed() {
         s += &gate_line(&a.levels_gate);
         s += "\n";
     }
-    for f in &a.families {
-        if a.families.len() > 1 {
-            s += &format!(" triplet L{}-L{}\n", f.first_level + 1, f.first_level + 3);
-        }
-        for g in &f.gates {
-            s += &gate_line(g);
-            s += "\n";
+    let multi = a.meshes.iter().any(|m| m.families.len() > 1);
+    for (mi, m) in a.meshes.iter().enumerate() {
+        for f in &m.families {
+            if multi || per_mach {
+                s += &format!(" triplet L{}-L{}{}\n", f.first_level + 1, f.first_level + 3, m.mach.map_or(String::new(), |x| format!(", mesh of M {x}")));
+            }
+            for g in &f.gates {
+                // the same problem is the same for every mesh: say it once
+                if mi > 0 && g.gate == Gate::G2 {
+                    continue;
+                }
+                s += &gate_line(g);
+                s += "\n";
+            }
         }
     }
     if a.rows.is_empty() {
@@ -587,7 +634,6 @@ fn table_text(a: &Assessment) -> String {
         s += "\nQuantities (p: observed order, nominal/measured ratios; GCI_fine: the larger of the two, in percent of the finest-level value)\n";
         let mut lines: Vec<[String; 7]> =
             vec![["quantity".into(), "case".into(), "f1".into(), "p".into(), "f_ext".into(), "GCI_fine %".into(), "result".into()]];
-        let multi = a.families.len() > 1;
         for r in &a.rows {
             let t = &r.triplet;
             let p = |b: &cfd::gci::BasisResult| b.estimate.map_or("-".into(), |e| sig(e.p, 3));
@@ -634,7 +680,8 @@ fn table_text(a: &Assessment) -> String {
 /// The distinct warnings of all rows, a few per code.
 fn warning_lines(a: &Assessment) -> Vec<String> {
     let mut by_code: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut gate_warnings: Vec<&String> = a.families.iter().flat_map(|f| f.gates.iter().flat_map(|g| g.warnings.iter())).collect();
+    let mut gate_warnings: Vec<&String> =
+        a.meshes.iter().flat_map(|m| m.families.iter()).flat_map(|f| f.gates.iter().flat_map(|g| g.warnings.iter())).collect();
     gate_warnings.extend(a.rows.iter().flat_map(|r| r.triplet.warnings.iter()));
     for w in gate_warnings {
         let code = w.split(']').next().unwrap_or("").to_string();
@@ -808,11 +855,12 @@ fn json_value(a: &Assessment) -> Value {
         "method": "Celik, Ghia, Roache, Freitas, Coleman and Raad, J. Fluids Eng. 130 (2008) 078001; safety factor 1.25",
         "criteria": a.criteria,
         "levels": a.levels,
-        "ratios": a.ratios,
-        "gates": {
-            "levels": gate_json(&a.levels_gate),
-            "triplets": a.families.iter().map(|f| json!({"triplet": format!("L{}-L{}", f.first_level + 1, f.first_level + 3), "levels": f.labels, "size_factors": f.size_factors, "gates": f.gates.iter().map(gate_json).collect::<Vec<_>>()})).collect::<Vec<_>>(),
-        },
+        "gates": {"levels": gate_json(&a.levels_gate)},
+        "meshes": a.meshes.iter().map(|m| json!({
+            "mach": m.mach,
+            "ratios": m.ratios,
+            "triplets": m.families.iter().map(|f| json!({"triplet": format!("L{}-L{}", f.first_level + 1, f.first_level + 3), "levels": f.labels, "size_factors": f.size_factors, "gates": f.gates.iter().map(gate_json).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
         "summary": {"quantities": all, "computed": ok, "not_computed": all - ok, "all_computed": a.all_computed(), "rows": a.rows.len()},
         "results": rows,
     })

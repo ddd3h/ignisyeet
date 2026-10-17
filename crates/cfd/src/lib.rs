@@ -701,7 +701,7 @@ pub fn build_table_with_progress(
     };
     report.warnings.extend(asymmetry::warnings(
         &report.zero_angle,
-        geom.fins.as_ref().map(|f| (cfd.wall_size * cfd.size_factor, f.thickness)),
+        geom.fins.as_ref().map(|f| (cfd.level_wall_size(), f.thickness)),
         cfd.model == FlowModel::Rans,
     ));
     let solved_m = results.iter().filter(|r| r.result.is_some()).map(|r| r.spec.mach);

@@ -132,7 +132,7 @@ pub fn is_base_face(centroid_x: f64, planar: bool, normal_x: f64, length: f64, t
 
 /// The smallest mesh size of the unscaled mesh: a quarter of the smallest feature (so it gets [`FEATURE_CELLS`] cells
 /// across), at most `wall_size` and at least `wall_size / MIN_SIZE_DIVISOR`. On the level of `size_factor` it is this
-/// value times the factor ([`mesh::LevelSizes::scale`]).
+/// value times the factor ([`CfdOptions::level_length`]).
 pub fn min_size(smallest_feature: f64, wall_size: f64) -> f64 {
     let f = if smallest_feature.is_finite() && smallest_feature > 0.0 { smallest_feature / FEATURE_CELLS } else { wall_size };
     f.clamp(wall_size / MIN_SIZE_DIVISOR, wall_size)
@@ -631,8 +631,8 @@ pub struct FinRefine {
 pub fn fin_refine(opt: &CfdOptions, geom: &Geometry) -> Option<FinRefine> {
     let (profile, fins) = mesh::cad_description(geom);
     let f = fins?;
-    let sizes = mesh::LevelSizes::new(opt, Some(f.thickness), 0.0, CURVATURE_ELEMENTS);
-    (sizes.fin_size < sizes.wall_size).then_some(FinRefine { fin_size: sizes.fin_size, span: f.span, profile })
+    let fin_size = opt.level_fin_size(Some(f.thickness));
+    (fin_size < opt.level_wall_size()).then_some(FinRefine { fin_size, span: f.span, profile })
 }
 
 /// Everything `mesh_step.py` reads (`params.json`); the prepare mode uses the first group only.
@@ -1006,7 +1006,7 @@ pub fn ensure_mesh_step(
     }
     let feature = report.smallest_face_width;
     params.mode = "mesh".into();
-    params.min_size = mesh::LevelSizes::new(opt, None, 0.0, CURVATURE_ELEMENTS).scale(min_size(feature, opt.wall_size));
+    params.min_size = opt.level_length(min_size(feature, opt.wall_size));
     loop {
         // `apply` takes the quarter mesh (z_mirror_mesh) from the decision.
         let ropt = symmetry::apply(&symmetry_options(opt), &decision);
@@ -1397,10 +1397,7 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
         for feature in [1e-4, 0.01, f64::NAN] {
             let m = min_size(feature, w);
             assert!(m >= w / MIN_SIZE_DIVISOR && m <= w);
-            assert!(
-                (mesh::LevelSizes::new(&CfdOptions { wall_size: w, size_factor: 0.63, ..Default::default() }, None, 0.0, 24).scale(m) / (0.63 * m) - 1.0).abs()
-                    < 1e-15
-            );
+            assert!((CfdOptions { wall_size: w, size_factor: 0.63, ..Default::default() }.level_length(m) / (0.63 * m) - 1.0).abs() < 1e-15);
         }
         // The registration and detail thresholds are functions of the wall size of the options.
         assert_eq!(registration_threshold(w, 1.6), (2.0 * w).max(0.016));

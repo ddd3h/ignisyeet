@@ -164,20 +164,14 @@ impl LevelSizes {
     /// `fin_thickness`: thickness of the fins (`None` without fins), `farfield_radius`: radius \[m\] (the largest size is
     /// a tenth of it), `base_curvature`: elements per circle of the unscaled mesh.
     pub fn new(opt: &CfdOptions, fin_thickness: Option<f64>, farfield_radius: f64, base_curvature: usize) -> Self {
-        let f = opt.size_factor;
         Self {
-            size_factor: f,
-            wall_size: opt.wall_size * f,
-            fin_size: opt.fin_size_for(fin_thickness) * f,
-            max_size: farfield_radius / 10.0 * f,
-            growth: 1.0 + (BASE_GROWTH - 1.0) * f,
-            curvature_elements: scaled_curvature_elements(base_curvature, f),
+            size_factor: opt.size_factor,
+            wall_size: opt.level_wall_size(),
+            fin_size: opt.level_fin_size(fin_thickness),
+            max_size: opt.level_length(farfield_radius / 10.0),
+            growth: 1.0 + opt.level_length(BASE_GROWTH - 1.0),
+            curvature_elements: scaled_curvature_elements(base_curvature, opt.size_factor),
         }
-    }
-
-    /// A length of the unscaled mesh (for example the smallest size of the CAD import) on this level.
-    pub fn scale(&self, length: f64) -> f64 {
-        length * self.size_factor
     }
 }
 
@@ -221,7 +215,7 @@ pub fn first_height(yplus: f64, length: f64, atm: &Atmosphere, mach: f64) -> f64
 /// the largest solved Mach number (see [`first_height`]).
 pub fn wall_yplus(opt: &CfdOptions, length: f64, atm: &Atmosphere) -> f64 {
     let m = opt.machs.iter().copied().fold(0.0, f64::max);
-    first_height(opt.yplus * opt.size_factor, BL_YPLUS_STATION * length, atm, m) / first_height(1.0, length, atm, m)
+    first_height(opt.level_yplus(), BL_YPLUS_STATION * length, atm, m) / first_height(1.0, length, atm, m)
 }
 
 /// Prism boundary layer (RANS), `bl` in `params.json`.
@@ -281,14 +275,12 @@ fn layer_ratio(h1: f64, n: usize, thickness: f64) -> f64 {
 
 /// The prism layer of the level `factor` of a layer of first height `h1` and `thickness`: first height `factor h1`,
 /// growth ratio `BL_GROWTH^factor`, the same total thickness, the number of layers that follows from them and the
-/// growth ratio that makes exactly that many add up to the thickness. Returns (first height, layers, ratio, last layer
-/// height).
-fn scaled_layer(h1: f64, thickness: f64, factor: f64) -> (f64, usize, f64, f64) {
+/// growth ratio that makes exactly that many add up to the thickness. Returns (first height, layers, ratio).
+fn scaled_layer(h1: f64, thickness: f64, factor: f64) -> (f64, usize, f64) {
     let h = h1 * factor;
     let g = BL_GROWTH.powf(factor);
     let n = (((1.0 + thickness * (g - 1.0) / h).ln() / g.ln()).round() as usize).max(1);
-    let r = layer_ratio(h, n, thickness);
-    (h, n, r, h * r.powi(n as i32 - 1))
+    (h, n, layer_ratio(h, n, thickness))
 }
 
 /// Turbulent flat-plate boundary layer thickness `0.37 x Re_x^-0.2` at `x` for the freestream of `atm` at `mach`.
@@ -306,7 +298,8 @@ pub fn turbulent_delta(x: f64, atm: &Atmosphere, mach: f64) -> f64 {
 /// With `size_factor` other than 1 the layer of the unscaled mesh above gives the total thickness, which every level
 /// keeps (the layer reaches the same distance from the wall, so the tetrahedra above it start at the same place);
 /// the first height is multiplied by the factor and the growth ratio is raised to the power of the factor, so the
-/// layer count follows from them; the size of the tetrahedra at the layer top ([`BlParams::top_size`]), the
+/// layer count follows from them. The size of the tetrahedra at the layer top ([`BlParams::top_size`]) is the factor
+/// times that of the unscaled mesh (not the last layer of the scaled one, which only approximates the factor), and the
 /// fan and the corner smoothing follow the scaled `wall_size`.
 pub fn bl_params(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere) -> BlParams {
     let m_max = opt.machs.iter().copied().fold(0.0, f64::max);
@@ -319,9 +312,10 @@ pub fn bl_params(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere) -> BlParam
         layers -= 1;
         thickness = h1 * (BL_GROWTH.powi(layers as i32) - 1.0) / (BL_GROWTH - 1.0);
     }
-    let (h1, layers, ratio, last) =
-        if opt.size_factor == 1.0 { (h1, layers, BL_GROWTH, h1 * BL_GROWTH.powi(layers as i32 - 1)) } else { scaled_layer(h1, thickness, opt.size_factor) };
-    let wall_size = LevelSizes::new(opt, None, 0.0, CURVATURE_ELEMENTS).wall_size;
+    // The size of the tetrahedra above the unscaled layer.
+    let top_size = opt.level_length(opt.wall_size.min(h1 * BL_GROWTH.powi(layers as i32 - 1)));
+    let (h1, layers, ratio) = if opt.size_factor == 1.0 { (h1, layers, BL_GROWTH) } else { scaled_layer(h1, thickness, opt.size_factor) };
+    let wall_size = opt.level_wall_size();
     let mut next: Option<Box<BlParams>> = None;
     for &(smoothing, junction) in BL_ATTEMPTS.iter().rev() {
         next = Some(Box::new(BlParams {
@@ -335,7 +329,7 @@ pub fn bl_params(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere) -> BlParam
             junction,
             fan: BL_FAN,
             base_thickness: thickness.min(BL_BASE_FRACTION * geom.base_radius),
-            top_size: wall_size.min(last),
+            top_size,
             retry: next,
         }));
     }
@@ -1184,8 +1178,12 @@ mod tests {
                 // The layers add up to the thickness with that ratio.
                 let sum = l.first_height * (l.ratio.powi(l.layers as i32) - 1.0) / (l.ratio - 1.0);
                 assert!((sum / l.thickness - 1.0).abs() < 1e-9, "{w} {f}");
-                // The tetrahedra above start at about f times the unscaled size; the base cap is geometry.
-                assert!((l.top_size / (f * b.top_size) - 1.0).abs() < 0.12, "{w} {f}: {} vs {}", l.top_size, f * b.top_size);
+                // The tetrahedra above start at f times the unscaled size (the last layer of the scaled layer is only about
+                // f times the last layer of the unscaled one); the base cap is geometry.
+                assert!((l.top_size / (f * b.top_size) - 1.0).abs() < 1e-12, "{w} {f}: {} vs {}", l.top_size, f * b.top_size);
+                let last = l.first_height * l.ratio.powi(l.layers as i32 - 1);
+                let last_1 = b.first_height * b.ratio.powi(b.layers as i32 - 1);
+                assert!((last / (f * last_1) - 1.0).abs() < 0.1, "{w} {f}");
                 assert_eq!(l.base_thickness, b.base_thickness);
                 assert_eq!(l.corner_smoothing, (2.0 * l.thickness / (f * w)).round() as usize);
                 // Each level keeps the retry chain of the unscaled layer.

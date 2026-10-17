@@ -2406,16 +2406,16 @@ IY-C138
 
 メッセージ::
 
-    error[IY-C138]: aero.cfd.size_factor = <value> is outside 0.2 to 3: it multiplies every mesh length, so 0.5 is twice as fine in every direction
+    error[IY-C138]: aero.cfd.size_factor = <value> is outside <lowest> to <highest> for model = "<model>": it multiplies every mesh length, so 0.5 is twice as fine in every direction
 
 意味
-    メッシュの細かさの倍率が 0.2 から 3 の範囲の外にある。
+    メッシュの細かさの倍率が、モデルで決まる範囲の外にある。範囲は 0.2 以上で、上限は Euler が 5、RANS が 3 である。
 
 主な原因
-    極端に細かい（小さい）値や粗い（大きい）値を書いた。NaN や 0 以下の値も範囲の外である。
+    極端に細かい（小さい）値や粗い（大きい）値を書いた。RANS では 3 を超える値も範囲の外である。NaN や 0 以下の値も範囲の外である。
 
 対処
-    0.2 以上 3 以下にする。さらに細かくするときは ``wall_size`` を小さくする。
+    範囲に収める。さらに細かくするときは ``wall_size`` を小さくする。
 
 関連
     :ref:`sec-cfd-size-factor`

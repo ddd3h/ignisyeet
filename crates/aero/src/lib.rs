@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke)
 pub mod atmosphere;
 pub mod model;
+pub mod quality;
 pub mod table;
 #[cfg(test)]
 #[path = "../../../testutil/tmp.rs"]

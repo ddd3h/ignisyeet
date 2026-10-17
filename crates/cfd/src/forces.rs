@@ -278,6 +278,123 @@ pub fn hybrid_axial(flow: FlowModel, fin_edges_in_cfd: bool, base_from_cfd: bool
     ((ca_cfd + add_on * k).max(0.0), (ca_cfd + add_off * k).max(0.0))
 }
 
+/// The axial force coefficient of one table node split into its CFD part and every empirical increment.
+///
+/// All parts are in the units of the table (positive aft) and already multiplied by the model's `axial_alpha_factor`,
+/// so that
+///
+/// ```text
+/// ca_off = ca_cfd + friction + base + fin_edges + fin_te_base + boattail + extra + roughness + floor_off
+/// ca_on  = ca_cfd + friction + base + fin_edges + fin_te_base + boattail + extra + roughness - nozzle_removed + floor_on
+/// ```
+///
+/// where `floor_*` is 0 unless a negative sum was set to zero (the table never holds a negative axial force). `ca_on` / `ca_off` are exactly what [`hybrid_axial`]
+/// returns for the same arguments (this type is computed from it).
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AxialTerms {
+    /// The axial coefficient of the CFD case(s), interpolated to the node (before any addition).
+    pub ca_cfd: f64,
+    /// Skin friction of the Barrowman build-up (Euler only: the RANS wall carries it).
+    pub friction: f64,
+    /// Base drag of the model (power off); not present when the base comes from CFD.
+    pub base: f64,
+    /// Fin leading and trailing edge drag of the model (not present when the CFD wall holds the real fin edges).
+    pub fin_edges: f64,
+    /// Base drag of the trailing-edge faces of fins that end flush with the base.
+    pub fin_te_base: f64,
+    pub boattail: f64,
+    /// `rocket.extra_cd`.
+    pub extra: f64,
+    /// Skin friction of the configured surface roughness over the smooth RANS wall.
+    pub roughness: f64,
+    /// Drag of the base area that the motor nozzle occupies: removed from the power-off value to give power on.
+    pub nozzle_removed: f64,
+    pub floor_off: f64,
+    pub floor_on: f64,
+    pub ca_on: f64,
+    pub ca_off: f64,
+}
+
+/// The parts of the axial force at one (Mach, angle of attack) of a table.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AxialRow {
+    pub mach: f64,
+    /// Axisymmetric table: the total angle of attack. General table: alpha at zero sideslip.
+    pub alpha_deg: f64,
+    pub terms: AxialTerms,
+}
+
+impl AxialRow {
+    /// Header of `aero_drag_cfd.csv`.
+    pub const CSV_HEADER: &'static str =
+        "mach,alpha_deg,ca_cfd,friction,base,fin_edges,fin_te_base,boattail,extra,roughness,nozzle_removed,floor_off,floor_on,ca_off,ca_on";
+
+    /// One line of `aero_drag_cfd.csv`; the numbers are written in the shortest form that reads back to the same value, so
+    /// the parts add up to `ca_off` and `ca_on` as the table does.
+    pub fn csv_line(&self) -> String {
+        let t = &self.terms;
+        let v = [
+            t.ca_cfd,
+            t.friction,
+            t.base,
+            t.fin_edges,
+            t.fin_te_base,
+            t.boattail,
+            t.extra,
+            t.roughness,
+            t.nozzle_removed,
+            t.floor_off,
+            t.floor_on,
+            t.ca_off,
+            t.ca_on,
+        ];
+        let mut line = format!("{},{}", self.mach, self.alpha_deg);
+        for x in v {
+            line += &format!(",{x:e}");
+        }
+        line
+    }
+}
+
+/// [`hybrid_axial`] with the parts of its result (see [`AxialTerms`]).
+#[allow(clippy::too_many_arguments)]
+pub fn axial_terms(flow: FlowModel, fin_edges_in_cfd: bool, base_from_cfd: bool, model: &AeroModel, mach: f64, alpha_rad: f64, ca_cfd: f64) -> AxialTerms {
+    let k = axial_alpha_factor(alpha_rad);
+    let (on, off) = (model.cd0(mach, true), model.cd0(mach, false));
+    let rough = roughness_increment(model, mach);
+    let (ca_on, ca_off) = hybrid_axial(flow, fin_edges_in_cfd, base_from_cfd, model, mach, alpha_rad, ca_cfd);
+    let mut s = AxialTerms { ca_cfd, ca_on, ca_off, ..Default::default() };
+    match flow {
+        FlowModel::Euler => {
+            s.friction = off.friction * k;
+            s.base = off.base * k;
+            s.fin_edges = if fin_edges_in_cfd { 0.0 } else { off.fins * k };
+            s.fin_te_base = fin_te_base_increment(model, mach, fin_edges_in_cfd) * k;
+            s.boattail = off.boattail * k;
+            s.extra = off.extra * k;
+        }
+        FlowModel::Rans if base_from_cfd => {
+            s.fin_edges = fin_edge_increment(model, mach, fin_edges_in_cfd) * k;
+            s.roughness = rough * k;
+            s.extra = off.extra * k;
+        }
+        FlowModel::Rans => {
+            s.base = off.base * k;
+            s.extra = off.extra * k;
+            s.roughness = rough * k;
+            s.fin_edges = fin_edge_increment(model, mach, fin_edges_in_cfd) * k;
+            s.fin_te_base = fin_te_base_increment(model, mach, fin_edges_in_cfd) * k;
+        }
+    }
+    let parts = s.friction + s.base + s.fin_edges + s.fin_te_base + s.boattail + s.extra + s.roughness;
+    s.floor_off = ca_off - (ca_cfd + parts);
+    // Power on differs from power off by the nozzle-occupied part of the base term only.
+    s.nozzle_removed = (off.base - on.base).max(0.0) * k;
+    s.floor_on = ca_on - (ca_cfd + parts - s.nozzle_removed);
+    s
+}
+
 /// Skin-friction increment of the configured equivalent sand roughness over a smooth wall at `mach`: the Barrowman
 /// rough-minus-smooth friction drag (same wetted area, Reynolds number and compressibility corrections). The RANS
 /// wall is smooth, so this is a model correction on top of the smooth-wall CFD friction. 0 for zero roughness.
@@ -403,6 +520,43 @@ mod tests {
     fn model(nozzle: f64) -> AeroModel {
         let g = extract(&SampleRocket::default().mesh(), &ExtractOptions::default()).unwrap();
         AeroModel::new(g, AeroOptions { nozzle_exit_area: nozzle, extra_cd: 0.02, ..Default::default() })
+    }
+
+    #[test]
+    fn axial_terms_parts_add_up_to_the_hybrid_axial_totals() {
+        for nozzle in [0.0, 0.002] {
+            let m = model(nozzle);
+            for flow in [FlowModel::Euler, FlowModel::Rans] {
+                for (fin_edges_in_cfd, base_from_cfd) in [(false, false), (true, false), (false, true), (true, true)] {
+                    for mach in [0.05, 0.3, 0.9, 1.1, 2.0, 3.0] {
+                        for alpha_deg in [0.0, 4.0, 20.0, 60.0] {
+                            let a = f64::to_radians(alpha_deg);
+                            let s = axial_terms(flow, fin_edges_in_cfd, base_from_cfd, &m, mach, a, 0.21);
+                            let (on, off) = hybrid_axial(flow, fin_edges_in_cfd, base_from_cfd, &m, mach, a, 0.21);
+                            // The totals are exactly those of hybrid_axial.
+                            assert_eq!((s.ca_on, s.ca_off), (on, off));
+                            let parts = s.ca_cfd + s.friction + s.base + s.fin_edges + s.fin_te_base + s.boattail + s.extra + s.roughness;
+                            let ctx = format!("{flow:?} edges {fin_edges_in_cfd} base {base_from_cfd} M {mach} a {alpha_deg} nozzle {nozzle}");
+                            assert!((parts - off).abs() < 1e-12 && s.floor_off.abs() < 1e-12, "{ctx}: {s:?}");
+                            assert!((parts - s.nozzle_removed - on).abs() < 1e-12 && s.floor_on.abs() < 1e-12, "{ctx}: {s:?}");
+                            assert!(s.nozzle_removed >= 0.0 && (nozzle > 0.0 || s.nozzle_removed == 0.0), "{ctx}");
+                            // Euler adds the friction, RANS never does; RANS with the base from CFD adds no model base.
+                            assert_eq!(s.friction > 0.0, flow == FlowModel::Euler, "{ctx}");
+                            assert!(!(flow == FlowModel::Rans && base_from_cfd) || s.base == 0.0, "{ctx}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn axial_terms_records_the_zero_floor() {
+        // A strongly negative CFD axial force is brought to zero by the table; the floor carries the difference.
+        let m = model(0.0);
+        let s = axial_terms(FlowModel::Euler, false, false, &m, 0.3, 0.0, -5.0);
+        assert_eq!((s.ca_on, s.ca_off), (0.0, 0.0));
+        assert!(s.floor_off > 0.0 && (s.ca_cfd + s.friction + s.base + s.fin_edges + s.boattail + s.extra + s.floor_off).abs() < 1e-12, "{s:?}");
     }
 
     /// SU2's moment about the origin: M = r x F, y component (Fx z - Fz x), normalised by q S L.

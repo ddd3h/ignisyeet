@@ -880,3 +880,25 @@ IY-A501
 関連
     :ref:`page-reference-aero-table-format`
 
+.. _IY-A502:
+
+IY-A502
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-A502]: <path>: the quality map of the sidecar is ignored, <reason>; the table is used without it (its quality is unknown)
+
+意味
+    空力表のサイドカー JSON にある ``quality`` が、表の格子と合わないか、読めない形式だったので無視した。係数は ``quality`` に依存しないので、表は使える。ただし品質は不明の扱いになり、収束していないノードの使用などの報告は出ない。
+
+主な原因
+    表の格子を作り直したのに ``quality`` を更新していない。手で編集した。
+
+対処
+    ``quality`` を削除するか、表を ``ignisyeet aero`` で作り直す。
+
+関連
+    :ref:`sec-aero-quality`

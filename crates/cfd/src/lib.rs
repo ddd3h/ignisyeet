@@ -23,6 +23,7 @@ pub mod gci;
 pub mod general;
 pub mod history;
 pub mod mesh;
+pub mod quality;
 pub mod runner;
 pub mod size_bands;
 pub mod step_mesh;
@@ -197,6 +198,10 @@ pub struct CfdReport {
     /// Barrowman friction and base values. Empty for Euler.
     #[serde(default)]
     pub axial_breakdown: Vec<forces::AxialReportEntry>,
+    /// The CFD axial coefficient and every empirical increment of the table nodes (for `aero_drag_cfd.csv`, see
+    /// [`forces::AxialRow`]); not part of `cfd_report.json`.
+    #[serde(skip)]
+    pub axial: Vec<forces::AxialRow>,
 }
 
 /// Message of the missing-tools error.
@@ -616,6 +621,40 @@ pub fn rans_first_heights(geom: &Geometry, cfd: &CfdOptions, aero: &AeroOptions)
         .collect()
 }
 
+/// How the CFD part of the table was made: solver, flow model, mesh and the cases by convergence status.
+///
+/// `size_factor` is the refinement factor of the mesh and `wall_size` the element size at the wall on that level. `stats`
+/// are the statistics of the mesh the report describes (the one mesh of Euler, the largest-Mach mesh of RANS) and
+/// `mach_meshes` the mesh of every Mach number of a RANS run (empty for Euler), all of which are recorded.
+fn cfd_provenance(
+    cfd: &CfdOptions,
+    tools: &tools::ToolReport,
+    stats: &mesh::MeshStats,
+    mach_meshes: &[MachMesh],
+    results: &[runner::CaseOutcome],
+) -> aero::quality::CfdProvenance {
+    let opts = serde_json::to_value(cfd).unwrap_or_default();
+    let rans = cfd.model == FlowModel::Rans;
+    aero::quality::CfdProvenance {
+        solver: "SU2".into(),
+        solver_version: tools.su2.version.clone(),
+        model: format!("{:?}", cfd.model).to_lowercase(),
+        turbulence_model: rans.then(|| "Spalart-Allmaras (SA-neg, FT2)".to_string()),
+        surface: opts.get("surface").and_then(|v| v.as_str()).unwrap_or("panel_mesh").to_string(),
+        mesh: aero::quality::MeshProvenance {
+            size_factor: Some(cfd.size_factor),
+            wall_size: Some(cfd.level_wall_size()),
+            cells: Some(stats.cells as u64),
+            nodes: Some(stats.nodes as u64),
+            per_mach: mach_meshes
+                .iter()
+                .map(|m| aero::quality::MachMeshProvenance { mach: m.mach, mesh_hash: m.mesh_hash.clone(), cells: m.cells as u64, nodes: m.nodes as u64 })
+                .collect(),
+        },
+        cases: quality::case_counts(results.iter().map(|r| (r.result.is_none(), quality::convergence_of(r.convergence().status)))),
+    }
+}
+
 /// Builds the aerodynamic table with SU2: surface, mesh, case runner, table fill.
 ///
 /// `raw` is the STL in metres, needed for `surface = "stl"` and `surface = "step"` (the registration reference).
@@ -787,7 +826,10 @@ pub fn build_table_with_progress(
             );
         }
     }
-    let tab = if cfd.general_table() {
+    let results_raw = quality::raw_cases(&results);
+    let ranks: Vec<u8> = results_raw.iter().map(quality::RawCase::rank).collect();
+    let records: (aero::quality::QualityMap, aero::quality::ComputedHull);
+    let mut tab = if cfd.general_table() {
         let points: Vec<general::SolvedPoint6> = results
             .iter()
             .filter(|r| base_cfd(r))
@@ -818,6 +860,14 @@ pub fn build_table_with_progress(
         };
         let (tab, fill) = general::build_general(&inp).map_err(first_error)?;
         runner::write_cases_csv(&out_dir.join("cfd_cases.csv"), &results, &[], AlphaMode::Single)?;
+        let usable: Vec<f64> = fill.slopes.iter().map(|s| s.mach).collect();
+        let cols = quality::general_columns(&results_raw, &usable, shape);
+        // The cases a node depends on, measured through the builder.
+        let mt = general::model_table(&inp);
+        let build = |p: &[general::SolvedPoint6]| general::build_general_with(&inp.with_points(p), Some(&mt)).ok().map(|r| r.0);
+        let status = quality::dependence(&tab, &points, &ranks, quality::POINT6_COMPONENTS, &quality::perturb_point6, &build);
+        records = quality::general_map(&tab.meta.machs, &tab.meta.alphas_deg, &tab.meta.betas_deg, &cols, &status);
+        report.axial = fill.axial.clone();
         report.table_kind = "general".into();
         report.filled = fill.filled.iter().map(|f| (f.0, f.1)).collect();
         report.cfd_region = Some(fill.region);
@@ -828,15 +878,27 @@ pub fn build_table_with_progress(
         report.fin_cant_ref_deg = cant_ref;
         tab
     } else {
-        let points: Vec<table::SolvedPoint> = results
+        let raw_points: Vec<table::SolvedPoint> = results
             .iter()
             .filter(|r| base_cfd(r))
             .map(|r| table::SolvedPoint { mach: r.spec.mach, alpha_deg: r.spec.alpha_deg, coeffs: r.result.as_ref().map(|x| x.coeffs) })
             .collect();
-        let (points, asymmetry) = table::apply_alpha_mode(&points, cfd.alpha_mode);
-        let (tab, fill) = table::build_from_points_roll(&points, &model, cfd.model, hash, extrapolation, &clp, base_from_cfd, cfd.surface_is_user_shape())
+        let (points, asymmetry) = table::apply_alpha_mode(&raw_points, cfd.alpha_mode);
+        let (tab, mut fill) = table::build_from_points_roll(&points, &model, cfd.model, hash, extrapolation, &clp, base_from_cfd, cfd.surface_is_user_shape())
             .map_err(first_error)?;
         runner::write_cases_csv(&out_dir.join("cfd_cases.csv"), &results, &points, cfd.alpha_mode)?;
+        let usable: Vec<f64> = fill.slopes.iter().map(|s| s.0).collect();
+        let cols = quality::axisym_columns(&points, &usable);
+        // The cases a node depends on, measured through the builder (the alpha mode included).
+        let build = |p: &[table::SolvedPoint]| {
+            let (p, _) = table::apply_alpha_mode(p, cfd.alpha_mode);
+            table::build_from_points_roll(&p, &model, cfd.model, String::new(), extrapolation, &clp, base_from_cfd, cfd.surface_is_user_shape())
+                .ok()
+                .map(|r| r.0)
+        };
+        let status = quality::dependence(&tab, &raw_points, &ranks, quality::POINT_COMPONENTS, &quality::perturb_point, &build);
+        records = quality::axisym_map(&tab.meta.machs, &tab.meta.alphas_deg, &cols, &status);
+        report.axial = std::mem::take(&mut fill.axial);
         report.table_kind = "axisymmetric".into();
         report.filled = fill.filled;
         report.asymmetry = asymmetry;
@@ -846,6 +908,13 @@ pub fn build_table_with_progress(
         report.fin_cant_ref_deg = tab.meta.fin_cant_ref_deg;
         tab
     };
+    tab.meta.quality = Some(records.0);
+    tab.meta.computed_hull = Some(records.1);
+    tab.meta.provenance = Some(aero::quality::Provenance {
+        method: "cfd".into(),
+        cfd: Some(cfd_provenance(cfd, &tools, &mesh.stats, &report.mach_meshes, &results)),
+        ..Default::default()
+    });
     report.warnings.extend(asymmetry::warnings(
         &report.zero_angle,
         geom.fins.as_ref().map(|f| (cfd.level_wall_size(), f.thickness)),
@@ -883,6 +952,59 @@ mod tests {
     /// [`plan_resources_with`] without a detected memory limit (thread tests independent of the machine).
     fn plan(o: &CfdOptions, b: &ResourceBudget, cells: usize, n: usize) -> RunPlan {
         plan_resources_with(o, b, cells, 0, n, None)
+    }
+
+    #[test]
+    fn provenance_names_the_solver_the_model_the_mesh_and_the_cases() {
+        let tool = |name, v: Option<&str>| tools::ToolInfo { name, path: None, version: v.map(str::to_string), problem: None };
+        let report = tools::ToolReport {
+            prefix: None,
+            su2: tool("SU2_CFD", Some("SU2 v8.3.0 \"Harrier\"")),
+            mpi: tool("mpirun", None),
+            gmsh: tool("gmsh", None),
+            manifold: tool("manifold3d", None),
+        };
+        let stats = mesh::MeshStats { cells: 1_415_504, nodes: 302_867, ..Default::default() };
+        let mut opt = CfdOptions { wall_size: 0.002, ..Default::default() };
+        let p = cfd_provenance(&opt, &report, &stats, &[], &[]);
+        assert_eq!((p.solver.as_str(), p.solver_version.as_deref()), ("SU2", Some("SU2 v8.3.0 \"Harrier\"")));
+        assert_eq!((p.model.as_str(), p.turbulence_model.as_deref(), p.surface.as_str()), ("euler", None, "panel_mesh"));
+        assert_eq!((p.mesh.wall_size, p.mesh.cells, p.mesh.nodes), (Some(0.002), Some(1_415_504), Some(302_867)));
+        assert_eq!(p.mesh.size_factor, Some(1.0), "the default level is recorded, not left out");
+        // On another level the record holds the factor and the wall size of that level.
+        let fine = CfdOptions { wall_size: 0.002, size_factor: 0.5, ..Default::default() };
+        let q = cfd_provenance(&fine, &report, &stats, &[], &[]);
+        assert_eq!((q.mesh.size_factor, q.mesh.wall_size), (Some(0.5), Some(0.001)));
+        assert_eq!(p.cases, aero::quality::CaseCounts::default());
+        opt.model = FlowModel::Rans;
+        opt.surface = config::SurfaceKind::Step;
+        let p = cfd_provenance(&opt, &report, &stats, &[], &[]);
+        assert_eq!((p.model.as_str(), p.surface.as_str()), ("rans", "step"));
+        assert!(p.turbulence_model.as_deref().is_some_and(|m| m.starts_with("Spalart-Allmaras")));
+        assert!(p.mesh.per_mach.is_empty(), "no per-Mach meshes were given");
+        // A RANS run has one mesh per Mach number: every one is recorded (Mach, hash, cells, nodes), the largest-Mach mesh
+        // stays in the single-mesh fields.
+        let mm = |mach: f64, hash: &str, cells: usize, nodes: usize| MachMesh {
+            mach,
+            mesh_hash: hash.into(),
+            cells,
+            nodes,
+            cached: false,
+            stats: mesh::MeshStats { cells, nodes, ..Default::default() },
+        };
+        let meshes = [mm(1.832, "a1", 1_265_515, 533_985), mm(2.375, "b2", 1_310_510, 549_118), mm(3.147, "c3", 1_349_315, 562_900)];
+        let p = cfd_provenance(&opt, &report, &mesh::MeshStats { cells: 1_349_315, nodes: 562_900, ..Default::default() }, &meshes, &[]);
+        assert_eq!((p.mesh.cells, p.mesh.nodes), (Some(1_349_315), Some(562_900)));
+        assert_eq!(p.mesh.per_mach.len(), 3);
+        assert_eq!(
+            (p.mesh.per_mach[1].mach, p.mesh.per_mach[1].mesh_hash.as_str(), p.mesh.per_mach[1].cells, p.mesh.per_mach[1].nodes),
+            (2.375, "b2", 1_310_510, 549_118)
+        );
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(json["mesh"]["per_mach"][2], serde_json::json!({"mach": 3.147, "mesh_hash": "c3", "cells": 1_349_315, "nodes": 562_900}));
+        // Euler: the record has no per-Mach list at all.
+        let euler = cfd_provenance(&CfdOptions { wall_size: 0.002, ..Default::default() }, &report, &stats, &[], &[]);
+        assert!(serde_json::to_value(&euler).unwrap()["mesh"].get("per_mach").is_none());
     }
 
     #[test]

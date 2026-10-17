@@ -11,7 +11,8 @@
 //! place, so an interrupted run never leaves a broken table behind. Numbers are written in the
 //! shortest exponent form that reads back to the same `f64`.
 //!
-//! Two kinds share one file format (version 4, recorded in the JSON sidecar):
+//! Two kinds share one file format (version 5, recorded in the JSON sidecar; the CSV columns are those of
+//! version 4, version 5 adds optional records to the sidecar only, see [`crate::quality`]):
 //!
 //! * **Axisymmetric**: (Mach, total angle of attack) grid with the normal force, axial force,
 //!   centre of pressure and CG-independent damping sums of a body of revolution, the roll
@@ -28,6 +29,7 @@
 //! and Magnus columns) or 18 (without `cmpa`).
 
 use crate::model::{axial_alpha_factor, AeroModel};
+use crate::quality::{code_origin_rank, code_status_rank, ComputedHull, Convergence, NodeQuality, Origin, Provenance, QualityMap, Q_SIGNIFICANCE};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -35,16 +37,234 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+/// Whether a lookup is counted in the statistics, and the dynamic pressure it carries.
+#[derive(Debug, Clone, Copy)]
+enum Rec {
+    /// Not counted (static-margin lookups, the expansion of a table).
+    No,
+    /// Counted, without a dynamic pressure.
+    Yes,
+    /// Counted with the dynamic pressure \[Pa\] of the flight state.
+    Q(f64),
+}
+
+impl Rec {
+    fn on(self) -> bool {
+        !matches!(self, Rec::No)
+    }
+
+    fn q(self) -> Option<f64> {
+        match self {
+            Rec::Q(q) => Some(q),
+            _ => None,
+        }
+    }
+}
+
 /// Counters of lookups outside the tabulated range (shared by all clones of a table).
 #[derive(Debug, Default)]
 struct RangeCounters {
-    lookups: AtomicU64,
+    /// The per-lookup counts, spread over shards so that the threads of a dispersion study do not contend for one cache line.
+    shards: [Shard; SHARDS],
     mach_below: AtomicU64,
     mach_above: AtomicU64,
     angle_beyond: AtomicU64,
     /// Largest requested Mach and |alpha| [deg] as non-negative f64 bit patterns (monotone in the bits).
     max_mach: AtomicU64,
     max_abs_alpha_deg: AtomicU64,
+    /// Smallest Mach requested over all lookups of a table with a quality map.
+    min_mach: MinBits,
+    /// Largest dynamic pressure [Pa] given with a lookup (bits), overall and of the lookups of each origin and status class.
+    q_max: AtomicU64,
+    q_by_origin: [AtomicU64; 5],
+    q_by_status: [AtomicU64; 7],
+    /// Extents of the lookups that used extrapolated nodes, nodes of an unconverged case and nodes of a case of
+    /// unknown convergence ([`ExtentCounters`]).
+    extrapolated: ExtentCounters,
+    empirical: ExtentCounters,
+    unconverged: ExtentCounters,
+    unverified: ExtentCounters,
+}
+
+/// The counts of the lookups of the threads that map to one shard.
+#[derive(Debug, Default)]
+#[repr(align(128))]
+struct Shard {
+    lookups: AtomicU64,
+    /// Lookups by the doubtful-most origin ([`Origin::rank`]) and convergence status (rank, 0: none) among the nodes
+    /// the interpolation used; only tables with a quality map count.
+    by_origin: [AtomicU64; 5],
+    by_status: [AtomicU64; 7],
+}
+
+const SHARDS: usize = 32;
+
+/// The shard of the calling thread.
+fn shard_index() -> usize {
+    use std::cell::Cell;
+    use std::sync::atomic::AtomicUsize;
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static ID: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+    ID.with(|c| match c.get() {
+        Some(i) => i,
+        None => {
+            let i = NEXT.fetch_add(1, Ordering::Relaxed) % SHARDS;
+            c.set(Some(i));
+            i
+        }
+    })
+}
+
+/// Raises `a` to `v` when it is lower (a read first: the shared cache line stays unmodified once the extreme is found).
+fn raise(a: &AtomicU64, v: u64) {
+    if a.load(Ordering::Relaxed) < v {
+        a.fetch_max(v, Ordering::Relaxed);
+    }
+}
+
+/// Lowers `a` to `v` when it is higher.
+fn lower(a: &AtomicU64, v: u64) {
+    if a.load(Ordering::Relaxed) > v {
+        a.fetch_min(v, Ordering::Relaxed);
+    }
+}
+
+/// Mach and angle extent of a class of lookups (non-negative f64 bit patterns).
+#[derive(Debug)]
+struct ExtentCounters {
+    mach_min: AtomicU64,
+    mach_max: AtomicU64,
+    alpha_max: AtomicU64,
+}
+
+impl Default for ExtentCounters {
+    fn default() -> Self {
+        Self { mach_min: AtomicU64::new(UNSET), mach_max: AtomicU64::new(0), alpha_max: AtomicU64::new(0) }
+    }
+}
+
+const UNSET: u64 = u64::MAX;
+
+/// A non-negative f64 bit pattern that starts unset (`u64::MAX`).
+#[derive(Debug)]
+struct MinBits(AtomicU64);
+
+impl Default for MinBits {
+    fn default() -> Self {
+        Self(AtomicU64::new(UNSET))
+    }
+}
+
+/// A node whose interpolation weight is below this is not part of the stencil of a lookup.
+const STENCIL_EPS: f64 = 1e-9;
+
+impl ExtentCounters {
+    fn add(&self, m: f64, alpha_deg: f64) {
+        if m.is_finite() {
+            lower(&self.mach_min, m.max(0.0).to_bits());
+            raise(&self.mach_max, m.max(0.0).to_bits());
+        }
+        if alpha_deg.is_finite() {
+            raise(&self.alpha_max, alpha_deg.abs().to_bits());
+        }
+    }
+
+    fn reset(&self) {
+        self.mach_min.store(UNSET, Ordering::Relaxed);
+        self.mach_max.store(0, Ordering::Relaxed);
+        self.alpha_max.store(0, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self, lookups: u64, q_max: f64) -> Extent {
+        let min = self.mach_min.load(Ordering::Relaxed);
+        Extent {
+            lookups,
+            q_max,
+            mach_min: if min == UNSET { f64::NAN } else { f64::from_bits(min) },
+            mach_max: if lookups == 0 { f64::NAN } else { f64::from_bits(self.mach_max.load(Ordering::Relaxed)) },
+            alpha_max_deg: if lookups == 0 { f64::NAN } else { f64::from_bits(self.alpha_max.load(Ordering::Relaxed)) },
+        }
+    }
+}
+
+/// A class of lookups and the Mach and angle range they covered.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Extent {
+    pub lookups: u64,
+    /// Largest dynamic pressure [Pa] among the lookups of the class (0: none was given, see [`AeroTable::lookup_q`]).
+    pub q_max: f64,
+    /// NaN when there were no lookups of the class.
+    pub mach_min: f64,
+    pub mach_max: f64,
+    /// Largest |total angle of attack| \[deg\].
+    pub alpha_max_deg: f64,
+}
+
+/// Snapshot of what the lookups of a flight (or of all runs of a dispersion study) used, by the quality map of the
+/// table ([`AeroTable::quality_stats`]).
+///
+/// A lookup interpolates between the nodes around the requested point; it is classified by the doubtful-most node
+/// among those with a non-zero weight: by origin ([`Origin`]) and by the worst convergence status of the CFD cases
+/// behind them. The two classifications are independent: every lookup is in exactly one `by_origin` class and one
+/// `by_status` class.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QualityStats {
+    /// The table has a quality map (without one nothing is counted).
+    pub known: bool,
+    /// Lookups counted (all recorded lookups of a table with a map).
+    pub lookups: u64,
+    /// Indexed by [`Origin::rank`].
+    pub by_origin: [u64; 5],
+    /// Index 0: no CFD case behind the nodes; index `r`: worst status of rank `r` ([`Convergence::rank`]).
+    pub by_status: [u64; 7],
+    /// Largest dynamic pressure [Pa] of the lookups of each class (same indices; 0: none given).
+    pub q_by_origin: [f64; 5],
+    pub q_by_status: [f64; 7],
+    /// Mach and angle range of all lookups.
+    pub all: Extent,
+    /// Lookups that used extrapolated nodes (the Mach number was outside the computed range).
+    pub extrapolated: Extent,
+    /// Lookups whose doubtful-most node was empirical (above the highest computed angle); informational.
+    pub empirical: Extent,
+    /// Lookups that used nodes of a case known not to be converged.
+    pub unconverged: Extent,
+    /// Lookups that used nodes of a case of unknown convergence (and of no case known not to be converged).
+    pub unverified: Extent,
+}
+
+impl QualityStats {
+    /// The largest dynamic pressure [Pa] among the lookups of a class as a fraction of that of all lookups; `None` when
+    /// the class has no lookups or no dynamic pressure was given.
+    pub fn q_fraction(&self, class: &Extent) -> Option<f64> {
+        (class.lookups > 0 && self.all.q_max > 0.0).then(|| class.q_max / self.all.q_max)
+    }
+
+    /// Whether a class of lookups matters: it has lookups and, when dynamic pressures were given, it reached at least
+    /// [`Q_SIGNIFICANCE`] of the maximum (see there). Without dynamic pressures every lookup counts.
+    pub fn is_significant(&self, class: &Extent) -> bool {
+        class.lookups > 0 && self.q_fraction(class).is_none_or(|f| f >= Q_SIGNIFICANCE)
+    }
+
+    /// Largest dynamic pressure [Pa] among the lookups of the origin class `o`.
+    pub fn q_of_origin(&self, o: Origin) -> f64 {
+        self.q_by_origin[o.rank() as usize]
+    }
+
+    /// Largest dynamic pressure [Pa] among the lookups of the worst-status class `c`.
+    pub fn q_of_status(&self, c: Convergence) -> f64 {
+        self.q_by_status[c.rank() as usize]
+    }
+
+    /// Lookups of the worst-status class `c`.
+    pub fn status(&self, c: Convergence) -> u64 {
+        self.by_status[c.rank() as usize]
+    }
+
+    pub fn origin(&self, o: Origin) -> u64 {
+        self.by_origin[o.rank() as usize]
+    }
 }
 
 /// Snapshot of the out-of-range lookup statistics of an [`AeroTable`].
@@ -83,8 +303,9 @@ pub enum Extrapolation {
     Clamp,
 }
 
-/// Current table file format.
-pub const FORMAT_VERSION: u32 = 4;
+/// Current table file format. Version 5 adds the optional sidecar records `provenance`, `computed_hull` and
+/// `quality` ([`crate::quality`]); the CSV columns are those of version 4.
+pub const FORMAT_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -139,6 +360,15 @@ pub struct TableMeta {
     /// this is 4 or not recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fin_count: Option<usize>,
+    /// How the table was made (None: not recorded, e.g. an external table).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::quality::lenient")]
+    pub provenance: Option<Provenance>,
+    /// The Mach, angle and sideslip ranges that CFD cases cover (None: not recorded).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::quality::lenient")]
+    pub computed_hull: Option<ComputedHull>,
+    /// Origin of every node of the grid (None: not recorded, the quality of the table is unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<QualityMap>,
 }
 
 fn validate_axis(name: &str, axis: &[f64]) -> Result<()> {
@@ -215,6 +445,9 @@ impl Default for TableMeta {
             extrapolation: Extrapolation::Linear,
             fin_roll_deg: 0.0,
             fin_count: None,
+            provenance: None,
+            computed_hull: None,
+            quality: None,
         }
     }
 }
@@ -346,6 +579,8 @@ pub struct AeroTable {
     counters: Arc<RangeCounters>,
     /// False for a table loaded from a file without the lag and Magnus columns.
     lag_columns: bool,
+    /// Why the quality map of the sidecar was dropped when the table was loaded.
+    quality_dropped: Option<String>,
 }
 
 /// Unit vector of the vehicle velocity relative to the air in body axes for alpha and beta \[rad\]:
@@ -469,7 +704,7 @@ impl AeroTable {
             fin_count: Some(g.fins.as_ref().map_or(0, |f| f.count)),
             ..Default::default()
         };
-        Self { meta, data: TableData::Axisymmetric(data), counters: Default::default(), lag_columns: true }
+        Self { meta, data: TableData::Axisymmetric(data), counters: Default::default(), lag_columns: true, quality_dropped: None }
     }
 
     /// Axisymmetric table from an arbitrary function of (Mach, alpha \[deg\]); used for tests and custom data.
@@ -484,7 +719,7 @@ impl AeroTable {
             }
         }
         let meta = TableMeta { kind: TableKind::Axisymmetric, format_version: FORMAT_VERSION, ..meta };
-        Self { meta, data: TableData::Axisymmetric(data), counters: Default::default(), lag_columns: true }
+        Self { meta, data: TableData::Axisymmetric(data), counters: Default::default(), lag_columns: true, quality_dropped: None }
     }
 
     /// General table from a function of (Mach, alpha \[deg\], beta \[deg\]) on `meta`'s grid.
@@ -498,7 +733,7 @@ impl AeroTable {
             }
         }
         let meta = TableMeta { kind: TableKind::General, format_version: FORMAT_VERSION, ..meta };
-        Self { meta, data: TableData::General(data), counters: Default::default(), lag_columns: true }
+        Self { meta, data: TableData::General(data), counters: Default::default(), lag_columns: true, quality_dropped: None }
     }
 
     pub fn kind(&self) -> TableKind {
@@ -511,17 +746,43 @@ impl AeroTable {
         if self.meta.kind == TableKind::General {
             return self.clone();
         }
-        let meta = TableMeta { alphas_deg, betas_deg, ..self.meta.clone() };
+        let meta = TableMeta { alphas_deg, betas_deg, quality: None, ..self.meta.clone() };
         let (d, cant, roll) = (self.meta.ref_diameter, self.meta.fin_cant_ref_deg.to_radians(), self.meta.fin_roll_deg.to_radians());
+        // Every node takes the quality of the axisymmetric stencil at its total angle: the doubtful-most node.
+        let quality = self.quality_codes().map(|_| {
+            let mut nodes = Vec::with_capacity(meta.machs.len() * meta.alphas_deg.len() * meta.betas_deg.len());
+            for &m in &meta.machs {
+                for &a in &meta.alphas_deg {
+                    for &b in &meta.betas_deg {
+                        let [u, v, w] = airspeed_direction(a.to_radians(), b.to_radians());
+                        let total = v.hypot(w).atan2(u);
+                        let eff = total.min(std::f64::consts::PI - total);
+                        let (o, st) = self.stencil_at(m, eff.to_degrees()).unwrap_or((0, 0));
+                        nodes.push(NodeQuality::new(Origin::from_rank(o).unwrap_or(Origin::Model), Convergence::from_rank(st)));
+                    }
+                }
+            }
+            QualityMap::from_nodes(nodes)
+        });
         let mut g = AeroTable::general_from_fn(meta, |m, a, b| {
             let (ar, br) = (a.to_radians(), b.to_radians());
             let [u, v, w] = airspeed_direction(ar, br);
             let total = v.hypot(w).atan2(u);
             let eff = total.min(std::f64::consts::PI - total);
-            expand_axisymmetric(&self.cl4_for_fins(self.lookup(m, eff)), ar, br, d, cant, roll)
+            expand_axisymmetric(&self.cl4_for_fins(self.lookup_rec(m, eff, Rec::No)), ar, br, d, cant, roll)
         });
         g.lag_columns = self.lag_columns;
+        g.meta.quality = quality;
         g
+    }
+
+    /// [`stencil`](Self::stencil) of the axisymmetric lookup at Mach `m` and total angle `alpha_deg`.
+    fn stencil_at(&self, m: f64, alpha_deg: f64) -> Option<(u8, u8)> {
+        let clamp = self.meta.extrapolation == Extrapolation::Clamp;
+        let (i, tm) = locate(&self.meta.machs, m, true);
+        let (j, ta) = locate(&self.meta.alphas_deg, alpha_deg, clamp);
+        let (i1, j1) = ((i + 1).min(self.meta.machs.len() - 1), (j + 1).min(self.meta.alphas_deg.len() - 1));
+        self.stencil(&[(i, i1, tm), (j, j1, ta)])
     }
 
     /// Writes the table as CSV plus a JSON sidecar next to it.
@@ -692,9 +953,23 @@ impl AeroTable {
             bail!("[IY-A050] aero table {} has {found} rows but its metadata declares {n_expected} grid points", csv_path.display());
         }
         meta.format_version = FORMAT_VERSION;
+        // The quality map describes the grid node by node; one that does not match is dropped (the coefficients
+        // do not depend on it), and the reason is kept for the caller to report.
+        let mut quality_dropped = None;
+        if let Some(q) = &meta.quality {
+            let why = match q.problem() {
+                Some(p) => Some(format!("it is malformed ({p})")),
+                None if q.len() != n_expected => Some(format!("it covers {} nodes but the grid has {n_expected}", q.len())),
+                None => None,
+            };
+            if let Some(why) = why {
+                quality_dropped = Some(format!("{}: the quality map of the sidecar is ignored, {why}", json_path.display()));
+                meta.quality = None;
+            }
+        }
         // The lag columns are there from version 3 (axisymmetric) / the 18-column general set on.
         let lag_columns = header.len() >= widths[1];
-        Ok(Self { meta, data, counters: Default::default(), lag_columns })
+        Ok(Self { meta, data, counters: Default::default(), lag_columns, quality_dropped })
     }
 
     /// False for a table loaded from a file without the lag and Magnus columns (an older column
@@ -795,7 +1070,7 @@ impl AeroTable {
     pub fn out_of_range_stats(&self) -> OutOfRangeStats {
         let c = &self.counters;
         OutOfRangeStats {
-            lookups: c.lookups.load(Ordering::Relaxed),
+            lookups: c.shards.iter().map(|sh| sh.lookups.load(Ordering::Relaxed)).sum(),
             mach_below: c.mach_below.load(Ordering::Relaxed),
             mach_above: c.mach_above.load(Ordering::Relaxed),
             angle_beyond: c.angle_beyond.load(Ordering::Relaxed),
@@ -804,17 +1079,143 @@ impl AeroTable {
         }
     }
 
-    /// Resets the out-of-range lookup statistics.
+    /// Resets the out-of-range lookup statistics and the quality statistics ([`quality_stats`](Self::quality_stats)).
     pub fn reset_out_of_range_stats(&self) {
         let c = &self.counters;
-        for a in [&c.lookups, &c.mach_below, &c.mach_above, &c.angle_beyond, &c.max_mach, &c.max_abs_alpha_deg] {
+        for a in [&c.mach_below, &c.mach_above, &c.angle_beyond, &c.max_mach, &c.max_abs_alpha_deg] {
             a.store(0, Ordering::Relaxed);
+        }
+        for sh in &c.shards {
+            for a in std::iter::once(&sh.lookups).chain(sh.by_origin.iter()).chain(sh.by_status.iter()) {
+                a.store(0, Ordering::Relaxed);
+            }
+        }
+        c.min_mach.0.store(UNSET, Ordering::Relaxed);
+        for a in std::iter::once(&c.q_max).chain(c.q_by_origin.iter()).chain(c.q_by_status.iter()) {
+            a.store(0, Ordering::Relaxed);
+        }
+        for e in [&c.extrapolated, &c.empirical, &c.unconverged, &c.unverified] {
+            e.reset();
         }
     }
 
-    fn record(&self, m: f64, alpha_deg: f64, angle_out: bool) {
+    /// The quality map of the table when it matches the grid.
+    fn quality_codes(&self) -> Option<&[u8]> {
+        let codes = self.meta.quality.as_ref()?.codes();
+        (codes.len() == self.rows()).then_some(codes)
+    }
+
+    /// Snapshot of what the recorded lookups used, by the quality map ([`QualityStats`]). Without a quality map
+    /// (`known` false) nothing is classified. All clones of a table share the statistics.
+    pub fn quality_stats(&self) -> QualityStats {
         let c = &self.counters;
-        c.lookups.fetch_add(1, Ordering::Relaxed);
+        let load = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        let by_origin: [u64; 5] = std::array::from_fn(|k| c.shards.iter().map(|sh| load(&sh.by_origin[k])).sum());
+        let by_status: [u64; 7] = std::array::from_fn(|k| c.shards.iter().map(|sh| load(&sh.by_status[k])).sum());
+        let lookups: u64 = by_origin.iter().sum();
+        let unconverged: u64 = by_status[Convergence::Unfinished.rank() as usize..].iter().sum();
+        let min = load(&c.min_mach.0);
+        let q = |a: &AtomicU64| f64::from_bits(load(a));
+        let q_by_origin: [f64; 5] = std::array::from_fn(|k| q(&c.q_by_origin[k]));
+        let q_by_status: [f64; 7] = std::array::from_fn(|k| q(&c.q_by_status[k]));
+        let all = Extent {
+            lookups,
+            q_max: q(&c.q_max),
+            mach_min: if min == UNSET { f64::NAN } else { f64::from_bits(min) },
+            mach_max: if lookups == 0 { f64::NAN } else { f64::from_bits(load(&c.max_mach)) },
+            alpha_max_deg: if lookups == 0 { f64::NAN } else { f64::from_bits(load(&c.max_abs_alpha_deg)) },
+        };
+        QualityStats {
+            known: self.quality_codes().is_some(),
+            lookups,
+            by_origin,
+            by_status,
+            q_by_origin,
+            q_by_status,
+            all,
+            extrapolated: c.extrapolated.snapshot(by_origin[Origin::Extrapolated.rank() as usize], q_by_origin[Origin::Extrapolated.rank() as usize]),
+            empirical: c.empirical.snapshot(by_origin[Origin::Empirical.rank() as usize], q_by_origin[Origin::Empirical.rank() as usize]),
+            unconverged: c.unconverged.snapshot(unconverged, q_by_status[Convergence::Unfinished.rank() as usize..].iter().copied().fold(0.0, f64::max)),
+            unverified: c.unverified.snapshot(by_status[Convergence::Unknown.rank() as usize], q_by_status[Convergence::Unknown.rank() as usize]),
+        }
+    }
+
+    /// Records the quality map of the table (one node quality per grid node in row order). A map of the wrong
+    /// length is not used by the lookups.
+    pub fn set_quality(&mut self, map: QualityMap) {
+        self.meta.quality = Some(map);
+    }
+
+    /// Marks every node of the table as coming from a component model (Barrowman, panel method).
+    pub fn set_model_quality(&mut self) {
+        let n = self.rows();
+        self.meta.quality = Some(QualityMap::uniform(Origin::Model, n));
+    }
+
+    /// Why the quality map read with the table was dropped (None when there was none or it is in use).
+    pub fn quality_problem(&self) -> Option<&str> {
+        self.quality_dropped.as_deref()
+    }
+
+    /// The doubtful-most origin rank and status rank among the nodes of the interpolation stencil; `None` for a
+    /// table without a quality map. `axes[k] = (lower index, upper index, fraction)`; a node whose weight is zero
+    /// is not part of the stencil.
+    fn stencil(&self, axes: &[(usize, usize, f64)]) -> Option<(u8, u8)> {
+        let codes = self.quality_codes()?;
+        let used = |lower: bool, t: f64| if lower { (1.0 - t).abs() > STENCIL_EPS } else { t.abs() > STENCIL_EPS };
+        let dims = [self.meta.machs.len(), self.meta.alphas_deg.len(), self.meta.betas_deg.len().max(1)];
+        let (mut o, mut st) = (0u8, 0u8);
+        let mut visit = |idx: [usize; 3]| {
+            let n = (idx[0] * dims[1] + idx[1]) * dims[2] + idx[2];
+            if let Some(&c) = codes.get(n) {
+                o = o.max(code_origin_rank(c));
+                st = st.max(code_status_rank(c));
+            }
+        };
+        let get = |k: usize| axes.get(k).copied().unwrap_or((0, 0, 0.0));
+        let (a0, a1, a2) = (get(0), get(1), get(2));
+        for (i, wi) in [(a0.0, used(true, a0.2)), (a0.1, used(false, a0.2))] {
+            for (j, wj) in [(a1.0, used(true, a1.2)), (a1.1, used(false, a1.2))] {
+                for (k, wk) in [(a2.0, used(true, a2.2)), (a2.1, used(false, a2.2))] {
+                    if wi && wj && wk {
+                        visit([i, j, k]);
+                    }
+                }
+            }
+        }
+        Some((o, st))
+    }
+
+    fn record(&self, m: f64, alpha_deg: f64, angle_out: bool, stencil: Option<(u8, u8)>, q: Option<f64>) {
+        let c = &self.counters;
+        let shard = &c.shards[shard_index()];
+        let q_bits = q.filter(|q| q.is_finite() && *q > 0.0).map(f64::to_bits);
+        if let Some(b) = q_bits {
+            raise(&c.q_max, b);
+        }
+        if let Some((origin, status)) = stencil {
+            if let Some(b) = q_bits {
+                raise(&c.q_by_origin[origin as usize], b);
+                raise(&c.q_by_status[status as usize], b);
+            }
+            if origin == Origin::Empirical.rank() {
+                c.empirical.add(m, alpha_deg);
+            }
+            shard.by_origin[origin as usize].fetch_add(1, Ordering::Relaxed);
+            shard.by_status[status as usize].fetch_add(1, Ordering::Relaxed);
+            if m.is_finite() {
+                lower(&c.min_mach.0, m.max(0.0).to_bits());
+            }
+            if origin == Origin::Extrapolated.rank() {
+                c.extrapolated.add(m, alpha_deg);
+            }
+            if status >= Convergence::Unfinished.rank() {
+                c.unconverged.add(m, alpha_deg);
+            } else if status == Convergence::Unknown.rank() {
+                c.unverified.add(m, alpha_deg);
+            }
+        }
+        shard.lookups.fetch_add(1, Ordering::Relaxed);
         let (lo, hi) = (self.meta.machs.first().copied().unwrap_or(0.0), self.meta.machs.last().copied().unwrap_or(0.0));
         if m < lo - 1e-9 {
             c.mach_below.fetch_add(1, Ordering::Relaxed);
@@ -825,11 +1226,11 @@ impl AeroTable {
             c.angle_beyond.fetch_add(1, Ordering::Relaxed);
         }
         if m.is_finite() && m > 0.0 {
-            c.max_mach.fetch_max(m.to_bits(), Ordering::Relaxed);
+            raise(&c.max_mach, m.to_bits());
         }
         let a = alpha_deg.abs();
         if a.is_finite() && a > 0.0 {
-            c.max_abs_alpha_deg.fetch_max(a.to_bits(), Ordering::Relaxed);
+            raise(&c.max_abs_alpha_deg, a.to_bits());
         }
     }
 
@@ -853,11 +1254,18 @@ impl AeroTable {
     ///
     /// Panics for a general table; use [`lookup6`](Self::lookup6).
     pub fn lookup(&self, m: f64, alpha: f64) -> AeroCoeffs {
-        self.lookup_rec(m, alpha, true)
+        self.lookup_rec(m, alpha, Rec::Yes)
     }
 
-    /// [`lookup`](Self::lookup); counts the lookup in the range statistics only when `rec` is set.
-    fn lookup_rec(&self, m: f64, alpha: f64, rec: bool) -> AeroCoeffs {
+    /// [`lookup`](Self::lookup) of a flight state with the dynamic pressure `q` \[Pa\]: the quality statistics also keep
+    /// the largest `q` of each class of lookups, so that a finding counts only where the aerodynamics matter
+    /// ([`Q_SIGNIFICANCE`]).
+    pub fn lookup_q(&self, m: f64, alpha: f64, q: f64) -> AeroCoeffs {
+        self.lookup_rec(m, alpha, Rec::Q(q))
+    }
+
+    /// [`lookup`](Self::lookup); counts the lookup in the range statistics only when `rec` says so.
+    fn lookup_rec(&self, m: f64, alpha: f64, rec: Rec) -> AeroCoeffs {
         let TableData::Axisymmetric(data) = &self.data else { panic!("lookup() on a general aero table") };
         let clamp = self.meta.extrapolation == Extrapolation::Clamp;
         let (i, tm) = locate(&self.meta.machs, m, true);
@@ -891,8 +1299,9 @@ impl AeroTable {
         let mut out = interp(ta);
         let extrapolated = !(0.0..=1.0).contains(&ta);
         let beyond = outside(&self.meta.alphas_deg, alpha_deg);
-        if rec {
-            self.record(m, alpha_deg, beyond);
+        if rec.on() {
+            let stencil = self.stencil(&[(i, i1, tm), (j, j1, ta)]);
+            self.record(m, alpha_deg, beyond, stencil, rec.q());
         }
         if extrapolated {
             let edge = interp(ta.clamp(0.0, 1.0));
@@ -942,11 +1351,16 @@ impl AeroTable {
     /// positive); axisymmetric tables are expanded from the total angle (see
     /// [`expand_axisymmetric`]).
     pub fn lookup6(&self, m: f64, alpha: f64, beta: f64) -> Coeffs6 {
-        self.lookup6_rec(m, alpha, beta, true)
+        self.lookup6_rec(m, alpha, beta, Rec::Yes)
     }
 
-    /// [`lookup6`](Self::lookup6); counts the lookup in the range statistics only when `rec` is set.
-    fn lookup6_rec(&self, m: f64, alpha: f64, beta: f64, rec: bool) -> Coeffs6 {
+    /// [`lookup6`](Self::lookup6) of a flight state with the dynamic pressure `q` \[Pa\], see [`lookup_q`](Self::lookup_q).
+    pub fn lookup6_q(&self, m: f64, alpha: f64, beta: f64, q: f64) -> Coeffs6 {
+        self.lookup6_rec(m, alpha, beta, Rec::Q(q))
+    }
+
+    /// [`lookup6`](Self::lookup6); counts the lookup in the range statistics only when `rec` says so.
+    fn lookup6_rec(&self, m: f64, alpha: f64, beta: f64, rec: Rec) -> Coeffs6 {
         let data = match &self.data {
             TableData::General(d) => d,
             TableData::Axisymmetric(_) => {
@@ -970,16 +1384,19 @@ impl AeroTable {
         let (j, ta) = locate(&self.meta.alphas_deg, alpha.to_degrees(), clamp);
         let (k, tb) = locate(&self.meta.betas_deg, beta.to_degrees(), clamp);
         let extrapolated = !(0.0..=1.0).contains(&ta) || !(0.0..=1.0).contains(&tb);
-        if rec {
+        let (i1, j1, k1) = ((i + 1).min(self.meta.machs.len() - 1), (j + 1).min(na - 1), (k + 1).min(nb - 1));
+        if rec.on() {
             // The largest angle is the total angle of attack acos(cos a cos b), not the pitch-plane angle alone.
             let [u, v, w] = airspeed_direction(alpha, beta);
+            let stencil = self.stencil(&[(i, i1, tm), (j, j1, ta), (k, k1, tb)]);
             self.record(
                 m,
                 v.hypot(w).atan2(u).to_degrees(),
                 outside(&self.meta.alphas_deg, alpha.to_degrees()) || outside(&self.meta.betas_deg, beta.to_degrees()),
+                stencil,
+                rec.q(),
             );
         }
-        let (i1, j1, k1) = ((i + 1).min(self.meta.machs.len() - 1), (j + 1).min(na - 1), (k + 1).min(nb - 1));
         let at = |ii: usize, jj: usize, kk: usize| &data[(ii * na + jj) * nb + kk];
         let interp = |ta: f64, tb: f64| {
             let mut out = [0.0; N_GEN];
@@ -1069,15 +1486,15 @@ impl AeroTable {
             // nose moment to CN. Not the zero-angle row: with CN(0) = 0 the interpolated moment over
             // the first cell carries the first nonzero row's centre of pressure.
             let da = delta(&self.meta.alphas_deg);
-            let c = self.lookup_rec(m, da, false);
+            let c = self.lookup_rec(m, da, Rec::No);
             let mg = plane(-c.cn / da, c.cn * (c.xcp - x_cg) / (d * da), "normal-force slope dCN/dalpha", "negative");
             return StaticMargins { pitch: mg, yaw: mg, unknown: (!unknown.is_empty()).then(|| unknown.join("; ")) };
         }
         let (da, db) = (delta(&self.meta.alphas_deg), delta(&self.meta.betas_deg));
-        let (p, n) = (self.lookup6_rec(m, da, 0.0, false), self.lookup6_rec(m, -da, 0.0, false));
+        let (p, n) = (self.lookup6_rec(m, da, 0.0, Rec::No), self.lookup6_rec(m, -da, 0.0, Rec::No));
         let dcz = p.cz - n.cz;
         let pitch = plane(dcz, -((p.cm - n.cm) - x_cg / d * dcz), "pitch normal-force slope dCz/dalpha", "positive");
-        let (p, n) = (self.lookup6_rec(m, 0.0, db, false), self.lookup6_rec(m, 0.0, -db, false));
+        let (p, n) = (self.lookup6_rec(m, 0.0, db, Rec::No), self.lookup6_rec(m, 0.0, -db, Rec::No));
         let dcy = p.cy - n.cy;
         let yaw = plane(dcy, (p.cn - n.cn) + x_cg / d * dcy, "yaw normal-force slope dCy/dbeta", "positive");
         StaticMargins { pitch, yaw, unknown: (!unknown.is_empty()).then(|| unknown.join("; ")) }
@@ -1093,13 +1510,13 @@ impl AeroTable {
         let delta = |axis: &[f64]| axis.iter().map(|a| a.abs()).filter(|a| *a > 1e-9).fold(0.5f64, f64::min).to_radians();
         if self.meta.kind == TableKind::Axisymmetric {
             let da = delta(&self.meta.alphas_deg);
-            let c = self.lookup_rec(m, da, false);
+            let c = self.lookup_rec(m, da, Rec::No);
             return c.cn * (c.xcp - x_cg) / (d * da);
         }
         let (da, db) = (delta(&self.meta.alphas_deg), delta(&self.meta.betas_deg));
-        let (p, n) = (self.lookup6_rec(m, da, 0.0, false), self.lookup6_rec(m, -da, 0.0, false));
+        let (p, n) = (self.lookup6_rec(m, da, 0.0, Rec::No), self.lookup6_rec(m, -da, 0.0, Rec::No));
         let pitch = -((p.cm - n.cm) - x_cg / d * (p.cz - n.cz)) / (2.0 * da);
-        let (p, n) = (self.lookup6_rec(m, 0.0, db, false), self.lookup6_rec(m, 0.0, -db, false));
+        let (p, n) = (self.lookup6_rec(m, 0.0, db, Rec::No), self.lookup6_rec(m, 0.0, -db, Rec::No));
         let yaw = ((p.cn - n.cn) + x_cg / d * (p.cy - n.cy)) / (2.0 * db);
         pitch.min(yaw)
     }
@@ -1151,6 +1568,15 @@ impl AeroTable {
         match &self.data {
             TableData::Axisymmetric(d) => d.len(),
             TableData::General(d) => d.len(),
+        }
+    }
+
+    /// The stored coefficient columns of node `i` (row order of the CSV, Mach outermost), as the CSV holds them after the
+    /// grid coordinates. Used to compare two tables node by node.
+    pub fn node_values(&self, i: usize) -> &[f64] {
+        match &self.data {
+            TableData::Axisymmetric(d) => &d[i],
+            TableData::General(d) => &d[i],
         }
     }
 }
@@ -2027,5 +2453,239 @@ mod tests {
             let (a, b) = (t.static_margins(mach, 1.0), g.static_margins(mach, 1.0));
             assert!((a.pitch - b.pitch).abs() < 1e-9 && (a.yaw - b.yaw).abs() < 1e-9, "Mach {mach}: {a:?} vs {b:?}");
         }
+    }
+
+    // ---- provenance and quality (format version 5)
+
+    /// A 4 x 6 axisymmetric table (Mach 0, 1, 2, 3; alpha 0, 2, 4, 6, 8, 10) with a quality map made by `f(mach_index, alpha_index)`.
+    fn quality_table(f: impl Fn(usize, usize) -> NodeQuality) -> AeroTable {
+        let meta = TableMeta {
+            ref_area: 0.01,
+            ref_diameter: 0.1,
+            length: 1.5,
+            machs: vec![0.0, 1.0, 2.0, 3.0],
+            alphas_deg: vec![0.0, 2.0, 4.0, 6.0, 8.0, 10.0],
+            ..Default::default()
+        };
+        let mut t = AeroTable::from_fn(meta, |m, a| AeroCoeffs {
+            cn: 2.0 * a.to_radians(),
+            cna: 2.0,
+            xcp: 1.0 + 0.1 * m,
+            ca_on: 0.5,
+            ca_off: 0.6,
+            ..Default::default()
+        });
+        t.set_quality(QualityMap::from_nodes((0..4).flat_map(|i| (0..6).map(move |j| (i, j))).map(|(i, j)| f(i, j))));
+        t
+    }
+
+    fn node(o: Origin, c: Option<Convergence>) -> NodeQuality {
+        NodeQuality::new(o, c)
+    }
+
+    #[test]
+    fn sidecar_without_the_new_records_loads_with_defaults() {
+        let dir = TempDir::new("aero_v4_sidecar");
+        let (t, _) = table(Extrapolation::Linear);
+        let csv = dir.join("aero_table.csv");
+        t.save(&csv).unwrap();
+        // The sidecar of a version-4 table: none of the version-5 records, format_version 4.
+        let mut j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(csv.with_extension("json")).unwrap()).unwrap();
+        for k in ["provenance", "computed_hull", "quality"] {
+            assert!(j.get(k).is_none(), "a table without the records writes none: {k}");
+        }
+        j["format_version"] = 4.into();
+        std::fs::write(csv.with_extension("json"), serde_json::to_string(&j).unwrap()).unwrap();
+        let back = AeroTable::load(&csv).unwrap();
+        assert_eq!(back.meta.format_version, FORMAT_VERSION);
+        assert!(back.meta.provenance.is_none() && back.meta.computed_hull.is_none() && back.meta.quality.is_none());
+        assert!(!back.quality_stats().known);
+        back.lookup(0.5, 0.05);
+        assert_eq!(back.quality_stats().lookups, 0, "a table without a map classifies nothing");
+        assert_eq!(back.out_of_range_stats().lookups, 1);
+    }
+
+    #[test]
+    fn version_5_records_round_trip_and_unknown_keys_are_ignored() {
+        let dir = TempDir::new("aero_v5_sidecar");
+        let mut t = quality_table(|i, j| {
+            node(if j == 0 { Origin::Computed } else { Origin::Interpolated }, Some(if i == 2 { Convergence::Stalled } else { Convergence::Converged }))
+        });
+        t.meta.provenance = Some(Provenance { method: "cfd".into(), ignisyeet_version: "0.5.0".into(), config_hash: "abc".into(), ..Default::default() });
+        t.meta.computed_hull = Some(ComputedHull { mach: Some([0.3, 3.0]), alpha_deg: Some([0.0, 10.0]), beta_deg: None });
+        let csv = dir.join("aero_table.csv");
+        t.save(&csv).unwrap();
+        let text = std::fs::read_to_string(csv.with_extension("json")).unwrap();
+        let mut j: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(j["format_version"], 5);
+        assert!(j["quality"]["runs"].as_array().unwrap().len() <= 12, "run-length encoded: {}", j["quality"]);
+        let back = AeroTable::load(&csv).unwrap();
+        assert_eq!(back.meta.quality, t.meta.quality);
+        assert_eq!(back.meta.provenance, t.meta.provenance);
+        assert_eq!(back.meta.computed_hull, t.meta.computed_hull);
+        assert_eq!(back.quality_problem(), None);
+        // A key a later version adds is ignored (there is no deny_unknown_fields), a malformed record is absent.
+        j["a_future_record"] = serde_json::json!({"x": 1});
+        j["provenance"] = serde_json::json!(7);
+        std::fs::write(csv.with_extension("json"), serde_json::to_string(&j).unwrap()).unwrap();
+        let again = AeroTable::load(&csv).unwrap();
+        assert!(again.meta.provenance.is_none() && again.meta.quality.is_some());
+    }
+
+    #[test]
+    fn a_quality_map_that_does_not_fit_the_grid_is_dropped_with_a_reason() {
+        let dir = TempDir::new("aero_bad_quality");
+        let t = quality_table(|_, _| node(Origin::Model, None));
+        let csv = dir.join("aero_table.csv");
+        t.save(&csv).unwrap();
+        let mut j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(csv.with_extension("json")).unwrap()).unwrap();
+        j["quality"] = serde_json::json!({"states": [{"origin": "model"}], "runs": [[0, 7]]});
+        std::fs::write(csv.with_extension("json"), serde_json::to_string(&j).unwrap()).unwrap();
+        let back = AeroTable::load(&csv).unwrap();
+        assert!(back.meta.quality.is_none());
+        assert!(back.quality_problem().unwrap().contains("covers 7 nodes but the grid has 24"), "{:?}", back.quality_problem());
+        j["quality"] = serde_json::json!({"states": [{"origin": "model"}], "runs": [[5, 24]]});
+        std::fs::write(csv.with_extension("json"), serde_json::to_string(&j).unwrap()).unwrap();
+        let back = AeroTable::load(&csv).unwrap();
+        assert!(back.meta.quality.is_none() && back.quality_problem().unwrap().contains("malformed"));
+        back.lookup(1.0, 0.05);
+        assert!(!back.quality_stats().known);
+    }
+
+    #[test]
+    fn lookups_are_classified_by_the_doubtful_most_node_of_their_stencil() {
+        // Mach rows 0, 1, 2, 3 (index 0..3): row 2 holds an unfinished case at alpha index 2 (4 deg), row 3 is
+        // extrapolated, row 1 has a case of unknown convergence at alpha index 1 (2 deg).
+        let t = quality_table(|i, j| match (i, j) {
+            (2, 2) => node(Origin::Computed, Some(Convergence::Unfinished)),
+            (1, 1) => node(Origin::Computed, Some(Convergence::Unknown)),
+            (3, _) => node(Origin::Extrapolated, Some(Convergence::Converged)),
+            (_, 0) => node(Origin::Computed, Some(Convergence::Converged)),
+            _ => node(Origin::Interpolated, Some(Convergence::Converged)),
+        });
+        assert!(t.quality_stats().known && t.quality_stats().lookups == 0);
+        let deg = f64::to_radians;
+        t.lookup(0.5, deg(7.0)); // rows 0-1, alpha 6-8 deg: interpolated, converged
+        t.lookup(0.0, 0.0); // exactly the computed node (0, 0): only that node
+        t.lookup(1.5, deg(3.0)); // rows 1-2, alpha 2-4 deg: the unknown and the unfinished case are in the stencil, so are two interpolated nodes
+        t.lookup(1.5, deg(7.0)); // rows 1-2, alpha 6-8 deg: neither
+        t.lookup(2.5, deg(1.0)); // rows 2-3: extrapolated row 3
+        t.lookup(2.0, deg(4.0)); // exactly the unfinished node
+        let q = t.quality_stats();
+        assert_eq!(q.lookups, 6);
+        assert_eq!(q.origin(Origin::Computed), 2, "{q:?}");
+        assert_eq!(q.origin(Origin::Interpolated), 3, "the doubtful-most origin of the stencil");
+        assert_eq!(q.origin(Origin::Extrapolated), 1);
+        assert_eq!(q.status(Convergence::Converged), 4);
+        assert_eq!(q.status(Convergence::Unfinished), 2);
+        assert_eq!(q.status(Convergence::Unknown), 0, "unknown ranks below a case known not to be converged");
+        assert_eq!((q.unconverged.lookups, q.extrapolated.lookups, q.unverified.lookups), (2, 1, 0));
+        assert_eq!((q.unconverged.mach_min, q.unconverged.mach_max), (1.5, 2.0));
+        assert!((q.unconverged.alpha_max_deg - 4.0).abs() < 1e-9);
+        assert_eq!((q.extrapolated.mach_min, q.extrapolated.mach_max), (2.5, 2.5));
+        assert_eq!((q.all.mach_min, q.all.mach_max), (0.0, 2.5));
+        assert!((q.all.alpha_max_deg - 7.0).abs() < 1e-9);
+        // A lookup that is only near a case of unknown convergence is counted as such.
+        t.reset_out_of_range_stats();
+        assert_eq!(t.quality_stats().lookups, 0);
+        assert!(t.quality_stats().unconverged.mach_min.is_nan());
+        t.lookup(0.9, deg(1.0));
+        let q = t.quality_stats();
+        assert_eq!((q.unverified.lookups, q.unconverged.lookups), (1, 0));
+        // Table-grid statistics are unchanged by the classification.
+        assert_eq!(t.out_of_range_stats().lookups, 1);
+    }
+
+    #[test]
+    fn the_static_margin_lookups_are_not_classified() {
+        let t = quality_table(|_, _| node(Origin::Interpolated, Some(Convergence::Stalled)));
+        let _ = t.static_margins(1.5, 0.9);
+        let _ = t.restoring_derivative(1.5, 0.9);
+        assert_eq!(t.quality_stats().lookups, 0);
+    }
+
+    #[test]
+    fn a_general_table_expanded_from_a_quality_table_keeps_the_worst_stencil_quality() {
+        let t = quality_table(|i, j| match (i, j) {
+            (1, 2) => node(Origin::Computed, Some(Convergence::Diverged)),
+            _ => node(Origin::Interpolated, Some(Convergence::Converged)),
+        });
+        let g = t.to_general(vec![-10.0, -4.0, 0.0, 4.0, 10.0], vec![-4.0, 0.0, 4.0]);
+        let q = g.meta.quality.as_ref().expect("the expanded table has a map");
+        assert_eq!(q.len(), 4 * 5 * 3);
+        // Mach row 1 (index 1), total angle 4 deg: exactly the diverged node; at alpha 0 the stencil is the
+        // converged nodes (1, 0) only.
+        let at = |im: usize, ia: usize, ib: usize| q.node((im * 5 + ia) * 3 + ib).unwrap();
+        assert_eq!(at(1, 3, 1).convergence, Some(Convergence::Diverged));
+        assert_eq!(at(1, 2, 1).convergence, Some(Convergence::Converged));
+        assert_eq!(at(0, 3, 1).convergence, Some(Convergence::Converged), "another Mach row");
+        // The general lookup sees it.
+        g.lookup6(1.0, 4.0f64.to_radians(), 0.0);
+        g.lookup6(3.0, 4.0f64.to_radians(), 0.0);
+        let s = g.quality_stats();
+        assert_eq!((s.lookups, s.unconverged.lookups, s.status(Convergence::Diverged)), (2, 1, 1), "{s:?}");
+        // An axisymmetric table queried through lookup6 is classified by lookup().
+        t.lookup6(1.0, 4.0f64.to_radians(), 0.0);
+        assert_eq!(t.quality_stats().status(Convergence::Diverged), 1);
+        // The dynamic pressure travels with both kinds of lookup.
+        g.lookup6_q(1.0, 4.0f64.to_radians(), 0.0, 700.0);
+        t.lookup6_q(1.0, 4.0f64.to_radians(), 0.0, 900.0);
+        assert_eq!(g.quality_stats().q_of_status(Convergence::Diverged), 700.0);
+        assert_eq!(t.quality_stats().q_of_status(Convergence::Diverged), 900.0);
+    }
+
+    #[test]
+    fn model_quality_marks_every_node() {
+        let (mut t, _) = table(Extrapolation::Linear);
+        t.set_model_quality();
+        t.lookup(0.5, 0.05);
+        let q = t.quality_stats();
+        assert!(q.known && q.origin(Origin::Model) == 1 && q.status(Convergence::Converged) == 0 && q.by_status[0] == 1);
+        assert_eq!(q.unconverged.lookups + q.extrapolated.lookups + q.unverified.lookups, 0);
+    }
+
+    #[test]
+    fn the_largest_dynamic_pressure_of_each_class_of_lookups_is_kept() {
+        let t = quality_table(|i, j| match (i, j) {
+            (3, _) => node(Origin::Extrapolated, Some(Convergence::Converged)),
+            (2, 2) => node(Origin::Computed, Some(Convergence::Unfinished)),
+            (_, 5) => node(Origin::Empirical, Some(Convergence::Converged)),
+            _ => node(Origin::Interpolated, Some(Convergence::Converged)),
+        });
+        let deg = f64::to_radians;
+        t.lookup_q(0.5, deg(1.0), 100.0); // interpolated, converged
+        t.lookup_q(2.0, deg(4.0), 5000.0); // exactly the computed, unfinished node
+        t.lookup_q(2.5, deg(1.0), 800.0); // rows 2 and 3: extrapolated
+        t.lookup_q(1.5, deg(9.0), 300.0); // alpha 8 to 10 deg: the empirical column
+        t.lookup(1.0, deg(1.0)); // no dynamic pressure given
+        t.lookup_q(0.5, deg(1.0), f64::NAN); // not a dynamic pressure: counted, not kept
+        let q = t.quality_stats();
+        assert_eq!(q.lookups, 6);
+        assert_eq!(q.all.q_max, 5000.0);
+        assert_eq!(
+            (q.q_of_origin(Origin::Interpolated), q.q_of_origin(Origin::Computed), q.q_of_origin(Origin::Extrapolated), q.q_of_origin(Origin::Empirical)),
+            (100.0, 5000.0, 800.0, 300.0)
+        );
+        assert_eq!((q.q_of_status(Convergence::Unfinished), q.q_of_status(Convergence::Converged)), (5000.0, 800.0));
+        assert_eq!((q.unconverged.q_max, q.extrapolated.q_max, q.empirical.q_max, q.unverified.q_max), (5000.0, 800.0, 300.0, 0.0));
+        assert_eq!(q.empirical.lookups, 1);
+        assert_eq!((q.empirical.mach_min, q.empirical.mach_max), (1.5, 1.5));
+        assert!((q.empirical.alpha_max_deg - 9.0).abs() < 1e-9);
+        assert_eq!(q.q_fraction(&q.extrapolated), Some(0.16));
+        assert_eq!(q.q_fraction(&q.unverified), None, "a class without lookups");
+        assert!(q.is_significant(&q.extrapolated) && !q.is_significant(&q.unverified));
+        // The significance line is 5 % of the largest dynamic pressure of the run.
+        t.reset_out_of_range_stats();
+        t.lookup_q(2.0, deg(4.0), 1000.0);
+        t.lookup_q(2.5, deg(1.0), 49.0);
+        let q = t.quality_stats();
+        assert!(!q.is_significant(&q.extrapolated), "49 Pa of 1000 Pa is below the line");
+        t.lookup_q(2.5, deg(1.0), 50.0);
+        let q = t.quality_stats();
+        assert!(q.is_significant(&q.extrapolated), "50 Pa of 1000 Pa is on the line");
+        // Reset clears the dynamic pressures too.
+        t.reset_out_of_range_stats();
+        let q = t.quality_stats();
+        assert_eq!((q.all.q_max, q.q_by_origin, q.q_by_status), (0.0, [0.0; 5], [0.0; 7]));
     }
 }

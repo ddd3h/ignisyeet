@@ -49,6 +49,10 @@
 //!
 //! # Files written for `surface = "step"` (below `<workdir>/mesh/`)
 //!
+//! The import files below are shared by all Mach numbers. The mesh itself (`mesh.su2`, `mesh_stats.json`, `params.json`,
+//! `mesh.json`, `mesh.log`) is in `<workdir>/mesh/` for Euler and, for RANS, in `<workdir>/mesh-M<mach>/` of each Mach
+//! number: the prism layer follows the freestream of the Mach number ([`crate::mesh::bl_params`]).
+//!
 //! * `step_prepared.brep`: the unit-converted solid in the CFD frame, with the cone fused for Euler `"fairing"`
 //!   (OpenCASCADE BREP, metres); the volume mesh is made from it.
 //! * `step_surface.stl`: its triangulation (binary STL grouped by face, CFD frame, metres), used by the registration.
@@ -957,18 +961,50 @@ fn decide(opt: &CfdOptions, report: &StepReport) -> Result<SymmetryDecision> {
         .map_err(|e| anyhow::anyhow!("{}", e.to_string().replace("the united STL is not", "the CAD shape is not")))
 }
 
-/// Meshes the CAD file (see the module documentation). `raw` is the STL in metres (the registration reference) and
-/// `atm` the freestream of the cases (RANS prism layer). Returns the mesh and the options with the symmetry of the shape
-/// resolved: the case matrix and the SU2 configuration must be made from them.
+/// The prism layer of the RANS mesh of the Mach number `mach` as the CAD mesh uses it: [`mesh::bl_params`] with the CAD edges
+/// left as they are (no blunting). A function of the geometry, the options and `mach` only.
+pub fn step_bl(ropt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, mach: f64) -> BlParams {
+    let mut bl = mesh::bl_params(ropt, geom, atm, mach);
+    let mut b = Some(&mut bl);
+    while let Some(x) = b {
+        x.edge_blunt = 0.0;
+        b = x.retry.as_deref_mut();
+    }
+    bl
+}
+
+/// The parameters of the mesh mode for the Mach number `mach`: `params` (the options, the shape and the domain) with the
+/// output below `mdir` and, for RANS, the prism layer of `mach` ([`step_bl`]). The hash of the result ([`step_mesh_hash`]) is
+/// a function of the options, the shape and `mach` only: the other Mach numbers of the run do not enter.
+fn mach_params(params: &StepParams, mdir: &Path, ropt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, mach: f64) -> StepParams {
+    StepParams {
+        out_su2: mdir.join("mesh.su2").display().to_string(),
+        stats_json: mdir.join("mesh_stats.json").display().to_string(),
+        bl: (ropt.model == FlowModel::Rans).then(|| step_bl(ropt, geom, atm, mach)),
+        ..params.clone()
+    }
+}
+
+/// Meshes the CAD file (see the module documentation), one mesh per entry of `machs`: RANS builds the prism layer for each
+/// Mach number into `<workdir>/mesh-M<mach>/` ([`mesh::mesh_dir`]), the import (prepare stage) being shared in
+/// `<workdir>/mesh/`; Euler has one mesh for all Mach numbers (pass its single entry, see [`mesh::mesh_machs`]). `raw` is
+/// the STL in metres (the registration reference) and `atm` the freestream of the cases (RANS prism layer). Returns the
+/// meshes in the order of `machs` and the options with the symmetry of the shape resolved: the case matrix and the SU2
+/// configuration must be made from them.
 pub fn ensure_mesh_step(
     opt: &CfdOptions,
     geom: &Geometry,
     raw: &[Triangle],
     atm: &Atmosphere,
+    machs: &[f64],
     workdir: &Path,
     threads: usize,
-) -> Result<(MeshResult, CfdOptions)> {
+) -> Result<(Vec<MeshResult>, CfdOptions)> {
     opt.validate()?;
+    if machs.is_empty() {
+        bail!("[IY-C100] aero.cfd.machs must be a non-empty list of positive Mach numbers");
+    }
+    // The import (prepare stage) is shared; the meshes of the Mach numbers are in their own directories (`mesh::mesh_dir`).
     let dir = workdir.join("mesh");
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let (treatment, mut warnings) = base_treatment_notes(opt);
@@ -1007,7 +1043,7 @@ pub fn ensure_mesh_step(
     let feature = report.smallest_face_width;
     params.mode = "mesh".into();
     params.min_size = opt.level_length(min_size(feature, opt.wall_size));
-    loop {
+    'meshes: loop {
         // `apply` takes the quarter mesh (z_mirror_mesh) from the decision.
         let ropt = symmetry::apply(&symmetry_options(opt), &decision);
         let domain = match (decision.meshed.as_str(), ropt.symmetry) {
@@ -1019,26 +1055,28 @@ pub fn ensure_mesh_step(
         };
         params.meshed = decision.meshed.clone();
         params.y_mirror = decision.meshed != "full" && !ropt.symmetry;
-        params.bl = (opt.model == FlowModel::Rans).then(|| {
-            let mut bl = mesh::bl_params(&ropt, geom, atm);
-            // The CAD edges are meshed as they are (no blunting).
-            let mut b = Some(&mut bl);
-            while let Some(x) = b {
-                x.edge_blunt = 0.0;
-                b = x.retry.as_deref_mut();
+        // One mesh per Mach number for RANS (the prism layer follows its freestream); the import above is shared.
+        let mut built = Vec::new();
+        for (i, &mach) in machs.iter().enumerate() {
+            let mdir = mesh::mesh_dir(opt, workdir, mach);
+            std::fs::create_dir_all(&mdir).with_context(|| format!("cannot create {}", mdir.display()))?;
+            let p = mach_params(&params, &mdir, &ropt, geom, atm, mach);
+            match run_mesh(opt, &mdir, &p, &bytes) {
+                Ok((stats, hash, was_cached)) => {
+                    if opt.model == FlowModel::Rans && machs.len() > 1 {
+                        eprintln!("{}", mesh::mach_mesh_note(mach, i, machs.len(), &stats, was_cached));
+                    }
+                    built.push((mach, mdir, stats, hash, was_cached))
+                }
+                Err(e) if decision.meshed == "quarter" && e.to_string().contains(QUARTER_FAILED) => {
+                    eprintln!("note: aero.cfd: the quarter domain cannot be cut from the CAD shape; meshing the half domain");
+                    std::fs::write(&quarter_stamp, &prep_hash)?;
+                    half_instead_of_quarter(&mut decision);
+                    continue 'meshes;
+                }
+                Err(e) => return Err(e),
             }
-            bl
-        });
-        let (stats, hash, was_cached) = match run_mesh(opt, &dir, &params, &bytes) {
-            Ok(r) => r,
-            Err(e) if decision.meshed == "quarter" && e.to_string().contains(QUARTER_FAILED) => {
-                eprintln!("note: aero.cfd: the quarter domain cannot be cut from the CAD shape; meshing the half domain");
-                std::fs::write(&quarter_stamp, &prep_hash)?;
-                half_instead_of_quarter(&mut decision);
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
+        }
         let info = StepMeshInfo {
             file: opt.step_file.display().to_string(),
             format: format.into(),
@@ -1061,7 +1099,20 @@ pub fn ensure_mesh_step(
             min_size: params.min_size,
             warnings,
         };
-        return Ok((MeshResult { su2: dir.join("mesh.su2"), hash, stats, cached: was_cached, stl: None, step: Some(info) }, ropt));
+        let rans = opt.model == FlowModel::Rans;
+        let meshes = built
+            .into_iter()
+            .map(|(mach, mdir, stats, hash, was_cached)| MeshResult {
+                mach: rans.then_some(mach),
+                su2: mdir.join("mesh.su2"),
+                hash,
+                stats,
+                cached: was_cached,
+                stl: None,
+                step: Some(info.clone()),
+            })
+            .collect();
+        return Ok((meshes, ropt));
     }
 }
 
@@ -1344,26 +1395,54 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
             p.mode = "mesh".into();
             p.min_size = min_size(0.001, o.wall_size);
             if o.model == FlowModel::Rans {
-                let mut bl = mesh::bl_params(&o, &g, &atm);
-                let mut b = Some(&mut bl);
-                while let Some(x) = b {
-                    x.edge_blunt = 0.0;
-                    b = x.retry.as_deref_mut();
-                }
-                p.bl = Some(bl);
+                p.bl = Some(step_bl(&o, &g, &atm, 2.0));
             }
             cases.push((name, prepare, digest(&p), step_mesh_hash(&p, b"x"), prepare_hash(&p, b"x")));
         }
         let want = [
             ("euler", "3b0b009d2b7a2f41", "8e0d68a28cd2eb01", "089a5e6cff1e01e8", "b94365404ccc1c66"),
             ("euler_wall4", "069108e4f9196478", "95fb9efb3c7038b8", "857f22d06a4743ff", "bdbf20b8ccf89c23"),
-            ("rans", "8508ff33c42620cc", "95839b6ac0c188bb", "ac02d841444e91cc", "bdbf20b8ccf89c23"),
-            ("rans_wall3", "5d138314e4caaa94", "6294effe2b0df601", "2fc5b18ae485525e", "bdbf20b8ccf89c23"),
+            ("rans", "8508ff33c42620cc", "0edb1a853bf3d19d", "ed29fa551ae0478e", "bdbf20b8ccf89c23"),
+            ("rans_wall3", "5d138314e4caaa94", "7decb82a6918131b", "b858a4f687640168", "bdbf20b8ccf89c23"),
         ];
         assert_eq!(cases.len(), want.len());
         for ((n, a, b, c, d), (wn, wa, wb, wc, wd)) in cases.iter().zip(want) {
             assert_eq!((*n, a.as_str(), b.as_str(), c.as_str(), d.as_str()), (wn, wa, wb, wc, wd), "{n}");
         }
+    }
+
+    #[test]
+    fn a_step_rans_mesh_depends_on_its_own_mach_number_and_not_on_the_others_of_the_run() {
+        let g = sample_geom();
+        let atm = aero::atmosphere::AtmosphereModel::default().at(0.0);
+        let rans = |machs: &[f64]| CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), machs: machs.to_vec(), ..CfdOptions::rans() };
+        // The mesh mode as `ensure_mesh_step` fills it in, for the Mach number `m` into the directory `mdir`.
+        let mesh_mode = |o: &CfdOptions, mdir: &str, m: f64| {
+            let mut p = base_params(o, &g, Path::new("/w/mesh"), 4, 1.0, "none");
+            p.mode = "mesh".into();
+            p.min_size = min_size(0.001, o.wall_size);
+            p.meshed = "half".into();
+            mach_params(&p, Path::new(mdir), o, &g, &atm, m)
+        };
+        let (alone, three) = (rans(&[1.832]), rans(&[1.832, 2.375, 3.147]));
+        let a = mesh_mode(&alone, "/w/mesh-M1.832", 1.832);
+        let b = mesh_mode(&three, "/w/mesh-M1.832", 1.832);
+        assert_eq!(step_mesh_hash(&a, b"x"), step_mesh_hash(&b, b"x"));
+        assert_eq!(serde_json::to_string(&a).unwrap(), serde_json::to_string(&b).unwrap());
+        // Another Mach number of the run: its own layer, hash and output; the shared import is the same.
+        let c = mesh_mode(&three, "/w/mesh-M2.375", 2.375);
+        assert_ne!(step_mesh_hash(&a, b"x"), step_mesh_hash(&c, b"x"));
+        assert!(c.bl.as_ref().unwrap().first_height < a.bl.as_ref().unwrap().first_height);
+        assert!(c.out_su2 == "/w/mesh-M2.375/mesh.su2" && c.stats_json == "/w/mesh-M2.375/mesh_stats.json", "{} {}", c.out_su2, c.stats_json);
+        assert!(c.prepared_brep == a.prepared_brep && c.prepared_brep == "/w/mesh/step_prepared.brep");
+        assert_eq!(prepare_hash(&a, b"x"), prepare_hash(&c, b"x"));
+        // The layer is that of `step_bl` (CAD edges not blunted), at the Mach number of the mesh.
+        assert_eq!(serde_json::to_string(c.bl.as_ref().unwrap()).unwrap(), serde_json::to_string(&step_bl(&three, &g, &atm, 2.375)).unwrap());
+        assert!(step_bl(&three, &g, &atm, 2.375).edge_blunt == 0.0 && step_bl(&three, &g, &atm, 2.375).retry.as_ref().unwrap().edge_blunt == 0.0);
+        // Euler: no layer, and the Mach number plays no part.
+        let euler = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), base_treatment: Some(BaseTreatment::Flat), ..Default::default() };
+        let (e1, e2) = (mesh_mode(&euler, "/w/mesh", 0.8), mesh_mode(&euler, "/w/mesh", 2.0));
+        assert!(e1.bl.is_none() && step_mesh_hash(&e1, b"x") == step_mesh_hash(&e2, b"x") && e1.out_su2 == "/w/mesh/mesh.su2");
     }
 
     #[test]
@@ -1428,7 +1507,7 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
     #[test]
     fn params_and_script_agree() {
         let atm = aero::atmosphere::AtmosphereModel::default().at(0.0);
-        let j = serde_json::to_value(StepParams { bl: Some(mesh::bl_params(&CfdOptions::rans(), &sample_geom(), &atm)), ..params() }).unwrap();
+        let j = serde_json::to_value(StepParams { bl: Some(mesh::bl_params(&CfdOptions::rans(), &sample_geom(), &atm, 2.0)), ..params() }).unwrap();
         // Every key the scripts read from params.json (`p["..."]`) and from the layer parameters (`bl["..."]`).
         let blk = j["bl"].as_object().unwrap();
         // The extract mode (cad_input.rs) has its own parameters.

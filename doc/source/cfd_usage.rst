@@ -380,6 +380,39 @@ Basic Finner の層の外側の帯は、倍率の 4 % 以内である。層の�
 作業ディレクトリには一つのメッシュしか置かれない。同じ出力先で倍率を変えて実行すると、メッシュは作り直され、終わったケースも解き直しになる。
 段ごとに出力先を分ければ、各段のメッシュとケースが残る。
 
+.. _sec-cfd-gci-run:
+
+格子収束指標を求める
+~~~~~~~~~~~~~~~~~~~~
+
+段ごとの出力先ができたら、``ignisyeet cfd-gci`` に渡す。渡す順序は問わず、``size_factor`` の小さい（細かい）順に並べ替えられる。
+出力先は ``ignisyeet aero`` が書いた、CFD の実行の出力先である。``size_factor`` のほかは同じ設定で作る。設定ファイルでは ``[aero.cfd]`` の ``size_factor`` と ``[output]`` の ``dir`` を変え、コマンドラインでは ``--set`` と ``--out`` で変える。
+
+.. code-block:: console
+
+   $ ignisyeet aero cfd.toml --set aero.cfd.size_factor=0.592 --out out_l1
+   $ ignisyeet aero cfd.toml --set aero.cfd.size_factor=0.769 --out out_l2
+   $ ignisyeet aero cfd.toml --set aero.cfd.size_factor=1.0   --out out_l3
+   $ ignisyeet cfd-gci out_l1 out_l2 out_l3 --out gci.csv --json gci.json
+
+上の倍率は、隣り合う段の比が :math:`1/0.769=1.30` で、セル数が段ごとに約 2.2 倍になる。
+前の節の :math:`2^{-1/3}` ずつの倍率は比が 1.26 で、1.3 を下回るという警告（:ref:`IY-F540 <IY-F540>`）が出る。
+4 つ以上の段を渡すと、連続する 3 段ごとに求め、漸近範囲（:ref:`sec-cfd-gci`）も確かめる。
+
+読むのは、各段の出力先の ``cfd_cases.csv``、``cfd_report.json``、``aero_table.json`` と、作業ディレクトリのメッシュの統計（``mesh/mesh_stats.json``）、遠方境界の記録（``mesh/params.json``）、ケースごとの ``done.json`` と ``case.cfg`` である。
+作業ディレクトリを消した出力先では、反復の不確かさや遠方境界を確かめられず、その条件（G4、G2）は ``not_tested`` になって GCI は出ない。
+``size_factor`` や収束の分類を記録しない版で作った出力先は、:ref:`IY-F141 <IY-F141>` で止まる。作り直す。
+
+画面には、段（``size_factor``、セル数）、細かさの比（公称と実測）、段の条件の結果、量ごとの表が出る。表の列は、量、ケース、最も細かい段の値 ``f1``、次数 ``p``\ （公称の比と実測の比）、外挿値 ``f_ext``、``GCI_fine``\ （%）、結果 ``result`` である。
+結果は ``computed``、``computed (asymptotic range not tested)``、``not computed: G5 monotone (oscillatory)`` のような形で、求められなかった量は、条件の説明が表の後ろにまとめて出る。
+最後に、求めた量の数と、GCI が条件付きの推定で誤差の上限ではないという 1 行が出る。
+
+``--out`` の CSV は、量と連続する 3 段の組ごとに 1 行で、値、不確かさ、差、比、公称と実測のそれぞれの次数、外挿値、:math:`e_a`、:math:`e_\mathrm{ext}`、GCI、7 つの条件の結果、判定の理由と警告を持つ。
+求められなかった行では、GCI と外挿値は空にする。``--json`` は同じ内容に、段の条件（G1 から G3）の結果と、使った閾値を加える。
+
+終了ステータスは、すべての量で最も細かい 3 段の GCI を求められたときだけ 0 である。求められない量があると 3（:ref:`IY-F144 <IY-F144>`）で、入力の誤りは 1（:ref:`IY-F140 <IY-F140>` から :ref:`IY-F143 <IY-F143>`）である。
+GCI は、メッシュの離散化の誤差だけの推定である。反復の誤差、モデルの誤差、表の補間の誤差は含まない。
+
 .. _sec-cfd-roll-cases:
 
 ロール減衰を CFD で求める

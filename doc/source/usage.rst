@@ -38,6 +38,8 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
      - 出力先にある結果のファイルから、単独で開ける HTML のレポート ``report.html`` を書く（:ref:`sec-cli-report`）。計算は行わない。``output.html = true`` のときは、他のコマンドも最後に同じレポートを書く。
    * - ``cfd-check <config> [--mesh]``
      - CFD に必要なツール（SU2、MPI、gmsh。``surface = "stl"`` では manifold3d も）の有無と版、ケース数を表示する。``--mesh`` は壁面のメッシュも作って品質を表示する。``surface = "stl"`` では形状の忠実度、``surface = "step"`` では CAD のモデルの読み込みと位置合わせも表示する。必要なツールが足りないときは終了ステータス 1 で終わる。
+   * - ``cfd-gci <dir> <dir> <dir>... [--out FILE] [--json FILE]``
+     - ``size_factor`` だけが違う 3 つ以上の CFD の出力先から、格子収束指標（GCI）を求める。適用の条件（G1 から G7）が満たされた量だけ求め、満たされなければ、その条件を示す。表を画面に出し、``--out`` で CSV、``--json`` で JSON に書く。求められない量があると終了ステータス 3 で終わる（:ref:`sec-cfd-gci`）。
    * - ``sample-stl <path>``
      - 付属のサンプル機体の STL（mm 単位、ノーズ +z 向き）を ``<path>`` に書く。
 
@@ -455,6 +457,9 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - ``dispersion`` のモンテカルロで、着地しなかった、または失敗したサンプルがある。
      - ``INCOMPLETE RESULTS``
      - :ref:`IY-O029`
+   * - ``cfd-gci`` で、格子収束指標を求められない量がある。
+     - ``INCOMPLETE RESULTS``
+     - :ref:`IY-F144`
    * - 静的に不安定な飛翔（``sim`` と、``dispersion`` の公称の飛翔）。
      - ``RESULTS NOT USABLE``
      - :ref:`IY-O020`

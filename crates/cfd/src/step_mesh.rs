@@ -1082,7 +1082,11 @@ fn run_mesh(opt: &CfdOptions, dir: &Path, params: &StepParams, bytes: &[u8]) -> 
     if let Some(st) =
         std::fs::read_to_string(&stamp_path).ok().and_then(|t| serde_json::from_str::<Stamp>(&t).ok()).filter(|st| st.hash == hash && su2.exists())
     {
-        return Ok((st.stats, hash, true));
+        let mut stats = st.stats;
+        if mesh::record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length) {
+            std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
+        }
+        return Ok((stats, hash, true));
     }
     let _ = std::fs::remove_file(&stamp_path);
     let (py, prefix) = python(opt)?;
@@ -1103,7 +1107,8 @@ fn run_mesh(opt: &CfdOptions, dir: &Path, params: &StepParams, bytes: &[u8]) -> 
         run_python(&py, prefix.as_deref(), dir, "mesh_step.py", "params.json", "mesh.log", "MESH_OK", "gmsh meshing of the CAD surface (Delaunay retry)")
             .map_err(|e2| anyhow::anyhow!("{e}\n{e2}"))?;
     }
-    let stats: MeshStats = serde_json::from_str(&std::fs::read_to_string(&params.stats_json)?).context("bad mesh_stats.json")?;
+    let mut stats: MeshStats = serde_json::from_str(&std::fs::read_to_string(&params.stats_json)?).context("bad mesh_stats.json")?;
+    mesh::record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length);
     std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
     Ok((stats, hash, false))
 }

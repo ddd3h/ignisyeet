@@ -96,6 +96,8 @@ farfield = 20.0            # farfield radius [body lengths]
 wall_size = 0.002          # surface element size [m]: about 1.4 M cells (fins at 1 mm, see fin_size), sample CN within 0.1 % of a 1.8 mm mesh (0.005: 0.86 M cells as the fins stay at 1 mm, CN about 1 % lower at M 2)
 # fin_size = "auto"       # fin surface element size [m]: "auto" = min(wall_size, fin thickness / 4) for euler (removes the spurious
                            # subsonic fin lift at alpha = 0 of fins meshed coarser than their thickness), wall_size for rans
+# size_factor = 1.0       # refinement of the whole mesh: every mesh length (wall_size, fin_size, growth away from the wall, ...) times this, so
+                           # 0.5 is twice as fine in every direction; the far field and the geometry stay. For a grid study (0.2 .. 3).
 yplus = 1.0                # rans: target y+ of the first prism layer
 iterations = 3000
 # min_iterations = 100     # early stop: no case is stopped before this iteration; the Euler slope limiter is frozen here (LIMITER_ITER)

@@ -1520,6 +1520,23 @@ fn cfd_case_count(cfg: &Config, opt: &cfd::CfdOptions) -> usize {
     }
 }
 
+/// `cfd-check --mesh`: the refinement level and the cell count and size by distance from the wall (one line per band, with
+/// the medians in millimetres).
+fn cfd_size_bands_text(s: &cfd::mesh::MeshStats) -> String {
+    let mut out = format!("  size_factor {}", s.size_factor);
+    if s.size_bands.is_empty() {
+        return out + "\n";
+    }
+    out += ", cell length (volume^(1/3)) by distance from the wall:\n";
+    let mm = |v: Option<f64>| v.map_or("      -".to_string(), |v| format!("{:7.3}", v * 1e3));
+    out += "    band            from [mm]   to [mm]      cells  median [mm]  p90 [mm]\n";
+    for b in &s.size_bands {
+        let to = b.to_m.map_or("   -".to_string(), |v| format!("{:7.2}", v * 1e3));
+        out += &format!("    {:<14}{:9.2}  {:>8}  {:9}  {:>11}  {:>8}\n", b.name, b.from_m * 1e3, to, b.cells, mm(b.median_m), mm(b.p90_m));
+    }
+    out
+}
+
 /// `cfd-check`: report the CFD tools and their versions; with `mesh`, also build the volume mesh.
 fn cfd_check(cfg: &Config, config_path: &Path, mesh: bool) -> Result<()> {
     let opt = &cfg.cfd_options();
@@ -1591,6 +1608,13 @@ fn cfd_check(cfg: &Config, config_path: &Path, mesh: bool) -> Result<()> {
             );
         }
         println!("  quality (SICN, 1 = ideal): min {:.3}, mean {:.3}, {} cells below 0.05", s.quality_sicn_min, s.quality_sicn_mean, s.cells_bad);
+        if s.bl_layers > 0 {
+            println!("  size jump at the layer top: 99 % within {:.1}, largest {:.1}", s.bl_top_ratio_p99, s.bl_top_ratio_max);
+        }
+        for w in cfd::mesh::quality_warnings(s) {
+            println!("  {}", ui::warning_line(&w));
+        }
+        print!("{}", cfd_size_bands_text(s));
         if let Some(info) = &m.stl {
             println!("STL geometry fidelity (base treatment: {}):", info.base_treatment);
             println!("{}", info.fidelity.summary());

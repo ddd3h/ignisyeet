@@ -91,9 +91,19 @@
 //! `bl_thickness` (m) (thickest column), `bl_invalid` (invalid prisms in the written mesh; an invalid layer is a mesh
 //! error, so always 0), `bl_attempt` (1 or 2: the build that passed the check) and `bl_top_ratio_p99` /
 //! `bl_top_ratio_max` (ratio of the tetrahedron height at the layer top to the last layer height, larger over smaller).
+//! The statistics also carry `size_factor` (the refinement level, [`LevelSizes`]) and `size_bands` (cell count and cell
+//! length by distance from the wall, [`crate::size_bands`]); both are added after the mesher has finished, from the mesh file.
+//!
+//! # Refinement level
+//!
+//! `aero.cfd.size_factor` takes every target length of the mesh to one level in [`LevelSizes`] (and, for the prism layer,
+//! in [`bl_params`]); the mesher scripts read the resulting values from `params.json` as before, so a factor of 1 gives
+//! the parameters, the mesh hash and the mesh of an unscaled configuration. The far field, the geometry (profile
+//! tolerance, tail fairing, fin edge blunting) and the thresholds on the geometry are not scaled.
 
 use crate::case::hash_parts;
 use crate::config::{y_symmetric_layout, CfdOptions, FlowModel};
+use crate::size_bands::SizeBand;
 use crate::tools;
 use aero::atmosphere::Atmosphere;
 use anyhow::{bail, Context, Result};
@@ -565,6 +575,76 @@ pub struct MeshStats {
     pub bl_top_ratio_p99: f64,
     #[serde(default)]
     pub bl_top_ratio_max: f64,
+    /// Refinement level of the mesh (`aero.cfd.size_factor`).
+    #[serde(default = "unit_size_factor")]
+    pub size_factor: f64,
+    /// Cell count and cell length by distance from the wall, see [`crate::size_bands`] (empty when they could not be
+    /// computed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub size_bands: Vec<SizeBand>,
+}
+
+fn unit_size_factor() -> f64 {
+    1.0
+}
+
+/// Smallest minimum SICN (quality of the tetrahedra, 1 = ideal) that raises no warning: the meshes of the Basic Finner
+/// RANS levels that SU2 solved had 0.014, 0.006 and 0.003.
+pub const SICN_MIN_WARN: f64 = 0.01;
+/// Largest size ratio at the top of the prism layer (tetrahedron height over the last layer height, or its inverse)
+/// that raises no warning: the same meshes had 57, 128 and 299.
+pub const BL_TOP_RATIO_WARN: f64 = 100.0;
+
+/// Warnings about the quality of the mesh (they do not stop a run): the smallest SICN, and for a mesh with a prism layer the
+/// size jump at its top. Both values are in `mesh_stats.json` for every level.
+pub fn quality_warnings(stats: &MeshStats) -> Vec<String> {
+    let mut w = Vec::new();
+    if stats.quality_sicn_min < SICN_MIN_WARN {
+        w.push(format!(
+            "[IY-F514] mesh quality: the smallest SICN of the tetrahedra is {:.4} (below {SICN_MIN_WARN}; {} cells are below 0.05): a very flat tetrahedron \
+             makes the discretisation error of that region worse than the cell size says; compare the levels of a grid study on this value",
+            stats.quality_sicn_min, stats.cells_bad
+        ));
+    }
+    if stats.bl_layers > 0 && stats.bl_top_ratio_max > BL_TOP_RATIO_WARN {
+        w.push(format!(
+            "[IY-F515] mesh quality: the size jumps by a factor of {:.0} at the top of the prism layer (above {BL_TOP_RATIO_WARN}; 99 % of the \
+             layer top is within {:.1}): the tetrahedra above the layer are much larger than the last layer there",
+            stats.bl_top_ratio_max, stats.bl_top_ratio_p99
+        ));
+    }
+    w
+}
+
+/// Records the refinement level and the size bands of the finished mesh `su2` in `stats`, and in `stats_json` when they
+/// changed (the bands are computed from the mesh file unless `stats` already has them: a mesh of an older stamp has none).
+/// The bands are a diagnostic: when they cannot be computed the mesh is still used. Returns whether `stats` changed.
+pub(crate) fn record_level(stats: &mut MeshStats, su2: &Path, stats_json: &Path, size_factor: f64, length: f64) -> bool {
+    let mut changed = stats.size_factor != size_factor;
+    stats.size_factor = size_factor;
+    if stats.size_bands.is_empty() {
+        let layer = (stats.bl_layers > 0).then_some(stats.bl_thickness);
+        match crate::size_bands::size_bands(su2, length, layer) {
+            Ok(bands) => {
+                stats.size_bands = bands;
+                changed = true;
+            }
+            Err(e) => eprintln!("note: aero.cfd: the cell sizes by wall distance could not be computed: {e:#}"),
+        }
+    }
+    if changed {
+        // Keep the keys the mesher wrote; add the level and the bands.
+        let merged = std::fs::read_to_string(stats_json).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|mut v| {
+            let o = v.as_object_mut()?;
+            o.insert("size_factor".into(), serde_json::json!(stats.size_factor));
+            o.insert("size_bands".into(), serde_json::to_value(&stats.size_bands).ok()?);
+            serde_json::to_string_pretty(&v).ok()
+        });
+        if let Some(text) = merged {
+            let _ = std::fs::write(stats_json, text);
+        }
+    }
+    changed
 }
 
 /// A mesh on disk.
@@ -659,6 +739,13 @@ fn failure_kind(status: &std::process::ExitStatus) -> String {
     "gmsh meshing failed".into()
 }
 
+/// The statistics of the mesh in `dir` when its stamp is for the mesh hash `hash` and the mesh file is there: a mesh of
+/// other settings (another `size_factor` among them) is not served.
+fn cached_stats(dir: &Path, hash: &str) -> Option<MeshStats> {
+    let st = std::fs::read_to_string(dir.join("mesh.json")).ok().and_then(|t| serde_json::from_str::<Stamp>(&t).ok())?;
+    (st.hash == hash && dir.join("mesh.su2").exists()).then_some(st.stats)
+}
+
 /// Meshes (or reuses the cached mesh) into `<workdir>/mesh/`. `atm` is the freestream of the cases (prism layer
 /// height of RANS).
 pub fn ensure_mesh(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, workdir: &Path, threads: usize) -> Result<MeshResult> {
@@ -676,10 +763,11 @@ pub fn ensure_mesh(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, workdir:
     let hash = mesh_hash(&params);
     let su2 = dir.join("mesh.su2");
     let stamp_path = dir.join("mesh.json");
-    if let Some(st) = std::fs::read_to_string(&stamp_path).ok().and_then(|t| serde_json::from_str::<Stamp>(&t).ok()) {
-        if st.hash == hash && su2.exists() {
-            return Ok(MeshResult { su2, hash, stats: st.stats, cached: true, stl: None, step: None });
+    if let Some(mut stats) = cached_stats(&dir, &hash) {
+        if record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length) {
+            std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
         }
+        return Ok(MeshResult { su2, hash, stats, cached: true, stl: None, step: None });
     }
     let _ = std::fs::remove_file(&stamp_path);
     let tools = tools::check_tools(opt, &[]);
@@ -707,7 +795,8 @@ pub fn ensure_mesh(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, workdir:
         let tail = tail.join("\n");
         bail!("{}{} (log: {}):\n{tail}", failure_code(&out.status, &tail), failure_kind(&out.status), dir.join("mesh.log").display());
     }
-    let stats: MeshStats = serde_json::from_str(&std::fs::read_to_string(&params.stats_json)?).context("bad mesh_stats.json")?;
+    let mut stats: MeshStats = serde_json::from_str(&std::fs::read_to_string(&params.stats_json)?).context("bad mesh_stats.json")?;
+    record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length);
     std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
     Ok(MeshResult { su2, hash, stats, cached: false, stl: None, step: None })
 }
@@ -1111,6 +1200,101 @@ mod tests {
         let rans = CfdOptions::rans();
         let y = |f: f64| wall_yplus(&CfdOptions { size_factor: f, ..rans.clone() }, g.length, &atm);
         assert!((y(0.5) / y(1.0) - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn quality_warnings_follow_the_measured_levels() {
+        // The three Basic Finner RANS levels that SU2 solved: SICN 0.0143 / 0.0062 / 0.0027, size jump 57 / 128 / 299.
+        let level = |sicn: f64, jump: f64, layers: usize| MeshStats {
+            quality_sicn_min: sicn,
+            cells_bad: 3,
+            bl_layers: layers,
+            bl_top_ratio_max: jump,
+            bl_top_ratio_p99: 2.5,
+            ..Default::default()
+        };
+        assert!(quality_warnings(&level(0.0143, 57.0, 42)).is_empty());
+        let m = quality_warnings(&level(0.0062, 128.0, 42));
+        assert!(m.len() == 2 && m[0].starts_with("[IY-F514]") && m[0].contains("0.0062") && m[1].starts_with("[IY-F515]") && m[1].contains("128"), "{m:?}");
+        assert_eq!(quality_warnings(&level(0.0027, 299.0, 42)).len(), 2);
+        // Euler has no layer: only the SICN is checked, and a good mesh has no warning.
+        let e = quality_warnings(&level(0.004, 0.0, 0));
+        assert!(e.len() == 1 && e[0].starts_with("[IY-F514]"), "{e:?}");
+        assert!(quality_warnings(&level(0.2, 0.0, 0)).is_empty());
+    }
+
+    #[test]
+    fn stats_of_an_older_stamp_load_and_gain_the_level_and_the_bands() {
+        // A stamp written before the refinement level existed has neither key.
+        let old = r#"{"nodes":4,"cells":1,"by_type":{"Tetrahedron 4":1},"quality_sicn_min":0.5,"quality_sicn_mean":0.5,
+            "cells_sicn_below_0.05":0,"wall_triangles":1}"#;
+        let mut stats: MeshStats = serde_json::from_str(old).unwrap();
+        assert!(stats.size_factor == 1.0 && stats.size_bands.is_empty());
+        let dir = TempDir::new("record_level");
+        let su2 = dir.join("mesh.su2");
+        std::fs::write(
+            &su2,
+            "NDIME= 3\nNELEM= 1\n10 0 1 2 3 0\nNPOIN= 4\n0 0 0 0\n1 0 0 1\n0 1 0 2\n0 0 1 3\nNMARK= 1\nMARKER_TAG= wall\nMARKER_ELEMS= 1\n5 0 1 2\n",
+        )
+        .unwrap();
+        let json = dir.join("mesh_stats.json");
+        std::fs::write(&json, old.replace("\"nodes\":4", "\"nodes\":4,\"seconds_mesh\":1.5")).unwrap();
+        assert!(record_level(&mut stats, &su2, &json, 0.5, 1.0));
+        assert_eq!((stats.size_factor, stats.size_bands.len()), (0.5, 4));
+        assert_eq!(stats.size_bands.iter().map(|b| b.cells).sum::<usize>(), 1);
+        // The statistics file keeps the keys of the mesher and gains the new ones.
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
+        assert!(v["seconds_mesh"] == 1.5 && v["size_factor"] == 0.5 && v["size_bands"].as_array().unwrap().len() == 4, "{v}");
+        // The record is complete: nothing changes the second time.
+        assert!(!record_level(&mut stats, &su2, &json, 0.5, 1.0));
+        // A mesh that cannot be read keeps the statistics it has.
+        let mut broken = MeshStats::default();
+        assert!(record_level(&mut broken, &dir.join("missing.su2"), &json, 0.794, 1.0) && broken.size_factor == 0.794 && broken.size_bands.is_empty());
+    }
+
+    /// A stamp of the mesh of `opt` with a mesh file that is not a mesh, as the mesher leaves them.
+    fn fake_mesh(dir: &Path, opt: &CfdOptions) -> String {
+        let g = sample_geom();
+        let atm = AtmosphereModel::default().at(0.0);
+        let mesh_dir = dir.join("mesh");
+        std::fs::create_dir_all(&mesh_dir).unwrap();
+        let hash = mesh_hash(&MeshParams::cad(opt, &g, &atm, &mesh_dir, 4));
+        std::fs::write(mesh_dir.join("mesh.su2"), "fake").unwrap();
+        let band = SizeBand { name: "0..0.01L".into(), from_m: 0.0, to_m: Some(0.016), cells: 1, median_m: Some(1e-3), p90_m: Some(1e-3) };
+        let stats = MeshStats { nodes: 7, cells: 9, size_factor: opt.size_factor, size_bands: vec![band], ..Default::default() };
+        std::fs::write(mesh_dir.join("mesh.json"), serde_json::to_string(&Stamp { hash: hash.clone(), stats }).unwrap()).unwrap();
+        hash
+    }
+
+    #[test]
+    fn levels_in_different_directories_keep_their_own_mesh_and_one_directory_keeps_one() {
+        let g = sample_geom();
+        let atm = AtmosphereModel::default().at(0.0);
+        // No tools: a mesh that is not cached cannot be built here, so a call that returns is a cache hit.
+        let level = |f: f64| CfdOptions { size_factor: f, prefix: "/nonexistent-cfd-prefix".into(), ..Default::default() };
+        let (a, b) = (TempDir::new("level_a"), TempDir::new("level_b"));
+        let (ha, hb) = (fake_mesh(&a, &level(1.0)), fake_mesh(&b, &level(0.794)));
+        assert_ne!(ha, hb);
+        // Each directory serves its own level from the cache.
+        let ra = ensure_mesh(&level(1.0), &g, &atm, &a, 4).unwrap();
+        let rb = ensure_mesh(&level(0.794), &g, &atm, &b, 4).unwrap();
+        assert!(ra.cached && rb.cached && ra.hash == ha && rb.hash == hb);
+        assert_eq!((ra.stats.nodes, ra.stats.size_factor, rb.stats.size_factor), (7, 1.0, 0.794));
+        // The same directory with another size factor does not reuse the mesh: the stamp is of another hash.
+        let hash = |f: f64| mesh_hash(&MeshParams::cad(&level(f), &g, &atm, &a.join("mesh"), 4));
+        assert!(cached_stats(&a.join("mesh"), &hash(1.0)).is_some());
+        for f in [0.794, 0.63, 2.0] {
+            assert!(cached_stats(&a.join("mesh"), &hash(f)).is_none(), "{f}");
+        }
+        // A missing mesh file is not served either.
+        std::fs::remove_file(a.join("mesh/mesh.su2")).unwrap();
+        assert!(cached_stats(&a.join("mesh"), &hash(1.0)).is_none());
+        // The working directory is below the output directory: two output directories never share one (a relative
+        // workdir); an absolute workdir is shared by every run that names it.
+        let o = CfdOptions::default();
+        assert_ne!(crate::work_dir(&o, Path::new("/out_a")), crate::work_dir(&o, Path::new("/out_b")));
+        let abs = CfdOptions { workdir: "/scratch/shared".into(), ..CfdOptions::default() };
+        assert_eq!(crate::work_dir(&abs, Path::new("/out_a")), crate::work_dir(&abs, Path::new("/out_b")));
     }
 
     #[test]

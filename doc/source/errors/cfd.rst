@@ -2286,6 +2286,52 @@ IY-F513
 関連
     :ref:`sec-cfd-fidelity`
 
+.. _IY-F514:
+
+IY-F514
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F514]: aero.cfd: mesh quality: the smallest SICN of the tetrahedra is <value> (below 0.01; <n> cells are below 0.05): a very flat tetrahedron makes the discretisation error of that region worse than the cell size says; compare the levels of a grid study on this value
+
+意味
+    メッシュの四面体の最小の SICN（1 が理想の形、0 に近いほど平らなつぶれた形）が 0.01 を下回る。計算は止まらない。その領域の離散化誤差は、セルの大きさから期待するよりも大きくなりうる。
+
+主な原因
+    フィンの縁や根元など、形状が細かく曲がる部分で、四面体がつぶれた。メッシュを細かくすると、その部分の最小の SICN が小さくなることがある。
+
+対処
+    ``mesh_stats.json`` の ``quality_sicn_min`` を段ごとに比べる。格子収束を調べるときは、段の間で最小の SICN が極端に下がっていないことを確かめる。
+
+関連
+    :ref:`sec-cfd-size-factor`
+
+.. _IY-F515:
+
+IY-F515
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F515]: aero.cfd: mesh quality: the size jumps by a factor of <value> at the top of the prism layer (above 100; 99 % of the layer top is within <value>): the tetrahedra above the layer are much larger than the last layer there
+
+意味
+    RANS のプリズム層の上面で、その上の四面体の高さと最後の層の高さの比（大きいほうを小さいほうで割った値）の最大が 100 を超える。計算は止まらない。その場所では、セルの大きさが急に変わる。
+
+主な原因
+    フィンの縁や先端のように、層の柱が開く場所で、最後の層が薄くなった。
+
+対処
+    ``mesh_stats.json`` の ``bl_top_ratio_max`` と ``bl_top_ratio_p99`` を段ごとに比べる。99 % の位置の値が小さければ、大きいのは一部の場所だけである。
+
+関連
+    :ref:`sec-cfd-size-factor`
+
 .. _IY-F520:
 
 IY-F520

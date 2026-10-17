@@ -250,7 +250,13 @@ pub fn ensure_mesh_stl(opt: &CfdOptions, geom: &Geometry, raw: &[Triangle], work
     let cached = std::fs::read_to_string(&stamp_path).ok().and_then(|t| serde_json::from_str::<Stamp>(&t).ok()).filter(|st| st.hash == hash && su2.exists());
     let was_cached = cached.is_some();
     let stats = match cached {
-        Some(st) => st.stats,
+        Some(st) => {
+            let mut stats = st.stats;
+            if mesh::record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length) {
+                std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
+            }
+            stats
+        }
         None => {
             let _ = std::fs::remove_file(&stamp_path);
             let tools = tools::check_tools(opt, &[]);
@@ -284,7 +290,8 @@ pub fn ensure_mesh_stl(opt: &CfdOptions, geom: &Geometry, raw: &[Triangle], work
                     },
                 )?;
             }
-            let stats: MeshStats = serde_json::from_str(&std::fs::read_to_string(&params.stats_json)?).context("bad mesh_stats.json")?;
+            let mut stats: MeshStats = serde_json::from_str(&std::fs::read_to_string(&params.stats_json)?).context("bad mesh_stats.json")?;
+            mesh::record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length);
             std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
             stats
         }

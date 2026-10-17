@@ -481,4 +481,47 @@ mod tests {
             assert!(!has(&j, "O550"));
         }
     }
+
+    #[test]
+    fn the_cfd_drag_file_adds_up_to_the_table_and_travels_with_it() {
+        use cfd::forces::{AxialRow, BodyCoeffs};
+        let (cfg, _td) = sample_config("cfd_drag");
+        let g = crate::geometry(&cfg).unwrap();
+        let model = aero::AeroModel::new(g, crate::aero_options(&cfg).unwrap());
+        let (machs, alphas) = ([0.3, 0.8, 1.2, 2.0, 3.0], [0.0, 4.0, 8.0, 16.0]);
+        let points: Vec<cfd::table::SolvedPoint> = machs
+            .iter()
+            .flat_map(|&m| alphas.iter().map(move |&a| (m, a)))
+            .map(|(m, a)| {
+                let cn = (2.0 + 0.3 * m) * (2.0 * f64::to_radians(a)).sin();
+                cfd::table::SolvedPoint {
+                    mach: m,
+                    alpha_deg: a,
+                    coeffs: Some(BodyCoeffs { cn, ca: 0.2 + 0.1 * m + 0.002 * a * a, mom: cn * (1.0 + 0.05 * m) }),
+                }
+            })
+            .collect();
+        for flow in [cfd::config::FlowModel::Euler, cfd::config::FlowModel::Rans] {
+            let (table, fill) = cfd::table::build_from_points(&points, &model, flow, "h".into(), aero::Extrapolation::Linear).unwrap();
+            let report = cfd::CfdReport { axial: fill.axial, ..Default::default() };
+            crate::write_cfd_drag(&cfg, &report).unwrap();
+            let text = std::fs::read_to_string(cfg.out_dir().join("aero_drag_cfd.csv")).unwrap();
+            let mut lines = text.lines();
+            assert_eq!(lines.next(), Some(AxialRow::CSV_HEADER));
+            let rows: Vec<Vec<f64>> = lines.map(|l| l.split(',').map(|v| v.parse().unwrap()).collect()).collect();
+            assert_eq!(rows.len(), table.rows(), "one row per node of the table");
+            let col = |name: &str| AxialRow::CSV_HEADER.split(',').position(|c| c == name).unwrap();
+            let parts = ["ca_cfd", "friction", "base", "fin_edges", "fin_te_base", "boattail", "extra", "roughness"].map(col);
+            let (nozzle, floor_off, floor_on, ca_off, ca_on) = (col("nozzle_removed"), col("floor_off"), col("floor_on"), col("ca_off"), col("ca_on"));
+            for r in &rows {
+                let c = table.lookup(r[0], r[1].to_radians());
+                let sum: f64 = parts.iter().map(|&k| r[k]).sum();
+                // The parts add up to the table's drag at the node: power off, and power on without the nozzle's share of the base.
+                assert!((sum + r[floor_off] - c.ca_off).abs() < 1e-9 && (r[ca_off] - c.ca_off).abs() < 1e-9, "{flow:?} M {} a {}", r[0], r[1]);
+                assert!((sum - r[nozzle] + r[floor_on] - c.ca_on).abs() < 1e-9 && (r[ca_on] - c.ca_on).abs() < 1e-9, "{flow:?} M {} a {}", r[0], r[1]);
+            }
+        }
+        // `--aero-table` copies the file with the table.
+        assert!(crate::AERO_SIDE_FILES.contains(&"aero_drag_cfd.csv"));
+    }
 }

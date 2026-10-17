@@ -32,13 +32,13 @@ HEADER = "mach,alpha_deg,cn,ca_on,ca_off,xcp,cna,damp_s0,damp_s1,damp_s2,cl_delt
 
 
 @pytest.fixture(autouse=True)
-def never_touch_the_committed_log(tmp_path, monkeypatch):
-    """Every run in these tests logs to a file of the test directory, never to the committed heldout_unseal_log.csv."""
+def log(tmp_path, monkeypatch):
+    """The unseal log of these tests is a file of the test directory; the committed heldout_unseal_log.csv stays untouched."""
     committed = ev.UNSEAL_LOG
     snapshot = committed.read_bytes() if committed.exists() else None
-    monkeypatch.setattr(ev, "UNSEAL_LOG", tmp_path / "default_log_must_stay_unused.csv")
-    yield
-    assert not ev.UNSEAL_LOG.exists()
+    path = tmp_path / "unseal_log.csv"
+    monkeypatch.setattr(ev, "UNSEAL_LOG", path)
+    yield path
     assert (committed.read_bytes() if committed.exists() else None) == snapshot
 
 
@@ -299,10 +299,10 @@ def test_held_out_data_in_the_input_do_not_reach_the_output(tmp_path, capsys):
         assert "777.25" not in blob and "0.987654" not in blob
 
 
-def test_unseal_flag_writes_the_log_and_shows_the_held_out_rows(tmp_path, capsys):
+def test_unseal_flag_writes_the_log_and_shows_the_held_out_rows(tmp_path, capsys, log):
     t = write_table(tmp_path / "t", ALL, (2.0, 4.0), lambda m, a: 7.0 * a, lambda m, a: -11.0 * a, lambda m: 0.4)
-    out, log = tmp_path / "eval.csv", tmp_path / "log.csv"
-    assert run_cli(t, "--out", out, "--unseal-held-out", "--reason", "configuration frozen, v1", "--log", log) == 0
+    out = tmp_path / "eval.csv"
+    assert run_cli(t, "--out", out, "--unseal-held-out", "--reason", "configuration frozen, v1") == 0
     rows = read_out(log)
     assert len(rows) == 1
     assert list(rows[0]) == P["split"]["unseal"]["log_columns"]
@@ -315,25 +315,32 @@ def test_unseal_flag_writes_the_log_and_shows_the_held_out_rows(tmp_path, capsys
     assert not any(r["flags"] == "sealed" for r in shown)
     assert "UNSEALED" in capsys.readouterr().out
     # a second look is a second line
-    assert run_cli(t, "--quiet", "--unseal-held-out", "--reason", "again", "--log", log) == 0
+    assert run_cli(t, "--quiet", "--unseal-held-out", "--reason", "again") == 0
     assert [r["reason"] for r in read_out(log)] == ["configuration frozen, v1", "again"]
     assert log.read_text().splitlines()[0] == ",".join(P["split"]["unseal"]["log_columns"])
 
 
-def test_unseal_needs_a_reason_and_logs_nothing_without_one(tmp_path, capsys):
+def test_unseal_needs_a_reason_and_logs_nothing_without_one(tmp_path, log):
     t = exact_table(tmp_path / "t")
-    log = tmp_path / "log.csv"
-    assert run_cli(t, "--unseal-held-out", "--log", log) == 2
-    assert run_cli(t, "--unseal-held-out", "--reason", "   ", "--log", log) == 2
-    assert run_cli(t, "--reason", "why", "--log", log) == 2
+    assert run_cli(t, "--unseal-held-out") == 2
+    assert run_cli(t, "--unseal-held-out", "--reason", "   ") == 2
+    assert run_cli(t, "--reason", "why") == 2
     assert not log.exists()
 
 
-def test_a_refused_input_is_not_logged(tmp_path):
+def test_the_protocol_and_the_log_cannot_be_chosen_on_the_command_line(tmp_path, log):
+    t = exact_table(tmp_path / "t")
+    for opt in ("--log", "--protocol"):
+        with pytest.raises(SystemExit) as e:
+            run_cli(t, "--unseal-held-out", "--reason", "x", opt, tmp_path / "other")
+        assert e.value.code == 2
+    assert not log.exists()
+
+
+def test_a_refused_input_is_not_logged(tmp_path, log):
     machs = [1.08, 1.29, 1.83, 2.38, 2.72, 3.15, 3.73, 4.30]
     t = write_table(tmp_path / "t", machs, (2.0, 4.0), lambda m, a: 7.0 * a, lambda m, a: -11.0 * a, lambda m: 0.4)
-    log = tmp_path / "log.csv"
-    assert run_cli(t, "--unseal-held-out", "--reason", "x", "--log", log) == 2
+    assert run_cli(t, "--unseal-held-out", "--reason", "x") == 2
     assert not log.exists()
 
 

@@ -13,11 +13,11 @@ Usage:
                           ca_off of the aero_table.csv beside it (--table; Euler)
   cfd_euler.csv           the stored Euler summary of doc/data/validation/basic_finner/ (--base-treatment fairing | flat)
 
-Every reference value, rule and the dev / held-out split is in protocol.json (--protocol); this script holds none of them.
+Every reference value, rule and the dev / held-out split is in protocol.json beside measured.csv; this script holds none of them.
 The model coefficients at the effective yaw of each Table IX group, the measured side, the probable-error rules and the flags
 are defined there. Only the dev Mach numbers are reported. A held-out Mach number prints "sealed"; it is reported only with
 --unseal-held-out --reason "<text>", which first appends a line (UTC time, reason, sha256 of the input, protocol version) to
-heldout_unseal_log.csv (--log).
+heldout_unseal_log.csv beside protocol.json. The protocol and the log are not options: they are the committed files.
 
 An input whose Mach numbers differ from a group Mach by more than 1e-3 (for example the rounded 1.08, 1.29, ... of the toml) is
 refused with exit code 2; nothing is interpolated in Mach.
@@ -615,24 +615,22 @@ def log_unseal(path, P, reason, input_path, digest):
 
 def parse_args(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
-                                 epilog="Rules, reference values and the dev / held-out split: protocol.json.")
+                                 epilog="Rules, reference values and the dev / held-out split: protocol.json (fixed, not an option).")
     ap.add_argument("input", help="aero_table.csv, cfd_cases.csv or cfd_euler.csv")
     ap.add_argument("--out", help="write the rows as CSV")
-    ap.add_argument("--protocol", default=str(PROTOCOL), help="protocol.json (default: beside measured.csv)")
     ap.add_argument("--sidecar", help="aero_table.json (default: beside the input)")
     ap.add_argument("--report", help="cfd_report.json for the RANS axial breakdown (default: beside cfd_cases.csv)")
     ap.add_argument("--table", help="aero_table.csv of the CFD run for the model terms of CX0 (default: beside cfd_cases.csv)")
     ap.add_argument("--base-treatment", help="rows of cfd_euler.csv to score (fairing or flat)")
     ap.add_argument("--unseal-held-out", action="store_true", help="also report the held-out Mach numbers (logged)")
     ap.add_argument("--reason", help="why the held-out Mach numbers are looked at (required with --unseal-held-out)")
-    ap.add_argument("--log", default=str(UNSEAL_LOG), help="log of the unsealings (default: heldout_unseal_log.csv beside protocol.json)")
     ap.add_argument("--quiet", action="store_true", help="do not print the table")
     return ap.parse_args(argv)
 
 
 def run(argv):
     args = parse_args(argv)
-    P = load_protocol(args.protocol)
+    P = load_protocol(PROTOCOL)
     if args.unseal_held_out and not (args.reason or "").strip():
         raise Refused("--unseal-held-out needs a non-empty --reason")
     if args.reason and not args.unseal_held_out:
@@ -643,17 +641,17 @@ def run(argv):
     node_of = match_machs(P, source)
     dev, held = list(P["split"]["dev_machs"]), list(P["split"]["held_out_machs"])
     if args.unseal_held_out:
-        log_unseal(args.log, P, args.reason, args.input, source.sha256)
+        log_unseal(UNSEAL_LOG, P, args.reason, args.input, source.sha256)
         shown, sealed = sorted(dev + held), []
     else:
         shown, sealed = sorted(dev), sorted(held)
     rows = evaluate_groups(P, source, shown, node_of) + sealed_rows(P, sealed)
     rows.sort(key=lambda r: (r.mach, r.coefficient != "*"))
     notes = [f"input {Path(args.input).name} ({source.kind}) sha256 {source.sha256[:16]}"] + source.notes
-    notes.append("held-out Machs " + (f"UNSEALED (logged in {Path(args.log).name}): {args.reason}" if args.unseal_held_out
+    notes.append("held-out Machs " + (f"UNSEALED (logged in {UNSEAL_LOG.name}): {args.reason}" if args.unseal_held_out
                                       else "sealed: " + ", ".join(f"{m:g}" for m in sealed)))
     if args.out:
-        header = (f"# Basic Finner evaluation, protocol {P['version']} (doc/data/validation/basic_finner/protocol.json), input "
+        header = (f"# Basic Finner evaluation, protocol {P['version']} (doc/data/validation/basic_finner/protocol.json sha256 {sha256(PROTOCOL)}), input "
                   f"{Path(args.input).name} {source.kind} sha256 {source.sha256}; "
                   + ("all Mach numbers (held-out unsealed)" if args.unseal_held_out else "dev Mach numbers only (held-out sealed)")
                   + "; " + "; ".join(source.notes)

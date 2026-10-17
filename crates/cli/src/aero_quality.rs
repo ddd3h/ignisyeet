@@ -12,7 +12,7 @@
 //! A table without a quality map (an external table, a sidecar of an older version) has unknown quality: the object says
 //! so and nothing is reported or refused.
 
-use aero::quality::{Convergence, Origin, Provenance};
+use aero::quality::{Convergence, Origin, Provenance, Q_SIGNIFICANCE};
 use aero::table::{Extent, QualityStats};
 use aero::AeroTable;
 use serde_json::{json, Value};
@@ -62,32 +62,55 @@ fn extent(e: &Extent, with_count: bool) -> Value {
     o
 }
 
-/// `null` for an empty class of lookups.
-fn class(e: &Extent) -> Value {
+/// `null` for an empty class of lookups. Otherwise the lookups, their Mach and angle extent, the largest dynamic pressure
+/// of the class as a fraction of that of the run (`q_fraction`, null when no dynamic pressure was given) and, for a class
+/// that can cause a finding, whether it matters (`significant`: `q_fraction` reached [`Q_SIGNIFICANCE`]).
+fn class(stats: &QualityStats, e: &Extent, finding: bool) -> Value {
     if e.lookups == 0 {
-        Value::Null
-    } else {
-        extent(e, true)
+        return Value::Null;
     }
+    let mut o = extent(e, true);
+    o["q_fraction"] = stats.q_fraction(e).map_or(Value::Null, num);
+    if finding {
+        o["significant"] = json!(stats.is_significant(e));
+    }
+    o
+}
+
+/// The largest dynamic pressure of each origin and status class as a fraction of the run's: `null` for a class without
+/// lookups (or when no dynamic pressure was given).
+fn q_fractions(stats: &QualityStats) -> Value {
+    let frac = |q: f64, n: u64| (n > 0 && stats.all.q_max > 0.0).then(|| q / stats.all.q_max).map_or(Value::Null, num);
+    let by_origin: serde_json::Map<String, Value> = Origin::ALL.iter().map(|&o| (o.name().to_string(), frac(stats.q_of_origin(o), stats.origin(o)))).collect();
+    let mut by_status = serde_json::Map::new();
+    by_status.insert("none".into(), frac(stats.q_by_status[0], stats.by_status[0]));
+    for c in Convergence::ALL {
+        by_status.insert(c.name().to_string(), frac(stats.q_of_status(c), stats.status(c)));
+    }
+    json!({ "by_origin": by_origin, "by_status": by_status })
 }
 
 /// The `aero_quality` object. `method` is the configured `aero.method`.
 ///
-/// * `known`: the table has a quality map. Without one (an external table, an older sidecar) only `known`, `method` and the
-///   recorded `provenance` are given; `nodes_converged` and `within_hull` are `null`.
+/// * `known`: the table has a quality map. Without one (an external table, a table written without the record) only
+///   `known`, `method` and the recorded `provenance` are given; `nodes_converged` and `within_mach_range` are `null`.
 /// * `by_origin`, `by_status`: the lookups by the doubtful-most node of their interpolation stencil: its origin
 ///   (`model`, `computed`, `interpolated`, `empirical`, `extrapolated`) and the worst convergence status of the CFD cases
-///   behind the nodes (`none`: no case, a component model). Every lookup is in one class of each.
+///   behind the nodes (`none`: no case, a component model). Every lookup is in one class of each. These are raw counts.
+/// * `q_max_pa`, `q_fraction`: the largest dynamic pressure of the run's lookups [Pa] and, per class, the largest dynamic
+///   pressure of its lookups as a fraction of it.
 /// * `extrapolated`, `unconverged`, `unverified`: the lookups that used nodes outside the computed Mach range, nodes of a
 ///   case known not to be converged, and nodes of a case of unknown convergence (and of no case known not to be
-///   converged), with their Mach and angle extent; `null` when there were none.
-/// * `nodes_converged`: no lookup used a node of a case known not to be converged (false: the run exits with status 3).
-/// * `within_hull`: no lookup used an extrapolated node.
+///   converged), with their Mach and angle extent, `q_fraction` and `significant`; `null` when there were none.
+///   `empirical`: the lookups whose doubtful-most node was empirical (above the highest computed angle); informational.
+/// * `nodes_converged`: no lookup that matters used a node of a case known not to be converged (false: the run exits with
+///   status 3). A lookup matters when the class reached [`Q_SIGNIFICANCE`] of the run's maximum dynamic pressure.
+/// * `within_mach_range`: no lookup that matters used an extrapolated node (outside the computed Mach range).
 pub fn json(stats: &QualityStats, table: &AeroTable, method: &str) -> Value {
     let hull = serde_json::to_value(table.meta.computed_hull).unwrap_or(Value::Null);
     let prov = serde_json::to_value(recorded(table)).unwrap_or(Value::Null);
     if !stats.known {
-        return json!({ "known": false, "method": method, "provenance": prov, "nodes_converged": null, "within_hull": null });
+        return json!({ "known": false, "method": method, "provenance": prov, "nodes_converged": null, "within_mach_range": null });
     }
     let by_origin: serde_json::Map<String, Value> = Origin::ALL.iter().map(|&o| (o.name().to_string(), json!(stats.origin(o)))).collect();
     let mut by_status = serde_json::Map::new();
@@ -103,12 +126,16 @@ pub fn json(stats: &QualityStats, table: &AeroTable, method: &str) -> Value {
         "lookups": stats.lookups,
         "by_origin": by_origin,
         "by_status": by_status,
+        "q_max_pa": num(stats.all.q_max),
+        "q_significance": Q_SIGNIFICANCE,
+        "q_fraction": q_fractions(stats),
         "extent": extent(&stats.all, false),
-        "extrapolated": class(&stats.extrapolated),
-        "unconverged": class(&stats.unconverged),
-        "unverified": class(&stats.unverified),
-        "nodes_converged": stats.unconverged.lookups == 0,
-        "within_hull": stats.extrapolated.lookups == 0,
+        "extrapolated": class(stats, &stats.extrapolated, true),
+        "empirical": class(stats, &stats.empirical, false),
+        "unconverged": class(stats, &stats.unconverged, true),
+        "unverified": class(stats, &stats.unverified, true),
+        "nodes_converged": !stats.is_significant(&stats.unconverged),
+        "within_mach_range": !stats.is_significant(&stats.extrapolated),
     })
 }
 
@@ -121,19 +148,24 @@ pub struct Findings {
     pub not_usable: Option<String>,
 }
 
-fn range_text(e: &Extent) -> String {
-    format!("Mach {:.2} to {:.2}, |alpha| up to {:.1} deg", e.mach_min, e.mach_max, e.alpha_max_deg)
+/// `Mach 0.30 to 0.45, |alpha| up to 1.1 deg; dynamic pressure up to 63 % of the maximum` of a class of lookups.
+fn range_text(stats: &QualityStats, e: &Extent) -> String {
+    let q = stats.q_fraction(e).map_or(String::new(), |f| format!("; dynamic pressure up to {:.0} % of the maximum", 100.0 * f));
+    format!("Mach {:.2} to {:.2}, |alpha| up to {:.1} deg{q}", e.mach_min, e.mach_max, e.alpha_max_deg)
 }
 
 /// The warnings and the exit reason for the lookups of a run (`stats` from [`AeroTable::quality_stats`]).
+///
+/// A class of lookups gives a finding only where the aerodynamics matter: when its largest dynamic pressure reached
+/// [`Q_SIGNIFICANCE`] of the largest of the run ([`QualityStats::is_significant`]).
 pub fn findings(stats: &QualityStats, table: &AeroTable) -> Findings {
     let mut f = Findings::default();
     if !stats.known || stats.lookups == 0 {
         return f;
     }
     let total = stats.lookups;
-    let n = stats.unconverged.lookups;
-    if n > 0 {
+    if stats.is_significant(&stats.unconverged) {
+        let n = stats.unconverged.lookups;
         let classes: Vec<String> =
             Convergence::ALL.iter().filter(|c| c.is_unconverged() && stats.status(**c) > 0).map(|&c| format!("{} {}", stats.status(c), c.name())).collect();
         let body = format!(
@@ -141,27 +173,28 @@ pub fn findings(stats: &QualityStats, table: &AeroTable) -> Findings {
              error the table does not bound; rerun those cases to convergence (more iterations, a smoother mesh) or keep the flight away from them, see \
              convergence in cfd_cases.csv and cfd_report.json",
             classes.join(", "),
-            range_text(&stats.unconverged)
+            range_text(stats, &stats.unconverged)
         );
         f.warnings.push(format!("[IY-O550] {body} (exit status 3, IY-O034)"));
         f.not_usable = Some(format!("{NOT_USABLE}: [IY-O034] {body}"));
     }
-    let n = stats.extrapolated.lookups;
-    if n > 0 {
+    if stats.is_significant(&stats.extrapolated) {
+        let n = stats.extrapolated.lookups;
         let computed =
             table.meta.computed_hull.and_then(|h| h.mach).map_or(String::new(), |m| format!("; the CFD cases cover Mach {:.2} to {:.2}", m[0], m[1]));
         f.warnings.push(format!(
             "[IY-O551] {n} of {total} aero lookups used table nodes outside the Mach range of the CFD cases ({}{computed}): the table holds the values of the \
              nearest computed Mach number there (CFD data is never extrapolated in Mach); add cases at those Mach numbers for the flight they matter in",
-            range_text(&stats.extrapolated)
+            range_text(stats, &stats.extrapolated)
         ));
     }
-    let n = stats.unverified.lookups;
-    if n > 0 {
+    if stats.is_significant(&stats.unverified) {
+        let n = stats.unverified.lookups;
         f.warnings.push(format!(
-            "[IY-O552] {n} of {total} aero lookups used table nodes of CFD cases whose convergence is unknown ({}): a case taken from a run that did not \
-             classify convergence, or with too little history to judge it; delete their done.json in the CFD working directory and run aero again to solve and classify them",
-            range_text(&stats.unverified)
+            "[IY-O552] {n} of {total} aero lookups used table nodes of CFD cases whose convergence is unknown ({}): a case whose stored result has no \
+             convergence classification, or with too little history to judge it; delete their done.json in the CFD working directory and run aero again to \
+             solve and classify them",
+            range_text(stats, &stats.unverified)
         ));
     }
     f
@@ -215,7 +248,7 @@ mod tests {
         let s = t.quality_stats();
         let j = json(&s, &t, "table");
         assert_eq!((j["known"].as_bool(), j["method"].as_str()), (Some(false), Some("table")));
-        assert!(j["nodes_converged"].is_null() && j["within_hull"].is_null() && j.get("by_origin").is_none());
+        assert!(j["nodes_converged"].is_null() && j["within_mach_range"].is_null() && j.get("by_origin").is_none());
         assert_eq!(findings(&s, &t), Findings::default());
     }
 
@@ -243,7 +276,7 @@ mod tests {
         assert!(w[1].starts_with("[IY-O551] 2 of 4 aero lookups used table nodes outside the Mach range of the CFD cases (Mach 2.50 to 3.00"), "{}", w[1]);
         assert!(w[2].starts_with("[IY-O552] 1 of 4 "), "{}", w[2]);
         let j = json(&s, &t, "cfd");
-        assert_eq!((j["nodes_converged"].as_bool(), j["within_hull"].as_bool(), j["known"].as_bool()), (Some(false), Some(false), Some(true)));
+        assert_eq!((j["nodes_converged"].as_bool(), j["within_mach_range"].as_bool(), j["known"].as_bool()), (Some(false), Some(false), Some(true)));
         assert_eq!(j["lookups"], 4);
         assert_eq!(j["by_origin"]["extrapolated"], 2);
         assert_eq!(j["by_status"]["unfinished"], 1);
@@ -256,14 +289,63 @@ mod tests {
     }
 
     #[test]
+    fn a_class_of_lookups_counts_only_where_the_dynamic_pressure_matters() {
+        // Row 0 (Mach 0) is extrapolated, row 1 (Mach 1) not converged, rows 2 and 3 are clean.
+        let t = table(|i| match i {
+            0 => NodeQuality::new(Origin::Extrapolated, Some(Convergence::Converged)),
+            1 => NodeQuality::new(Origin::Interpolated, Some(Convergence::Stalled)),
+            _ => NodeQuality::new(Origin::Interpolated, Some(Convergence::Converged)),
+        });
+        // The flight reaches 100 kPa at Mach 2.5; it used the extrapolated row at 3 kPa (Mach 0) and, between the extrapolated
+        // and the stalled row, at 2 kPa (Mach 0.9).
+        t.lookup_q(0.0, 0.02, 3000.0);
+        t.lookup_q(0.9, 0.02, 2000.0);
+        t.lookup_q(2.5, 0.02, 100_000.0);
+        let s = t.quality_stats();
+        assert_eq!((s.extrapolated.lookups, s.unconverged.lookups), (2, 1), "the lookup at Mach 0.9 used both rows");
+        assert_eq!(s.all.q_max, 100_000.0);
+        assert_eq!((s.extrapolated.q_max, s.unconverged.q_max), (3000.0, 2000.0));
+        assert!((s.q_fraction(&s.extrapolated).unwrap() - 0.03).abs() < 1e-12);
+        assert!(!s.is_significant(&s.extrapolated) && !s.is_significant(&s.unconverged), "3 % and 2 % of the maximum are below the line");
+        assert_eq!(findings(&s, &t), Findings::default(), "no finding, no exit status 3");
+        let j = json(&s, &t, "cfd");
+        // The raw counts stay, the verdicts follow the significance.
+        assert_eq!((j["by_origin"]["extrapolated"].as_u64(), j["by_status"]["stalled"].as_u64()), (Some(2), Some(1)));
+        assert_eq!((j["nodes_converged"].as_bool(), j["within_mach_range"].as_bool()), (Some(true), Some(true)));
+        assert_eq!((j["extrapolated"]["significant"].as_bool(), j["unconverged"]["significant"].as_bool()), (Some(false), Some(false)));
+        assert!((j["extrapolated"]["q_fraction"].as_f64().unwrap() - 0.03).abs() < 1e-12);
+        assert_eq!(j["q_max_pa"].as_f64(), Some(100_000.0));
+        assert_eq!(j["q_significance"].as_f64(), Some(Q_SIGNIFICANCE));
+        assert!((j["q_fraction"]["by_origin"]["extrapolated"].as_f64().unwrap() - 0.03).abs() < 1e-12);
+        assert!(j["q_fraction"]["by_status"]["unfinished"].is_null(), "a class without lookups has no fraction");
+        // The same lookups at 6 % and 5 % of the maximum: both count.
+        t.reset_out_of_range_stats();
+        t.lookup_q(0.0, 0.02, 6000.0);
+        t.lookup_q(0.9, 0.02, 5000.0);
+        t.lookup_q(2.5, 0.02, 100_000.0);
+        let s = t.quality_stats();
+        assert!(s.is_significant(&s.extrapolated) && s.is_significant(&s.unconverged));
+        let f = findings(&s, &t);
+        assert!(f.not_usable.as_deref().unwrap().contains("dynamic pressure up to 5 % of the maximum"), "{:?}", f.not_usable);
+        assert!(f.warnings.iter().any(|w| w.starts_with("[IY-O551]") && w.contains("dynamic pressure up to 6 % of the maximum")), "{:?}", f.warnings);
+        let j = json(&s, &t, "cfd");
+        assert_eq!((j["nodes_converged"].as_bool(), j["within_mach_range"].as_bool()), (Some(false), Some(false)));
+        // Lookups without a dynamic pressure all count (nothing says they do not matter).
+        t.reset_out_of_range_stats();
+        t.lookup(0.0, 0.02);
+        let s = t.quality_stats();
+        assert!(s.is_significant(&s.extrapolated) && s.q_fraction(&s.extrapolated).is_none());
+    }
+
+    #[test]
     fn converged_lookups_have_no_findings_and_a_clean_object() {
         let t = table(|_| NodeQuality::new(Origin::Interpolated, Some(Convergence::Converged)));
         t.lookup(0.5, 0.05);
         let s = t.quality_stats();
         assert_eq!(findings(&s, &t), Findings::default());
         let j = json(&s, &t, "cfd");
-        assert_eq!((j["nodes_converged"].as_bool(), j["within_hull"].as_bool()), (Some(true), Some(true)));
-        assert!(j["unconverged"].is_null() && j["extrapolated"].is_null() && j["unverified"].is_null());
+        assert_eq!((j["nodes_converged"].as_bool(), j["within_mach_range"].as_bool()), (Some(true), Some(true)));
+        assert!(j["unconverged"].is_null() && j["extrapolated"].is_null() && j["unverified"].is_null() && j["empirical"].is_null());
         // No lookups: nothing to report.
         t.reset_out_of_range_stats();
         assert_eq!(findings(&t.quality_stats(), &t), Findings::default());
@@ -345,21 +427,22 @@ mod tests {
         assert_eq!(crate::run_sim(&cfg, None).unwrap(), None);
         let j = read(&cfg, "summary.json");
         let q = &j["aero_quality"];
-        assert_eq!((q["known"].as_bool(), q["nodes_converged"].as_bool(), q["within_hull"].as_bool()), (Some(true), Some(true), Some(true)));
+        assert_eq!((q["known"].as_bool(), q["nodes_converged"].as_bool(), q["within_mach_range"].as_bool()), (Some(true), Some(true), Some(true)));
         assert!(q["unconverged"].is_null() && q["lookups"].as_u64().unwrap() > 1000);
         assert!(!has(&j, "O550") && !has(&j, "O551") && !has(&j, "O552"), "{}", j["warnings"]);
     }
 
     #[test]
-    fn extrapolated_and_unverified_nodes_warn_without_exit_3() {
+    fn extrapolated_and_unverified_nodes_where_the_aerodynamics_matter_warn_without_exit_3() {
         let (mut cfg, td) = sample_config("extrap");
-        // Below Mach 0.2 the table is held at its first computed Mach number; the cases around Mach 1.0 have no verdict.
+        // The table is held at its Mach 1.2 values from 1.2 to 1.4 (the flight reaches Mach 1.54 at its largest dynamic
+        // pressure); the cases around Mach 0.7 to 0.9 have no verdict.
         external(
             &mut cfg,
             &td,
             Some(&|m, _| match m {
-                m if m < 0.2 => NodeQuality::new(Origin::Extrapolated, CONV),
-                m if (0.9..=1.1).contains(&m) => NodeQuality::new(Origin::Interpolated, Some(Convergence::Unknown)),
+                m if (1.2..=1.4).contains(&m) => NodeQuality::new(Origin::Extrapolated, CONV),
+                m if (0.7..=0.9).contains(&m) => NodeQuality::new(Origin::Interpolated, Some(Convergence::Unknown)),
                 _ => NodeQuality::new(Origin::Interpolated, CONV),
             }),
         );
@@ -367,9 +450,37 @@ mod tests {
         let j = read(&cfg, "summary.json");
         assert!(has(&j, "O551") && has(&j, "O552") && !has(&j, "O550"), "{}", j["warnings"]);
         let q = &j["aero_quality"];
-        assert_eq!((q["within_hull"].as_bool(), q["nodes_converged"].as_bool()), (Some(false), Some(true)));
+        assert_eq!((q["within_mach_range"].as_bool(), q["nodes_converged"].as_bool()), (Some(false), Some(true)));
         assert!(q["extrapolated"]["lookups"].as_u64().unwrap() > 0 && q["unverified"]["lookups"].as_u64().unwrap() > 0);
-        assert!(q["extrapolated"]["mach"][1].as_f64().unwrap() < 0.25);
+        assert_eq!((q["extrapolated"]["significant"].as_bool(), q["unverified"]["significant"].as_bool()), (Some(true), Some(true)));
+        assert!(q["extrapolated"]["q_fraction"].as_f64().unwrap() > 0.5, "the flight reaches its largest dynamic pressure there: {q}");
+        assert!(q["extrapolated"]["mach"][0].as_f64().unwrap() >= 1.1 && q["extrapolated"]["mach"][1].as_f64().unwrap() < 1.5);
+    }
+
+    #[test]
+    fn nodes_used_only_at_a_small_dynamic_pressure_neither_warn_nor_stop_the_run() {
+        // The default CFD Mach list starts at 0.3: the flight leaves the rail inside the held region. At sea level
+        // Mach 0.3 is 4 % of the maximum dynamic pressure of the sample flight, so the held values hardly matter.
+        let (mut cfg, td) = sample_config("low_q");
+        external(&mut cfg, &td, Some(&|m, _| NodeQuality::new(if m < 0.3 { Origin::Extrapolated } else { Origin::Interpolated }, CONV)));
+        assert_eq!(crate::run_sim(&cfg, None).unwrap(), None);
+        let j = read(&cfg, "summary.json");
+        let q = &j["aero_quality"];
+        assert!(q["extrapolated"]["lookups"].as_u64().unwrap() > 10_000, "the launch from rest is in the held region: {q}");
+        let f = q["extrapolated"]["q_fraction"].as_f64().unwrap();
+        assert!(f > 0.01 && f < 0.05, "q at the edge of the held region is a few percent of the maximum: {f}");
+        assert_eq!((q["extrapolated"]["significant"].as_bool(), q["within_mach_range"].as_bool()), (Some(false), Some(true)));
+        assert!(!has(&j, "O551"), "{}", j["warnings"]);
+        // Cases that did not converge only in that region do not stop the run either, and say so in the object.
+        let (mut cfg, td) = sample_config("low_q_bad");
+        external(&mut cfg, &td, Some(&|m, _| NodeQuality::new(Origin::Interpolated, if m < 0.2 { Some(Convergence::Stalled) } else { CONV })));
+        assert_eq!(crate::run_sim(&cfg, None).unwrap(), None, "a stalled case where the dynamic pressure is 2 % of the maximum is not counted");
+        let j = read(&cfg, "summary.json");
+        let q = &j["aero_quality"];
+        assert!(q["unconverged"]["lookups"].as_u64().unwrap() > 0 && q["unconverged"]["significant"].as_bool() == Some(false));
+        assert_eq!(q["nodes_converged"].as_bool(), Some(true));
+        assert!(!has(&j, "O550"), "{}", j["warnings"]);
+        assert!(q["by_status"]["stalled"].as_u64().unwrap() > 0, "the raw counts stay");
     }
 
     #[test]
@@ -380,7 +491,7 @@ mod tests {
         let j = read(&cfg, "summary.json");
         let q = &j["aero_quality"];
         assert_eq!((q["known"].as_bool(), q["method"].as_str()), (Some(false), Some("table")));
-        assert!(q["nodes_converged"].is_null() && q["within_hull"].is_null() && q["provenance"].is_null());
+        assert!(q["nodes_converged"].is_null() && q["within_mach_range"].is_null() && q["provenance"].is_null());
         for code in ["O034", "O547", "O548", "O549", "O550", "O551", "O552"] {
             assert!(!has(&j, code), "{code}: {}", j["warnings"]);
         }
@@ -404,7 +515,8 @@ mod tests {
         for code in ["O034", "O547", "O548", "O549", "O550", "O551", "O552"] {
             assert!(!has(&j, code), "{code}: {}", j["warnings"]);
         }
-        // A table cached by the previous format (no records in the sidecar) is still a model table in memory.
+        // A cached table whose sidecar has no records has unknown quality, in the results as in the sidecar (it is not
+        // rewritten): the report says "not recorded" for the same table.
         let path = cfg.out_dir().join("aero_table.json");
         let mut old = side.clone();
         old.as_object_mut().unwrap().remove("quality");
@@ -412,8 +524,10 @@ mod tests {
         old["format_version"] = 4.into();
         std::fs::write(&path, serde_json::to_string(&old).unwrap()).unwrap();
         assert_eq!(crate::run_sim(&cfg, None).unwrap(), None);
-        assert_eq!(read(&cfg, "summary.json")["aero_quality"]["known"], true);
-        assert!(!read(&cfg, "aero_table.json").get("quality").is_some_and(|q| !q.is_null()), "a cached table is not rewritten");
+        let q = &read(&cfg, "summary.json")["aero_quality"];
+        assert_eq!((q["known"].as_bool(), q["provenance"].is_null()), (Some(false), true));
+        let side = read(&cfg, "aero_table.json");
+        assert!(side.get("quality").is_none() && side.get("provenance").is_none() && side["format_version"] == 4, "a cached table is not rewritten");
     }
 
     #[test]

@@ -130,6 +130,17 @@ impl Convergence {
     }
 }
 
+/// A finding about the quality of the nodes a flight used counts only where the aerodynamics matter: where the largest
+/// dynamic pressure of the lookups that used such nodes reached at least this fraction of the largest dynamic pressure
+/// of the run's lookups.
+///
+/// The aerodynamic force is proportional to the dynamic pressure `q = rho v^2 / 2`. A flight starts from rest and a
+/// descent under a parachute is slow: there `q` is far below its maximum, the aerodynamics hardly affect the trajectory,
+/// and a poor coefficient there changes nothing that matters. 5 % of the maximum is the line below which the force is
+/// negligible against the largest one; a coefficient held at the Mach 0.3 value (q of about 4 % of the maximum on the
+/// sample flight) does not warn, one used near the maximum does. For a dispersion study the maxima are those over all runs.
+pub const Q_SIGNIFICANCE: f64 = 0.05;
+
 /// Origin and convergence status of one table node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeQuality {
@@ -399,6 +410,7 @@ pub struct Provenance {
     /// The cache key of the table (the same value as `source_hash`).
     pub config_hash: String,
     /// Only for `cfd`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cfd: Option<CfdProvenance>,
 }
 

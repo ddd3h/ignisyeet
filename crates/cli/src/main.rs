@@ -1296,10 +1296,6 @@ fn general_axes() -> (Vec<f64>, Vec<f64>) {
 
 fn aero_table_for(cfg: &Config, force: bool, sub: Sub) -> Result<AeroTable> {
     let mut t = aero_table_inner(cfg, force, sub)?;
-    // A cached table of a component method written before the sidecar recorded its quality: every node is `model`.
-    if matches!(cfg.aero.method, config::AeroMethod::Barrowman | config::AeroMethod::Panel) && t.meta.quality.is_none() {
-        t.set_model_quality();
-    }
     if cfg.aero.method == config::AeroMethod::Table && !t.has_roll_terms() {
         // External table without roll data: use the Barrowman roll terms of the current geometry.
         match geometry(cfg) {

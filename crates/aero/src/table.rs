@@ -29,13 +29,37 @@
 //! and Magnus columns) or 18 (without `cmpa`).
 
 use crate::model::{axial_alpha_factor, AeroModel};
-use crate::quality::{code_origin_rank, code_status_rank, ComputedHull, Convergence, NodeQuality, Origin, Provenance, QualityMap};
+use crate::quality::{code_origin_rank, code_status_rank, ComputedHull, Convergence, NodeQuality, Origin, Provenance, QualityMap, Q_SIGNIFICANCE};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+
+/// Whether a lookup is counted in the statistics, and the dynamic pressure it carries.
+#[derive(Debug, Clone, Copy)]
+enum Rec {
+    /// Not counted (static-margin lookups, the expansion of a table).
+    No,
+    /// Counted, without a dynamic pressure.
+    Yes,
+    /// Counted with the dynamic pressure \[Pa\] of the flight state.
+    Q(f64),
+}
+
+impl Rec {
+    fn on(self) -> bool {
+        !matches!(self, Rec::No)
+    }
+
+    fn q(self) -> Option<f64> {
+        match self {
+            Rec::Q(q) => Some(q),
+            _ => None,
+        }
+    }
+}
 
 /// Counters of lookups outside the tabulated range (shared by all clones of a table).
 #[derive(Debug, Default)]
@@ -50,9 +74,14 @@ struct RangeCounters {
     max_abs_alpha_deg: AtomicU64,
     /// Smallest Mach requested over all lookups of a table with a quality map.
     min_mach: MinBits,
+    /// Largest dynamic pressure [Pa] given with a lookup (bits), overall and of the lookups of each origin and status class.
+    q_max: AtomicU64,
+    q_by_origin: [AtomicU64; 5],
+    q_by_status: [AtomicU64; 7],
     /// Extents of the lookups that used extrapolated nodes, nodes of an unconverged case and nodes of a case of
     /// unknown convergence ([`ExtentCounters`]).
     extrapolated: ExtentCounters,
+    empirical: ExtentCounters,
     unconverged: ExtentCounters,
     unverified: ExtentCounters,
 }
@@ -148,10 +177,11 @@ impl ExtentCounters {
         self.alpha_max.store(0, Ordering::Relaxed);
     }
 
-    fn snapshot(&self, lookups: u64) -> Extent {
+    fn snapshot(&self, lookups: u64, q_max: f64) -> Extent {
         let min = self.mach_min.load(Ordering::Relaxed);
         Extent {
             lookups,
+            q_max,
             mach_min: if min == UNSET { f64::NAN } else { f64::from_bits(min) },
             mach_max: if lookups == 0 { f64::NAN } else { f64::from_bits(self.mach_max.load(Ordering::Relaxed)) },
             alpha_max_deg: if lookups == 0 { f64::NAN } else { f64::from_bits(self.alpha_max.load(Ordering::Relaxed)) },
@@ -163,6 +193,8 @@ impl ExtentCounters {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Extent {
     pub lookups: u64,
+    /// Largest dynamic pressure [Pa] among the lookups of the class (0: none was given, see [`AeroTable::lookup_q`]).
+    pub q_max: f64,
     /// NaN when there were no lookups of the class.
     pub mach_min: f64,
     pub mach_max: f64,
@@ -187,10 +219,15 @@ pub struct QualityStats {
     pub by_origin: [u64; 5],
     /// Index 0: no CFD case behind the nodes; index `r`: worst status of rank `r` ([`Convergence::rank`]).
     pub by_status: [u64; 7],
+    /// Largest dynamic pressure [Pa] of the lookups of each class (same indices; 0: none given).
+    pub q_by_origin: [f64; 5],
+    pub q_by_status: [f64; 7],
     /// Mach and angle range of all lookups.
     pub all: Extent,
     /// Lookups that used extrapolated nodes (the Mach number was outside the computed range).
     pub extrapolated: Extent,
+    /// Lookups whose doubtful-most node was empirical (above the highest computed angle); informational.
+    pub empirical: Extent,
     /// Lookups that used nodes of a case known not to be converged.
     pub unconverged: Extent,
     /// Lookups that used nodes of a case of unknown convergence (and of no case known not to be converged).
@@ -198,6 +235,28 @@ pub struct QualityStats {
 }
 
 impl QualityStats {
+    /// The largest dynamic pressure [Pa] among the lookups of a class as a fraction of that of all lookups; `None` when
+    /// the class has no lookups or no dynamic pressure was given.
+    pub fn q_fraction(&self, class: &Extent) -> Option<f64> {
+        (class.lookups > 0 && self.all.q_max > 0.0).then(|| class.q_max / self.all.q_max)
+    }
+
+    /// Whether a class of lookups matters: it has lookups and, when dynamic pressures were given, it reached at least
+    /// [`Q_SIGNIFICANCE`] of the maximum (see there). Without dynamic pressures every lookup counts.
+    pub fn is_significant(&self, class: &Extent) -> bool {
+        class.lookups > 0 && self.q_fraction(class).is_none_or(|f| f >= Q_SIGNIFICANCE)
+    }
+
+    /// Largest dynamic pressure [Pa] among the lookups of the origin class `o`.
+    pub fn q_of_origin(&self, o: Origin) -> f64 {
+        self.q_by_origin[o.rank() as usize]
+    }
+
+    /// Largest dynamic pressure [Pa] among the lookups of the worst-status class `c`.
+    pub fn q_of_status(&self, c: Convergence) -> f64 {
+        self.q_by_status[c.rank() as usize]
+    }
+
     /// Lookups of the worst-status class `c`.
     pub fn status(&self, c: Convergence) -> u64 {
         self.by_status[c.rank() as usize]
@@ -710,7 +769,7 @@ impl AeroTable {
             let [u, v, w] = airspeed_direction(ar, br);
             let total = v.hypot(w).atan2(u);
             let eff = total.min(std::f64::consts::PI - total);
-            expand_axisymmetric(&self.cl4_for_fins(self.lookup_rec(m, eff, false)), ar, br, d, cant, roll)
+            expand_axisymmetric(&self.cl4_for_fins(self.lookup_rec(m, eff, Rec::No)), ar, br, d, cant, roll)
         });
         g.lag_columns = self.lag_columns;
         g.meta.quality = quality;
@@ -1032,7 +1091,10 @@ impl AeroTable {
             }
         }
         c.min_mach.0.store(UNSET, Ordering::Relaxed);
-        for e in [&c.extrapolated, &c.unconverged, &c.unverified] {
+        for a in std::iter::once(&c.q_max).chain(c.q_by_origin.iter()).chain(c.q_by_status.iter()) {
+            a.store(0, Ordering::Relaxed);
+        }
+        for e in [&c.extrapolated, &c.empirical, &c.unconverged, &c.unverified] {
             e.reset();
         }
     }
@@ -1053,8 +1115,12 @@ impl AeroTable {
         let lookups: u64 = by_origin.iter().sum();
         let unconverged: u64 = by_status[Convergence::Unfinished.rank() as usize..].iter().sum();
         let min = load(&c.min_mach.0);
+        let q = |a: &AtomicU64| f64::from_bits(load(a));
+        let q_by_origin: [f64; 5] = std::array::from_fn(|k| q(&c.q_by_origin[k]));
+        let q_by_status: [f64; 7] = std::array::from_fn(|k| q(&c.q_by_status[k]));
         let all = Extent {
             lookups,
+            q_max: q(&c.q_max),
             mach_min: if min == UNSET { f64::NAN } else { f64::from_bits(min) },
             mach_max: if lookups == 0 { f64::NAN } else { f64::from_bits(load(&c.max_mach)) },
             alpha_max_deg: if lookups == 0 { f64::NAN } else { f64::from_bits(load(&c.max_abs_alpha_deg)) },
@@ -1064,10 +1130,13 @@ impl AeroTable {
             lookups,
             by_origin,
             by_status,
+            q_by_origin,
+            q_by_status,
             all,
-            extrapolated: c.extrapolated.snapshot(by_origin[Origin::Extrapolated.rank() as usize]),
-            unconverged: c.unconverged.snapshot(unconverged),
-            unverified: c.unverified.snapshot(by_status[Convergence::Unknown.rank() as usize]),
+            extrapolated: c.extrapolated.snapshot(by_origin[Origin::Extrapolated.rank() as usize], q_by_origin[Origin::Extrapolated.rank() as usize]),
+            empirical: c.empirical.snapshot(by_origin[Origin::Empirical.rank() as usize], q_by_origin[Origin::Empirical.rank() as usize]),
+            unconverged: c.unconverged.snapshot(unconverged, q_by_status[Convergence::Unfinished.rank() as usize..].iter().copied().fold(0.0, f64::max)),
+            unverified: c.unverified.snapshot(by_status[Convergence::Unknown.rank() as usize], q_by_status[Convergence::Unknown.rank() as usize]),
         }
     }
 
@@ -1117,10 +1186,21 @@ impl AeroTable {
         Some((o, st))
     }
 
-    fn record(&self, m: f64, alpha_deg: f64, angle_out: bool, stencil: Option<(u8, u8)>) {
+    fn record(&self, m: f64, alpha_deg: f64, angle_out: bool, stencil: Option<(u8, u8)>, q: Option<f64>) {
         let c = &self.counters;
         let shard = &c.shards[shard_index()];
+        let q_bits = q.filter(|q| q.is_finite() && *q > 0.0).map(f64::to_bits);
+        if let Some(b) = q_bits {
+            raise(&c.q_max, b);
+        }
         if let Some((origin, status)) = stencil {
+            if let Some(b) = q_bits {
+                raise(&c.q_by_origin[origin as usize], b);
+                raise(&c.q_by_status[status as usize], b);
+            }
+            if origin == Origin::Empirical.rank() {
+                c.empirical.add(m, alpha_deg);
+            }
             shard.by_origin[origin as usize].fetch_add(1, Ordering::Relaxed);
             shard.by_status[status as usize].fetch_add(1, Ordering::Relaxed);
             if m.is_finite() {
@@ -1174,11 +1254,18 @@ impl AeroTable {
     ///
     /// Panics for a general table; use [`lookup6`](Self::lookup6).
     pub fn lookup(&self, m: f64, alpha: f64) -> AeroCoeffs {
-        self.lookup_rec(m, alpha, true)
+        self.lookup_rec(m, alpha, Rec::Yes)
     }
 
-    /// [`lookup`](Self::lookup); counts the lookup in the range statistics only when `rec` is set.
-    fn lookup_rec(&self, m: f64, alpha: f64, rec: bool) -> AeroCoeffs {
+    /// [`lookup`](Self::lookup) of a flight state with the dynamic pressure `q` \[Pa\]: the quality statistics also keep
+    /// the largest `q` of each class of lookups, so that a finding counts only where the aerodynamics matter
+    /// ([`Q_SIGNIFICANCE`]).
+    pub fn lookup_q(&self, m: f64, alpha: f64, q: f64) -> AeroCoeffs {
+        self.lookup_rec(m, alpha, Rec::Q(q))
+    }
+
+    /// [`lookup`](Self::lookup); counts the lookup in the range statistics only when `rec` says so.
+    fn lookup_rec(&self, m: f64, alpha: f64, rec: Rec) -> AeroCoeffs {
         let TableData::Axisymmetric(data) = &self.data else { panic!("lookup() on a general aero table") };
         let clamp = self.meta.extrapolation == Extrapolation::Clamp;
         let (i, tm) = locate(&self.meta.machs, m, true);
@@ -1212,9 +1299,9 @@ impl AeroTable {
         let mut out = interp(ta);
         let extrapolated = !(0.0..=1.0).contains(&ta);
         let beyond = outside(&self.meta.alphas_deg, alpha_deg);
-        if rec {
+        if rec.on() {
             let stencil = self.stencil(&[(i, i1, tm), (j, j1, ta)]);
-            self.record(m, alpha_deg, beyond, stencil);
+            self.record(m, alpha_deg, beyond, stencil, rec.q());
         }
         if extrapolated {
             let edge = interp(ta.clamp(0.0, 1.0));
@@ -1264,11 +1351,16 @@ impl AeroTable {
     /// positive); axisymmetric tables are expanded from the total angle (see
     /// [`expand_axisymmetric`]).
     pub fn lookup6(&self, m: f64, alpha: f64, beta: f64) -> Coeffs6 {
-        self.lookup6_rec(m, alpha, beta, true)
+        self.lookup6_rec(m, alpha, beta, Rec::Yes)
     }
 
-    /// [`lookup6`](Self::lookup6); counts the lookup in the range statistics only when `rec` is set.
-    fn lookup6_rec(&self, m: f64, alpha: f64, beta: f64, rec: bool) -> Coeffs6 {
+    /// [`lookup6`](Self::lookup6) of a flight state with the dynamic pressure `q` \[Pa\], see [`lookup_q`](Self::lookup_q).
+    pub fn lookup6_q(&self, m: f64, alpha: f64, beta: f64, q: f64) -> Coeffs6 {
+        self.lookup6_rec(m, alpha, beta, Rec::Q(q))
+    }
+
+    /// [`lookup6`](Self::lookup6); counts the lookup in the range statistics only when `rec` says so.
+    fn lookup6_rec(&self, m: f64, alpha: f64, beta: f64, rec: Rec) -> Coeffs6 {
         let data = match &self.data {
             TableData::General(d) => d,
             TableData::Axisymmetric(_) => {
@@ -1293,7 +1385,7 @@ impl AeroTable {
         let (k, tb) = locate(&self.meta.betas_deg, beta.to_degrees(), clamp);
         let extrapolated = !(0.0..=1.0).contains(&ta) || !(0.0..=1.0).contains(&tb);
         let (i1, j1, k1) = ((i + 1).min(self.meta.machs.len() - 1), (j + 1).min(na - 1), (k + 1).min(nb - 1));
-        if rec {
+        if rec.on() {
             // The largest angle is the total angle of attack acos(cos a cos b), not the pitch-plane angle alone.
             let [u, v, w] = airspeed_direction(alpha, beta);
             let stencil = self.stencil(&[(i, i1, tm), (j, j1, ta), (k, k1, tb)]);
@@ -1302,6 +1394,7 @@ impl AeroTable {
                 v.hypot(w).atan2(u).to_degrees(),
                 outside(&self.meta.alphas_deg, alpha.to_degrees()) || outside(&self.meta.betas_deg, beta.to_degrees()),
                 stencil,
+                rec.q(),
             );
         }
         let at = |ii: usize, jj: usize, kk: usize| &data[(ii * na + jj) * nb + kk];
@@ -1393,15 +1486,15 @@ impl AeroTable {
             // nose moment to CN. Not the zero-angle row: with CN(0) = 0 the interpolated moment over
             // the first cell carries the first nonzero row's centre of pressure.
             let da = delta(&self.meta.alphas_deg);
-            let c = self.lookup_rec(m, da, false);
+            let c = self.lookup_rec(m, da, Rec::No);
             let mg = plane(-c.cn / da, c.cn * (c.xcp - x_cg) / (d * da), "normal-force slope dCN/dalpha", "negative");
             return StaticMargins { pitch: mg, yaw: mg, unknown: (!unknown.is_empty()).then(|| unknown.join("; ")) };
         }
         let (da, db) = (delta(&self.meta.alphas_deg), delta(&self.meta.betas_deg));
-        let (p, n) = (self.lookup6_rec(m, da, 0.0, false), self.lookup6_rec(m, -da, 0.0, false));
+        let (p, n) = (self.lookup6_rec(m, da, 0.0, Rec::No), self.lookup6_rec(m, -da, 0.0, Rec::No));
         let dcz = p.cz - n.cz;
         let pitch = plane(dcz, -((p.cm - n.cm) - x_cg / d * dcz), "pitch normal-force slope dCz/dalpha", "positive");
-        let (p, n) = (self.lookup6_rec(m, 0.0, db, false), self.lookup6_rec(m, 0.0, -db, false));
+        let (p, n) = (self.lookup6_rec(m, 0.0, db, Rec::No), self.lookup6_rec(m, 0.0, -db, Rec::No));
         let dcy = p.cy - n.cy;
         let yaw = plane(dcy, (p.cn - n.cn) + x_cg / d * dcy, "yaw normal-force slope dCy/dbeta", "positive");
         StaticMargins { pitch, yaw, unknown: (!unknown.is_empty()).then(|| unknown.join("; ")) }
@@ -1417,13 +1510,13 @@ impl AeroTable {
         let delta = |axis: &[f64]| axis.iter().map(|a| a.abs()).filter(|a| *a > 1e-9).fold(0.5f64, f64::min).to_radians();
         if self.meta.kind == TableKind::Axisymmetric {
             let da = delta(&self.meta.alphas_deg);
-            let c = self.lookup_rec(m, da, false);
+            let c = self.lookup_rec(m, da, Rec::No);
             return c.cn * (c.xcp - x_cg) / (d * da);
         }
         let (da, db) = (delta(&self.meta.alphas_deg), delta(&self.meta.betas_deg));
-        let (p, n) = (self.lookup6_rec(m, da, 0.0, false), self.lookup6_rec(m, -da, 0.0, false));
+        let (p, n) = (self.lookup6_rec(m, da, 0.0, Rec::No), self.lookup6_rec(m, -da, 0.0, Rec::No));
         let pitch = -((p.cm - n.cm) - x_cg / d * (p.cz - n.cz)) / (2.0 * da);
-        let (p, n) = (self.lookup6_rec(m, 0.0, db, false), self.lookup6_rec(m, 0.0, -db, false));
+        let (p, n) = (self.lookup6_rec(m, 0.0, db, Rec::No), self.lookup6_rec(m, 0.0, -db, Rec::No));
         let yaw = ((p.cn - n.cn) + x_cg / d * (p.cy - n.cy)) / (2.0 * db);
         pitch.min(yaw)
     }
@@ -2534,6 +2627,11 @@ mod tests {
         // An axisymmetric table queried through lookup6 is classified by lookup().
         t.lookup6(1.0, 4.0f64.to_radians(), 0.0);
         assert_eq!(t.quality_stats().status(Convergence::Diverged), 1);
+        // The dynamic pressure travels with both kinds of lookup.
+        g.lookup6_q(1.0, 4.0f64.to_radians(), 0.0, 700.0);
+        t.lookup6_q(1.0, 4.0f64.to_radians(), 0.0, 900.0);
+        assert_eq!(g.quality_stats().q_of_status(Convergence::Diverged), 700.0);
+        assert_eq!(t.quality_stats().q_of_status(Convergence::Diverged), 900.0);
     }
 
     #[test]
@@ -2544,5 +2642,50 @@ mod tests {
         let q = t.quality_stats();
         assert!(q.known && q.origin(Origin::Model) == 1 && q.status(Convergence::Converged) == 0 && q.by_status[0] == 1);
         assert_eq!(q.unconverged.lookups + q.extrapolated.lookups + q.unverified.lookups, 0);
+    }
+
+    #[test]
+    fn the_largest_dynamic_pressure_of_each_class_of_lookups_is_kept() {
+        let t = quality_table(|i, j| match (i, j) {
+            (3, _) => node(Origin::Extrapolated, Some(Convergence::Converged)),
+            (2, 2) => node(Origin::Computed, Some(Convergence::Unfinished)),
+            (_, 5) => node(Origin::Empirical, Some(Convergence::Converged)),
+            _ => node(Origin::Interpolated, Some(Convergence::Converged)),
+        });
+        let deg = f64::to_radians;
+        t.lookup_q(0.5, deg(1.0), 100.0); // interpolated, converged
+        t.lookup_q(2.0, deg(4.0), 5000.0); // exactly the computed, unfinished node
+        t.lookup_q(2.5, deg(1.0), 800.0); // rows 2 and 3: extrapolated
+        t.lookup_q(1.5, deg(9.0), 300.0); // alpha 8 to 10 deg: the empirical column
+        t.lookup(1.0, deg(1.0)); // no dynamic pressure given
+        t.lookup_q(0.5, deg(1.0), f64::NAN); // not a dynamic pressure: counted, not kept
+        let q = t.quality_stats();
+        assert_eq!(q.lookups, 6);
+        assert_eq!(q.all.q_max, 5000.0);
+        assert_eq!(
+            (q.q_of_origin(Origin::Interpolated), q.q_of_origin(Origin::Computed), q.q_of_origin(Origin::Extrapolated), q.q_of_origin(Origin::Empirical)),
+            (100.0, 5000.0, 800.0, 300.0)
+        );
+        assert_eq!((q.q_of_status(Convergence::Unfinished), q.q_of_status(Convergence::Converged)), (5000.0, 800.0));
+        assert_eq!((q.unconverged.q_max, q.extrapolated.q_max, q.empirical.q_max, q.unverified.q_max), (5000.0, 800.0, 300.0, 0.0));
+        assert_eq!(q.empirical.lookups, 1);
+        assert_eq!((q.empirical.mach_min, q.empirical.mach_max), (1.5, 1.5));
+        assert!((q.empirical.alpha_max_deg - 9.0).abs() < 1e-9);
+        assert_eq!(q.q_fraction(&q.extrapolated), Some(0.16));
+        assert_eq!(q.q_fraction(&q.unverified), None, "a class without lookups");
+        assert!(q.is_significant(&q.extrapolated) && !q.is_significant(&q.unverified));
+        // The significance line is 5 % of the largest dynamic pressure of the run.
+        t.reset_out_of_range_stats();
+        t.lookup_q(2.0, deg(4.0), 1000.0);
+        t.lookup_q(2.5, deg(1.0), 49.0);
+        let q = t.quality_stats();
+        assert!(!q.is_significant(&q.extrapolated), "49 Pa of 1000 Pa is below the line");
+        t.lookup_q(2.5, deg(1.0), 50.0);
+        let q = t.quality_stats();
+        assert!(q.is_significant(&q.extrapolated), "50 Pa of 1000 Pa is on the line");
+        // Reset clears the dynamic pressures too.
+        t.reset_out_of_range_stats();
+        let q = t.quality_stats();
+        assert_eq!((q.all.q_max, q.q_by_origin, q.q_by_status), (0.0, [0.0; 5], [0.0; 7]));
     }
 }

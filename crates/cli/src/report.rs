@@ -217,17 +217,41 @@ fn code_link(code: &str) -> String {
     format!("<a class=\"code\" href=\"https://www.ddd3h.com/ignisyeet/errors/{area}.html#{}\">{}</a>", esc(&code.to_lowercase()), esc(code))
 }
 
-/// One warning line: the leading `[IY-Xnnn]` becomes a link to the code's documentation.
+/// `text` escaped, with every `IY-Xnnn` in it a link to the code's documentation.
+fn linked(text: &str) -> String {
+    let b = text.as_bytes();
+    let (mut out, mut plain, mut i) = (String::new(), 0, 0);
+    while i + 7 <= b.len() {
+        let code = &b[i..i + 7];
+        let is_code = code.starts_with(b"IY-")
+            && code[3].is_ascii_uppercase()
+            && code[4..].iter().all(u8::is_ascii_digit)
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+            && b.get(i + 7).is_none_or(|c| !c.is_ascii_digit());
+        if is_code {
+            out += &esc(&text[plain..i]);
+            out += &code_link(&text[i..i + 7]);
+            i += 7;
+            plain = i;
+        } else {
+            i += 1;
+        }
+    }
+    out + &esc(&text[plain..])
+}
+
+/// One warning line: the leading `[IY-Xnnn]` becomes a link to the code's documentation, and so does every code named
+/// in the text (the exit code a companion warning refers to).
 fn warning_item(w: &str) -> String {
     if let Some(rest) = w.strip_prefix("[IY-") {
         if let Some(end) = rest.find(']') {
             let code = format!("IY-{}", &rest[..end]);
             if code.len() == 7 {
-                return format!("<li>{} {}</li>", code_link(&code), esc(rest[end + 1..].trim_start()));
+                return format!("<li>{} {}</li>", code_link(&code), linked(rest[end + 1..].trim_start()));
             }
         }
     }
-    format!("<li>{}</li>", esc(w))
+    format!("<li>{}</li>", linked(w))
 }
 
 // ---------------------------------------------------------------- build
@@ -852,6 +876,15 @@ fn quality_figure(a: &Value, states: &[(String, Option<String>)], runs: &[(usize
     )
 }
 
+/// `63.4 kPa` / `820 Pa` of a dynamic pressure in Pa.
+fn q_unit(pa: f64) -> String {
+    if pa >= 1000.0 {
+        format!("{:.1} kPa", pa / 1000.0)
+    } else {
+        format!("{pa:.0} Pa")
+    }
+}
+
 /// The `aero_quality` object of a result file when the table has a quality map.
 fn known_quality(v: Option<&Value>) -> Option<&Value> {
     v?.get("aero_quality").filter(|q| q.get("known").and_then(Value::as_bool) == Some(true))
@@ -862,7 +895,13 @@ fn class_text(q: &Value, key: &str, what: &str) -> Option<String> {
     let n = get(c, "lookups")? as u64;
     let range = span(c.get("mach"), 2, "").map_or(String::new(), |m| format!(", Mach {m}"));
     let alpha = get(c, "alpha_deg_max").map_or(String::new(), |a| format!(", |alpha| up to {a:.1} deg"));
-    Some(format!("{n} lookups {what}{range}{alpha}"))
+    let dyn_p = get(c, "q_fraction").map_or(String::new(), |f| format!(", dynamic pressure up to {:.0} % of the maximum", 100.0 * f));
+    Some(format!("{n} lookups {what}{range}{alpha}{dyn_p}"))
+}
+
+/// Whether the class counts: its dynamic pressure reached the significance line of the run (see `aero_quality`).
+fn class_significant(q: &Value, key: &str) -> bool {
+    q.get(key).and_then(|c| c.get("significant")).and_then(Value::as_bool) == Some(true)
 }
 
 /// The statement about the aerodynamics a result file used; empty when the table has no quality map.
@@ -884,14 +923,27 @@ fn quality_block(v: &Value, title: &str) -> String {
     if !status.is_empty() {
         rows.push(("By convergence of the cases", t(status.join(", "))));
     }
-    if let Some(x) = class_text(q, "unconverged", "used nodes of CFD cases that did not converge") {
-        rows.push(("Not converged", format!("<span class=\"bad\">{}</span>", t(x))));
+    if let Some(m) = get(q, "q_max_pa") {
+        rows.push(("Largest dynamic pressure of the lookups", t(q_unit(m))));
     }
-    if let Some(x) = class_text(q, "unverified", "used nodes of CFD cases of unknown convergence") {
-        rows.push(("Convergence unknown", t(x)));
-    }
-    if let Some(x) = class_text(q, "extrapolated", "used nodes outside the Mach range of the CFD cases") {
-        rows.push(("Outside the CFD cases", t(x)));
+    // A class below the significance line is listed but not counted: the aerodynamics hardly matter there.
+    let line = get(q, "q_significance").map_or(String::new(), |f| format!(" (below {:.0} % of the maximum dynamic pressure: not counted)", 100.0 * f));
+    for (key, label, what, bad) in [
+        ("unconverged", "Not converged", "used nodes of CFD cases that did not converge", true),
+        ("unverified", "Convergence unknown", "used nodes of CFD cases of unknown convergence", false),
+        ("extrapolated", "Outside the CFD Mach range", "used nodes outside the Mach range of the CFD cases", false),
+        ("empirical", "Above the highest computed angle", "used nodes continued with the Barrowman model", false),
+    ] {
+        let Some(x) = class_text(q, key, what) else { continue };
+        let counted = key == "empirical" || class_significant(q, key);
+        let cell = if !counted {
+            t(format!("{x}{line}"))
+        } else if bad {
+            format!("<span class=\"bad\">{}</span>", t(x))
+        } else {
+            t(x)
+        };
+        rows.push((label, cell));
     }
     format!("<h3>{}</h3>{}", t(title), kv(&rows))
 }
@@ -900,13 +952,14 @@ fn quality_block(v: &Value, title: &str) -> String {
 fn quality_notice(what: &str, v: Option<&Value>) -> Option<String> {
     let q = known_quality(v)?;
     let mut parts = Vec::new();
-    if let Some(x) = class_text(q, "unconverged", "used table nodes that depend on CFD cases that did not converge") {
+    let counted = |key: &str, what: &str| class_significant(q, key).then(|| class_text(q, key, what)).flatten();
+    if let Some(x) = counted("unconverged", "used table nodes that depend on CFD cases that did not converge") {
         parts.push(format!("{} ({}): the results are not usable, the run exits with status 3", t(x), code_link("IY-O034")));
     }
-    if let Some(x) = class_text(q, "extrapolated", "used table nodes outside the Mach range of the CFD cases") {
+    if let Some(x) = counted("extrapolated", "used table nodes outside the Mach range of the CFD cases") {
         parts.push(format!("{} ({}): the table holds the values of the nearest computed Mach number there", t(x), code_link("IY-O551")));
     }
-    if let Some(x) = class_text(q, "unverified", "used table nodes of CFD cases of unknown convergence") {
+    if let Some(x) = counted("unverified", "used table nodes of CFD cases of unknown convergence") {
         parts.push(format!("{} ({})", t(x), code_link("IY-O552")));
     }
     (!parts.is_empty()).then(|| format!("<strong>Aerodynamics of doubtful quality in the {}.</strong> {}.", t(what), parts.join("; ")))
@@ -1538,6 +1591,10 @@ mod tests {
         let w = warning_item("[IY-O514] apogee <script>alert(1)</script> & more");
         assert!(w.contains("errors/cli.html#iy-o514") && w.contains("&lt;script&gt;") && !w.contains("<script>"), "{w}");
         assert!(warning_item("plain <b>").contains("plain &lt;b&gt;"));
+        // A code named in the text is a link too (the exit code a companion warning refers to), not a longer word or number.
+        let w = warning_item("[IY-O547] 3 of 9 lookups (exit status 3, IY-O022) and XIY-O022 and IY-O0222");
+        assert!(w.contains("errors/cli.html#iy-o547") && w.contains("errors/cli.html#iy-o022\">IY-O022</a>"), "{w}");
+        assert_eq!(w.matches("<a ").count(), 2, "{w}");
     }
 
     #[test]
@@ -1763,16 +1820,27 @@ mod tests {
             .to_string()
     }
 
-    fn quality_json(unconverged: u64, extrapolated: u64) -> String {
-        let bad = if unconverged > 0 { format!(r#"{{"lookups":{unconverged},"mach":[0.9,1.1],"alpha_deg_max":3.5}}"#) } else { "null".into() };
-        let ext = if extrapolated > 0 { format!(r#"{{"lookups":{extrapolated},"mach":[0.0,0.2],"alpha_deg_max":1.0}}"#) } else { "null".into() };
+    /// An `aero_quality` object; `q` is the fraction of the maximum dynamic pressure the two classes reached.
+    fn quality_json(unconverged: u64, extrapolated: u64, q: f64) -> String {
+        let sig = q >= 0.05;
+        let bad = if unconverged > 0 {
+            format!(r#"{{"lookups":{unconverged},"mach":[0.9,1.1],"alpha_deg_max":3.5,"q_fraction":{q},"significant":{sig}}}"#)
+        } else {
+            "null".into()
+        };
+        let ext = if extrapolated > 0 {
+            format!(r#"{{"lookups":{extrapolated},"mach":[0.0,0.2],"alpha_deg_max":1.0,"q_fraction":{q},"significant":{sig}}}"#)
+        } else {
+            "null".into()
+        };
         format!(
             r#","aero_quality":{{"known":true,"method":"cfd","lookups":1000,"by_origin":{{"model":0,"computed":10,"interpolated":900,"empirical":0,"extrapolated":{extrapolated}}},
-            "by_status":{{"none":0,"converged":{c},"unfinished":0,"stalled":{unconverged},"limit_cycle":0,"diverged":0,"unknown":0}},"unconverged":{bad},"extrapolated":{ext},"unverified":null,
-            "nodes_converged":{nc},"within_hull":{wh}}}"#,
+            "by_status":{{"none":0,"converged":{c},"unfinished":0,"stalled":{unconverged},"limit_cycle":0,"diverged":0,"unknown":0}},"q_max_pa":152452.4,"q_significance":0.05,
+            "unconverged":{bad},"extrapolated":{ext},"unverified":null,"empirical":null,
+            "nodes_converged":{nc},"within_mach_range":{wh}}}"#,
             c = 1000 - unconverged,
-            nc = unconverged == 0,
-            wh = extrapolated == 0
+            nc = unconverged == 0 || !sig,
+            wh = extrapolated == 0 || !sig
         )
     }
 
@@ -1819,10 +1887,10 @@ mod tests {
         let d = TempDir::new("report_notice");
         write_full(&d);
         std::fs::write(d.join("aero_table.json"), cfd_sidecar()).unwrap();
-        std::fs::write(d.join("summary.json"), summary(&quality_json(120, 40))).unwrap();
+        std::fs::write(d.join("summary.json"), summary(&quality_json(120, 40, 0.4))).unwrap();
         std::fs::write(
             d.join("dispersion_meta.json"),
-            format!(r#"{{"cases":16,"failed":0,"errored":0,"config_hash":"bbbb","warnings":[]{}}}"#, quality_json(300, 0)),
+            format!(r#"{{"cases":16,"failed":0,"errored":0,"config_hash":"bbbb","warnings":[]{}}}"#, quality_json(300, 0, 0.4)),
         )
         .unwrap();
         let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
@@ -1836,8 +1904,15 @@ mod tests {
         // The flight and the wind grid list what they used.
         assert!(h.contains("Aerodynamics used by the flight") && h.contains("Aerodynamics used by the wind-grid runs"));
         assert!(h.contains("1000 (method cfd)") && h.contains("880 converged, 120 stalled"));
+        // Classes below the significance line are listed with that remark and give no notice.
+        std::fs::write(d.join("summary.json"), summary(&quality_json(120, 40, 0.03))).unwrap();
+        std::fs::write(d.join("dispersion_meta.json"), r#"{"cases":16,"failed":0,"errored":0,"config_hash":"bbbb","warnings":[]}"#).unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        assert!(!r.html.contains("Aerodynamics of doubtful quality"), "no notice below the line");
+        assert!(r.html.contains("below 5 % of the maximum dynamic pressure: not counted") && r.html.contains("dynamic pressure up to 3 % of the maximum"));
+        assert!(r.html.contains("Largest dynamic pressure of the lookups") && r.html.contains("152.5 kPa"));
         // A clean quality object has no notice, only the block.
-        std::fs::write(d.join("summary.json"), summary(&quality_json(0, 0))).unwrap();
+        std::fs::write(d.join("summary.json"), summary(&quality_json(0, 0, 0.0))).unwrap();
         std::fs::write(d.join("dispersion_meta.json"), r#"{"cases":16,"failed":0,"errored":0,"config_hash":"bbbb","warnings":[]}"#).unwrap();
         let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
         assert!(!r.html.contains("Aerodynamics of doubtful quality") && r.html.contains("Aerodynamics used by the flight"));

@@ -533,19 +533,22 @@ def _extent_text(c):
     parts = [f"{c['lookups']} lookups"] if isinstance(c.get("lookups"), int) else []
     if isinstance(mach, list) and len(mach) == 2 and all(_finite(v) for v in mach):
         parts.append(f"Mach {mach[0]:.2f} to {mach[1]:.2f}")
+    if _finite(c.get("q_fraction")):
+        parts.append(f"dynamic pressure up to {100 * c['q_fraction']:.0f} % of the maximum")
     return ", ".join(parts)
 
 
 def _quality_lines(j):
     """(bad, caution) lines of the `aero_quality` object: lookups that used nodes of CFD cases that did not converge
-    (the CLI exits with status 3) and lookups outside the Mach range of the CFD cases (a warning only). (None, None)
-    for a table without a quality map and for results that predate the object."""
+    (the CLI exits with status 3) and lookups outside the Mach range of the CFD cases (a warning only). Both count only
+    where the aerodynamics matter (`nodes_converged` and `within_mach_range` are false only then). (None, None) for a table
+    without a quality map and for results that predate the object."""
     q = j.get("aero_quality") or {}
     bad = caution = None
     if q.get("nodes_converged") is False:
         d = _extent_text(q.get("unconverged") or {})
         bad = "aero lookups used CFD nodes that did not converge" + (f" ({d})" if d else "")
-    if q.get("within_hull") is False:
+    if q.get("within_mach_range") is False:
         d = _extent_text(q.get("extrapolated") or {})
         caution = "aero lookups outside the Mach range of the CFD cases (values held at the edge)" + (f" ({d})" if d else "")
     return bad, caution

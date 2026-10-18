@@ -1,0 +1,242 @@
+---
+// FAQ (https://www.ddd3h.com/ignisyeet/faq/): questions in groups, each answer short, with a link to the chapter of the manual
+// that has the details. The facts come from the manual (doc/source); keep them in step with it.
+import Base from "../layouts/Base.astro";
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+const docs = base + "docs/";
+const repo = "https://github.com/ddd3h/ignisyeet";
+---
+<Base
+  title="FAQ - IgnisYeet"
+  description="IgnisYeet のよくある質問。インストール、使い方、空力係数の手法、CFD、落下分散、結果の信頼性、エラーの読み方と、詳しい章へのリンク。"
+  navCurrent="faq"
+>
+  <div class="iy">
+
+    <header class="iy-hero iy-page-hero iy-faq-hero">
+      <div class="iy-wrap">
+        <p class="iy-page-title" role="presentation">FAQ</p>
+        <p class="iy-sub">よくある質問と、その答えです。詳しくは、各回答のリンク先の章を読んでください。</p>
+      </div>
+    </header>
+
+    <section class="iy-section iy-faq">
+      <div class="iy-wrap">
+
+        <h2>はじめに</h2>
+
+        <details id="faq-what">
+          <summary>IgnisYeet とは何ですか？</summary>
+          <div class="iy-faq-a">
+            <p>ロケットの CAD データから空力特性を推算し、6 自由度の飛翔シミュレーションと落下分散解析までを一貫して行う、オープンソースの飛翔シミュレータです。</p>
+            <p>機体の外形は CAD から自動で取り出し、空力係数は Mach 数と迎角の格子上で一度だけ計算して表に保存します。飛翔の計算は、その表を内挿しながら、ランチャ滑走から着地までを数値積分します。</p>
+            <p><a href={docs + "intro.html"}>はじめに</a></p>
+          </div>
+        </details>
+
+        <details id="faq-license">
+          <summary>ライセンスは何ですか？</summary>
+          <div class="iy-faq-a">
+            <p>GNU GPL バージョン 3 またはそれ以降（GPL-3.0-or-later）です。追加条件として、著作者表示と著作権表示（「IgnisYeet by 西濱大将 (NISHIHAMA Daisuke)」）を、ソースファイル、ドキュメント、プログラムの起動時の表示と <code>--version</code> の出力に残すことを求めています。</p>
+            <p>引用と作者への連絡は、条件ではなくお願いです。全文は、リポジトリの <a href={repo + "/blob/main/LICENSE"} rel="noopener">LICENSE</a>、<code>NOTICE</code>、<code>CITATION.cff</code> にあります。</p>
+          </div>
+        </details>
+
+        <details id="faq-os">
+          <summary>どの OS で使えますか？</summary>
+          <div class="iy-faq-a">
+            <p>Linux（x86_64、aarch64）と macOS（Intel、Apple Silicon）に対応しています。インストールには、インターネット接続と <code>bash</code>、<code>curl</code>、<code>tar</code> が要ります。管理者権限は要らず、すべて自分のホームディレクトリの下（既定は <code>~/.local</code>）に入ります。</p>
+            <p><a href={docs + "install.html"}>インストール</a></p>
+          </div>
+        </details>
+
+        <details id="faq-compare">
+          <summary>OpenRocket や RocketPy とは何が違いますか？</summary>
+          <div class="iy-faq-a">
+            <p>OpenRocket はモデルロケット向けのオープンソースの飛翔シミュレータで、IgnisYeet の空力係数と抗力の推算法は、これに倣っています。IgnisYeet は、CAD データから形状を取り出すこと、空力係数を表にして 6 自由度で積分すること、落下分散まで一貫して計算することを特徴とします。</p>
+            <p>同じ機体の上昇を OpenRocket と、6 自由度の飛翔シミュレータ RocketPy にも計算させた相互比較を、マニュアルに載せています。</p>
+            <p><a href={docs + "validation.html"}>相互比較と妥当性確認</a></p>
+          </div>
+        </details>
+
+        <h2>使い方</h2>
+
+        <details id="faq-install">
+          <summary>どうやってインストールしますか？</summary>
+          <div class="iy-faq-a">
+            <p>端末で、次の 1 行を実行します。</p>
+            <pre><code>curl -fsSL https://raw.githubusercontent.com/ddd3h/ignisyeet/main/install.sh | bash</code></pre>
+            <p>質問が始まるので、役割（user か developer）と、CFD ツールを入れるかを選びます。スクリプトの中身を読んでから実行したいときは、いったん保存して読み、それから実行できます。</p>
+            <p><a href={docs + "install.html"}>インストール</a></p>
+          </div>
+        </details>
+
+        <details id="faq-first-run">
+          <summary>最初に何を実行すればよいですか？</summary>
+          <div class="iy-faq-a">
+            <p>付属の例題です。新しい端末で、次のとおり実行します。</p>
+            <pre><code>ignisyeet --version
+cp -r ~/.local/share/ignisyeet/current/examples ignisyeet-examples
+cd ignisyeet-examples
+ignisyeet sim sample.toml
+ignisyeet-plot all out</code></pre>
+            <p>バージョンの表示が出て、<code>sim</code> が結果のパネルを出し、<code>out/</code> にファイル、<code>out/plots/</code> に図ができれば成功です。</p>
+            <p><a href={docs + "quickstart.html"}>クイックスタート</a></p>
+          </div>
+        </details>
+
+        <details id="faq-own-rocket">
+          <summary>自分のロケットを計算するには？</summary>
+          <div class="iy-faq-a">
+            <p>入力は三つです。</p>
+            <ul>
+              <li>機体の CAD データ（STEP、IGES、BREP のファイル、または外形を表す閉じた表面の STL）</li>
+              <li>設定ファイル（TOML）</li>
+              <li>推力曲線（RASP 形式。燃焼試験などで実測した推力履歴）</li>
+            </ul>
+            <p>付属のサンプルをコピーし、自分の機体のファイルと、乾燥質量、乾燥重心の位置、慣性モーメントを設定ファイルに書きます。<code>ignisyeet geom</code> で形状の抽出結果を確かめてから、空力と飛翔に進みます。</p>
+            <p><a href={docs + "workflows.html"}>計算の進め方</a>　<a href={docs + "propulsion.html"}>推力と質量特性</a></p>
+          </div>
+        </details>
+
+        <details id="faq-aero">
+          <summary>空力係数の計算方法は選べますか？ 時間はどれくらいかかりますか？</summary>
+          <div class="iy-faq-a">
+            <p><code>aero.method</code> で選びます。</p>
+            <ul>
+              <li>部品積み上げ法（Barrowman 法）：既定です。</li>
+              <li><code>"panel"</code>：表面のパネルを解く、パネル法です。</li>
+              <li><code>"cfd"</code>：SU2 による CFD です。</li>
+              <li><code>"table"</code>：外部の係数表を使います。</li>
+            </ul>
+            <p>計算時間は、手法で桁が変わります。サンプルの機体では、部品積み上げ法の表は 1 秒に満たず、パネル法は数十秒、CFD は数時間です。一度作った表は、入力が同じなら読み込むだけで使えます。</p>
+            <p><a href={docs + "aerodynamics.html"}>空力解析</a>　<a href={docs + "cost.html"}>計算量</a></p>
+          </div>
+        </details>
+
+        <details id="faq-cfd">
+          <summary>CFD を使うには、何が必要ですか？</summary>
+          <div class="iy-faq-a">
+            <p>CFD のツール（SU2、gmsh、Open MPI）が必要です。インストーラの質問で入れるか、<code>--cfd</code> を付けて入れます。部品積み上げ法とパネル法だけなら、要りません。</p>
+            <p>CFD は Euler と RANS（SU2 8.3.0）に対応し、収束は残差と係数の変化で判定します。</p>
+            <p><a href={docs + "cfd_usage.html"}>CFD による空力表の作成</a></p>
+          </div>
+        </details>
+
+        <details id="faq-descent">
+          <summary>パラシュートでの降下は扱えますか？</summary>
+          <div class="iy-faq-a">
+            <p>弾道落下、単一のパラシュート、二段開傘（ドローグとメイン）から選べます。</p>
+            <p><a href={docs + "descent.html"}>降下方式</a></p>
+          </div>
+        </details>
+
+        <details id="faq-dispersion">
+          <summary>落下分散は、どう計算しますか？</summary>
+          <div class="iy-faq-a">
+            <p>方式は二つあります。</p>
+            <ul>
+              <li>風の格子（<code>wind_grid</code>。既定）：風速と風向の組合せごとに飛翔を計算し、着地点を集めます。最悪の風向と風速を見通すのに向きます。</li>
+              <li>モンテカルロ（<code>monte_carlo</code>）：推力、質量、空力係数、射角、風などをランダムに変えたサンプルごとに飛翔を計算し、機体の不確かさを含む着地点の分布を求めます。</li>
+            </ul>
+            <p>サンプルの条件では、どちらも数秒で終わります。</p>
+            <p><a href={docs + "dispersion.html"}>落下分散</a></p>
+          </div>
+        </details>
+
+        <details id="faq-output">
+          <summary>どんなファイルが出力されますか？</summary>
+          <div class="iy-faq-a">
+            <p>CSV、JSON、HTML のレポート、KML（Google Earth）、プロットです。結果が使えるかどうかは、端末の要約、終了ステータス、<code>summary.json</code> の三つで判断できます。</p>
+            <p><a href={docs + "usage.html"}>使い方</a></p>
+          </div>
+        </details>
+
+        <h2>結果の読み方</h2>
+
+        <details id="faq-accuracy">
+          <summary>結果は、どのくらい信頼できますか？</summary>
+          <div class="iy-faq-a">
+            <p>実測との比較は、Basic Finner の超音速（Mach 1.08–4.30）に限られます。亜音速の実測との比較はなく、どの手法の係数も、実機の係数を保証するものではありません。OpenRocket や RocketPy との比較、手法どうしの比較は、どちらが実機に近いかを示すものではありません。</p>
+            <p>IgnisYeet は、計算に使うモデル・式・仮定をすべて公開しています。各章で、どの文献のどの手法に基づくか、どこに近似や限界があるかを明記しています。</p>
+            <p><a href={docs + "validation.html"}>相互比較と妥当性確認</a>　<a href={docs + "limitations.html"}>仮定と適用範囲</a>　<a href={base + "research/"}>R&amp;D</a></p>
+          </div>
+        </details>
+
+        <details id="faq-safety">
+          <summary>打上げの可否や、保安距離の判断に使えますか？</summary>
+          <div class="iy-faq-a">
+            <p>飛翔シミュレーションの結果は、保安域の設定や打上げの可否判断といった、安全に直結する判断の根拠になります。使う前に「仮定と適用範囲」を読み、次の五つの制約が、自分の機体と条件で効くかを確かめてください。</p>
+            <ul>
+              <li>空力係数の手法差：着地点が、手法によって数十 m から数 km 変わります。</li>
+              <li>遷音速（0.8 ≤ M ≤ 1.2）：どの手法でも補間で、この帯を含む飛翔の係数は信頼できません。</li>
+              <li>大迎角：30° を超える係数は、経験的な近似です。</li>
+              <li>地球と風：既定の平面地球は、着地点が射点から 10 km を超えると誤差が大きくなります。風の高度分布は、観測の範囲の外では外挿になります。</li>
+              <li>落下分散の統計：不確かさを独立な正規分布とみなすので、統計に入らない飛翔や手法による着地距離の差は、保安距離に自動では入りません。</li>
+            </ul>
+            <p><a href={docs + "limitations.html"}>仮定と適用範囲</a>　<a href={docs + "workflows.html#sec-dispersion-safety"}>保安距離の手順</a></p>
+          </div>
+        </details>
+
+        <h2>困ったとき</h2>
+
+        <details id="faq-error">
+          <summary>エラーが出ました。</summary>
+          <div class="iy-faq-a">
+            <p>標準エラー出力に、<code>error[IY-…]</code> の形でコードが出ます。「エラーとワーニングの一覧」でそのコードを引くと、原因と対処が分かります。</p>
+            <p><a href={docs + "errors/index.html"}>エラーとワーニングの一覧</a></p>
+          </div>
+        </details>
+
+        <details id="faq-exit3">
+          <summary>終了ステータス 3 とは、何ですか？</summary>
+          <div class="iy-faq-a">
+            <p>出力は書いたが、結果が不完全、または使えない、という意味です。標準エラー出力の最後の行が理由を示し、<code>INCOMPLETE RESULTS</code> または <code>RESULTS NOT USABLE</code> と出ます。</p>
+            <p>ほかの値は、0 が成功、1 がエラー、2 がコマンドラインの使い方の誤りです。</p>
+            <p><a href={docs + "usage.html#sec-exit-status"}>終了ステータスの定義</a></p>
+          </div>
+        </details>
+
+        <h2>参加と引用</h2>
+
+        <details id="faq-issue">
+          <summary>不具合の報告や要望は、どこに書けばよいですか？</summary>
+          <div class="iy-faq-a">
+            <p>GitHub の Issue に書いてください。改良や誤りの指摘は、Issue や Pull Request で歓迎します。</p>
+            <p><a href={repo + "/issues"} rel="noopener">Issue を立てる</a></p>
+          </div>
+        </details>
+
+        <details id="faq-develop">
+          <summary>開発に加わるには、どうすればよいですか？</summary>
+          <div class="iy-faq-a">
+            <p>開発者向け資料に、コードの構成、ビルド、テスト、リリースの手順があります。参加のしかたは、トップページの「IgnisYeet Community に参加しよう」にもまとめています。</p>
+            <p><a href={docs + "development.html"}>開発者向け資料</a>　<a href={base + "#iy-join"}>Community に参加する</a></p>
+          </div>
+        </details>
+
+        <details id="faq-cite">
+          <summary>研究や論文で使うときは、どう引用しますか？</summary>
+          <div class="iy-faq-a">
+            <p>リポジトリの <code>CITATION.cff</code> に、引用の情報があります。引用は、条件ではなくお願いです。</p>
+            <p><a href={repo + "/blob/main/CITATION.cff"} rel="noopener">CITATION.cff</a></p>
+          </div>
+        </details>
+
+      </div>
+    </section>
+
+    <script is:inline>
+    // A link to a question (faq/#faq-license) opens it.
+    (function () {
+      var open = function () {
+        var d = location.hash && document.getElementById(location.hash.slice(1));
+        if (d && d.tagName === "DETAILS") { d.open = true; d.scrollIntoView(); }
+      };
+      open();
+      addEventListener("hashchange", open);
+    })();
+    </script>
+
+  </div>
+</Base>

@@ -14,7 +14,7 @@ interface Props {
   ogDescription?: string;
   ogType?: string;
   hreflang?: Record<string, string>;
-  navCurrent?: "research-index" | "research";
+  navCurrent?: "research-index" | "research" | "faq";
 }
 const { title, description, ogTitle, ogDescription, ogType = "website", hreflang = {}, navCurrent } = Astro.props;
 const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");

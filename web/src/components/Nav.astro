@@ -1,10 +1,11 @@
 ---
 // Top bar of the website. Section links go to the top page; R&D to research/.
 import Search from "./Search.astro";
-interface Props { current?: "research-index" | "research"; }
+interface Props { current?: "research-index" | "research" | "faq"; }
 const { current } = Astro.props;
 const top = import.meta.env.BASE_URL.replace(/\/?$/, "/");
 const rd = current === "research-index" ? { "aria-current": "page" } : current === "research" ? { "aria-current": "true" } : {};
+const faq = current === "faq" ? { "aria-current": "page" } : {};
 ---
 <nav class="iy-nav" id="iy-nav" aria-label="サイトのナビゲーション">
   <a class="iy-nav-brand" href={top}><img src={top + "landing/logo-mark.svg"} alt="" width="32" height="32"><span>IgnisYeet</span></a>
@@ -13,6 +14,7 @@ const rd = current === "research-index" ? { "aria-current": "page" } : current =
     <li><a href={top + "#iy-pipeline"}>仕組み</a></li>
     <li><a href={top + "#iy-verified"}>検証</a></li>
     <li><a href={top + "#iy-docs"}>ドキュメント</a></li>
+    <li><a href={top + "faq/"} {...faq}>FAQ</a></li>
     <li><a href={top + "research/"} {...rd}>R&amp;D</a></li>
     <li><a href={top + "docs/search.html"} id="iy-search-open" aria-haspopup="dialog">検索</a></li>
     <li><a href="https://github.com/ddd3h/ignisyeet" rel="noopener">GitHub</a></li>

@@ -43,11 +43,11 @@
 //!   with the conservative settings ([`CaseFiles::conservative`]: CFL limited to [`RANS_CONSERVATIVE_CFL_FACTOR`]
 //!   `cfl`, SA equation at [`RANS_CONSERVATIVE_TURB_CFL`] of it), which the second-order stage then keeps.
 //! * [`Stage::Final`]: second-order (MUSCL) Roe, or HLLC for `scheme = "hllc"`, with the limiter of `aero.cfd.limiter`
-//!   (Venkatakrishnan by default, never frozen), restarted from the startup result [`STARTUP_RESTART`]; history
-//!   `history.csv`, restart `restart.dat`. A warm start runs this stage only, from the neighbour's `restart.dat`. After
-//!   a divergence the runner repeats it once from the startup result with the conservative settings, which change the
-//!   CFL limits and the CFL of the SA equation and nothing else: the flux, the reconstruction and the limiter are the
-//!   same in every attempt of a case.
+//!   (the edge-based Van Albada limiter by default, never frozen), restarted from the startup result
+//!   [`STARTUP_RESTART`]; history `history.csv`, restart `restart.dat`. A warm start runs this stage only, from the
+//!   neighbour's `restart.dat`. After a divergence the runner repeats it once from the startup result with the
+//!   conservative settings, which change the CFL limits and the CFL of the SA equation and nothing else: the flux, the
+//!   reconstruction and the limiter are the same in every attempt of a case.
 //!
 //! Both: Green-Gauss gradients with weighted-least-squares reconstruction gradients, first-order upwind SA,
 //! FGMRES + ILU(0) to a relative tolerance of 0.05 (25 iterations at most), the
@@ -71,19 +71,20 @@
 //! `MGCYCLE`; on the sample meshes SU2 builds no coarse grid and the setting has no effect.
 //!
 //! RANS (`scheme = "roe"` or `"hllc"`): the second-order stage uses MUSCL with the limiter of `aero.cfd.limiter`, never
-//! frozen (no `LIMITER_ITER`; the Venkatakrishnan limiter frozen at iteration 100 or 400 diverged at the sharp fin
-//! leading edge of the Basic Finner). `"venkatakrishnan"` (the default) writes `SLOPE_LIMITER_FLOW= VENKATAKRISHNAN`
-//! with `VENKAT_LIMITER_COEFF= 0.05`: a node-based limiter that keeps the reconstructed value at an edge essentially
-//! within the range of the values at all neighbours of the node (a smooth function: a small excursion remains
-//! possible), so the reconstructed pressure and density stay bounded where very anisotropic cells meet a sharp edge.
-//! `"van_albada_edge"` writes `SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE`: each edge is limited by the difference between its
-//! own two nodes only, which does not bound the reconstruction by the other neighbours. The first-order startup stage
-//! has no limiter. Roe writes `USE_ACCURATE_FLUX_JACOBIANS= YES`; SU2 8.3 reads that flag in the AUSM+up(2) and SLAU(2)
-//! fluxes only, so it does not change the Roe flux, and HLLC does not get it. HLLC takes no entropy-fix parameter
-//! either (`ENTROPY_FIX_COEFF` is read by the Roe flux, not by HLLC). Green-Gauss gradients for the viscous and
-//! turbulence terms, weighted-least-squares reconstruction gradients (also for HLLC), first-order upwind SA
-//! (`SCALAR_UPWIND`), FGMRES + ILU(0) at a relative tolerance of 0.05 with at most 25 iterations (the loose solve is
-//! what lets the CFL reach its cap), CFL between `0.2 cfl` and `40 cfl`.
+//! frozen (no `LIMITER_ITER`; a Venkatakrishnan limiter frozen at iteration 100 or 400 diverged at the sharp fin
+//! leading edge of the Basic Finner). `"van_albada_edge"` (the default) writes `SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE`:
+//! each edge is limited by the difference between its own two nodes only, which does not bound the reconstruction by
+//! the other neighbours of the node. `"venkatakrishnan"` writes `SLOPE_LIMITER_FLOW= VENKATAKRISHNAN` with
+//! `VENKAT_LIMITER_COEFF= 0.05`: a node-based limiter that keeps the reconstructed value at an edge essentially within
+//! the range of the values at all neighbours of the node (a smooth function: a small excursion remains possible). With
+//! the default the sample rocket at M 0.8 and the cone at M 2 converge; with `"venkatakrishnan"` the sample rocket
+//! stalls and the first attempt of the cone trips the divergence rule (the density residual chatters). The first-order
+//! startup stage has no limiter. Roe writes `USE_ACCURATE_FLUX_JACOBIANS= YES`; SU2 8.3 reads that flag in the
+//! AUSM+up(2) and SLAU(2) fluxes only, so it does not change the Roe flux, and HLLC does not get it. HLLC takes no
+//! entropy-fix parameter either (`ENTROPY_FIX_COEFF` is read by the Roe flux, not by HLLC). Green-Gauss gradients for
+//! the viscous and turbulence terms, weighted-least-squares reconstruction gradients (also for HLLC), first-order
+//! upwind SA (`SCALAR_UPWIND`), FGMRES + ILU(0) at a relative tolerance of 0.05 with at most 25 iterations (the loose
+//! solve is what lets the CFL reach its cap), CFL between `0.2 cfl` and `40 cfl`.
 //! The convergence fields are the density and SA residuals at 1e-14; the history carries the residuals,
 //! `rms[nu]`, the relative residual, the force coefficients, the per-marker coefficients (`AERO_COEFF_SURF`:
 //! `CFx(wall)`, `CFx(base)`, ...), the linear solver iterations and the CFL number. The flow field and wall
@@ -307,7 +308,8 @@ pub fn su2_config_case(opt: &CfdOptions, spec: &CaseSpec, dims: &RefDims, atm: &
             c.kv("MUSCL_FLOW", "NO");
         } else {
             c.kv("MUSCL_FLOW", "YES");
-            // Venkatakrishnan (node-based: bounded by all neighbours) or, for RANS on request, the edge-based Van Albada limiter.
+            // The edge-based Van Albada limiter (the RANS default), or the node-based Venkatakrishnan limiter (Euler; RANS on
+            // request).
             match opt.effective_limiter() {
                 Some(Limiter::VanAlbadaEdge) => c.kv("SLOPE_LIMITER_FLOW", "VAN_ALBADA_EDGE"),
                 _ => {
@@ -616,8 +618,7 @@ mod tests {
             "RESTART_SOL= YES",
             "SOLUTION_FILENAME= restart.dat",
             "MUSCL_FLOW= YES",
-            "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN",
-            "VENKAT_LIMITER_COEFF= 0.05",
+            "SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE",
             "ITER= 4000",
             "CONV_FIELD= ( RMS_DENSITY, RMS_NU_TILDE )",
             "CONV_RESIDUAL_MINVAL= -14",
@@ -633,7 +634,7 @@ mod tests {
         let short =
             su2_config(&CfdOptions { iterations: 300, ..o.clone() }, 0.8, 4.0, &dims(), &atm(), &CaseFiles { stage: Stage::Startup, ..Default::default() });
         assert!(has(&short, "ITER= 300"));
-        // The RANS limiter is never frozen (no LIMITER_ITER). The startup runs the SA equation at 0.2 of the flow CFL, the second-order
+        // The RANS limiter is never frozen. The startup runs the SA equation at 0.2 of the flow CFL, the second-order
         // stage at the full CFL.
         assert!(!b.contains("LIMITER_ITER") && !b.contains("CFL_REDUCTION_TURB"));
         assert!(has(&a, "CFL_REDUCTION_TURB= 0.2") && has(&a, "CFL_ADAPT_PARAM= ( 0.5, 1.2, 1.000, 200.0 )"), "{a}");
@@ -660,36 +661,40 @@ mod tests {
         (own, warm)
     }
 
-    /// The RANS texts of `limiter = "van_albada_edge"` and of `scheme = "jst"` (stage by stage, first attempt and
-    /// retry, warm and cold start, wall function, full model, multigrid, a sideslip case) are fixed: the case hashes
-    /// of caches made with them stay valid.
+    /// The RANS texts (stage by stage, first attempt and retry, warm and cold start, wall function, full model, multigrid,
+    /// a sideslip case, and `scheme = "jst"`) are fixed: the case hashes of caches made with them stay valid. The default
+    /// limiter and a spelled-out `"van_albada_edge"` give the same texts.
     #[test]
-    fn rans_van_albada_and_jst_config_texts_are_frozen() {
-        let vae = |o: CfdOptions| CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), ..o };
+    fn rans_default_and_jst_config_texts_are_frozen() {
         let (own, warm) = rans_files();
         let startup = CaseFiles { stage: Stage::Startup, ..Default::default() };
         let cons = |f: &CaseFiles| CaseFiles { conservative: true, ..f.clone() };
-        let rans = vae(CfdOptions::rans());
-        let full = vae(CfdOptions { symmetry: false, ..CfdOptions::rans() });
-        let jst = CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() };
-        let texts = [
-            su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &startup),
-            su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &own),
-            su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &CaseFiles::default()),
-            su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &cons(&own)),
-            su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &CaseFiles { conservative: true, ..startup.clone() }),
-            su2_config(&rans, 2.0, 8.0, &dims(), &atm(), &warm),
-            su2_config(&rans, 2.0, 8.0, &dims(), &atm(), &cons(&warm)),
-            su2_config(&vae(CfdOptions { yplus: 50.0, ..CfdOptions::rans() }), 0.8, 4.0, &dims(), &atm(), &own),
-            su2_config(&full, 1.5, 2.0, &dims(), &atm(), &own),
-            su2_config_case(&full, &CaseSpec { mach: 1.1, alpha_deg: 2.0, beta_deg: 4.0, roll_hat: 0.0 }, &dims(), &atm(), &warm),
-            su2_config(&vae(CfdOptions { multigrid: Some(2), cfl: 3.0, iterations: 1500, ..CfdOptions::rans() }), 3.1, 0.0, &dims(), &atm(), &own),
-            su2_config(&jst, 0.8, 4.0, &dims(), &atm(), &own),
-            su2_config(&jst, 0.8, 4.0, &dims(), &atm(), &startup),
-            su2_config(&jst, 0.8, 4.0, &dims(), &atm(), &cons(&own)),
-        ];
-        let all = texts.concat();
-        assert_eq!(crate::case::hash_parts(&[all.as_bytes()]), "2f24f1c145e7bf0b", "{all}");
+        let all = |limiter: Option<Limiter>| {
+            let set = |o: CfdOptions| CfdOptions { limiter, ..o };
+            let rans = set(CfdOptions::rans());
+            let full = set(CfdOptions { symmetry: false, ..CfdOptions::rans() });
+            let jst = CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() };
+            [
+                su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &startup),
+                su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &own),
+                su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &CaseFiles::default()),
+                su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &cons(&own)),
+                su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &CaseFiles { conservative: true, ..startup.clone() }),
+                su2_config(&rans, 2.0, 8.0, &dims(), &atm(), &warm),
+                su2_config(&rans, 2.0, 8.0, &dims(), &atm(), &cons(&warm)),
+                su2_config(&set(CfdOptions { yplus: 50.0, ..CfdOptions::rans() }), 0.8, 4.0, &dims(), &atm(), &own),
+                su2_config(&full, 1.5, 2.0, &dims(), &atm(), &own),
+                su2_config_case(&full, &CaseSpec { mach: 1.1, alpha_deg: 2.0, beta_deg: 4.0, roll_hat: 0.0 }, &dims(), &atm(), &warm),
+                su2_config(&set(CfdOptions { multigrid: Some(2), cfl: 3.0, iterations: 1500, ..CfdOptions::rans() }), 3.1, 0.0, &dims(), &atm(), &own),
+                su2_config(&jst, 0.8, 4.0, &dims(), &atm(), &own),
+                su2_config(&jst, 0.8, 4.0, &dims(), &atm(), &startup),
+                su2_config(&jst, 0.8, 4.0, &dims(), &atm(), &cons(&own)),
+            ]
+            .concat()
+        };
+        let default = all(None);
+        assert_eq!(crate::case::hash_parts(&[default.as_bytes()]), "2f24f1c145e7bf0b", "{default}");
+        assert_eq!(default, all(Some(Limiter::VanAlbadaEdge)));
     }
 
     /// Only the lines of the pseudo-time path may differ between the first attempt and the retry.
@@ -726,18 +731,19 @@ mod tests {
     fn rans_second_order_stage_limiter_lines() {
         let (own, _) = rans_files();
         let line = |o: &CfdOptions| su2_config(o, 0.8, 4.0, &dims(), &atm(), &own);
-        // Unset: Venkatakrishnan with K = 0.05 and no LIMITER_ITER (never frozen).
+        // Unset: the edge-based Van Albada limiter, its line only and no LIMITER_ITER (never frozen).
         let d = line(&CfdOptions::rans());
-        for l in ["MUSCL_FLOW= YES", "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN", "VENKAT_LIMITER_COEFF= 0.05"] {
-            assert!(has(&d, l), "missing {l:?} in\n{d}");
-        }
-        assert!(!d.contains("LIMITER_ITER") && !d.contains("VAN_ALBADA"), "{d}");
+        assert!(has(&d, "MUSCL_FLOW= YES") && has(&d, "SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE"), "{d}");
+        assert!(!d.contains("LIMITER_ITER") && !d.contains("VENKAT"), "{d}");
         // Spelled out: the same text.
-        assert_eq!(d, line(&CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..CfdOptions::rans() }));
-        // The edge-based Van Albada limiter: its line only.
-        let v = line(&CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), ..CfdOptions::rans() });
-        assert!(has(&v, "SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE") && !v.contains("VENKAT") && !v.contains("LIMITER_ITER"), "{v}");
-        assert_eq!(v.replace("SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE", "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN\nVENKAT_LIMITER_COEFF= 0.05"), d);
+        assert_eq!(d, line(&CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), ..CfdOptions::rans() }));
+        // Venkatakrishnan with K = 0.05, not frozen: two lines instead of one.
+        let v = line(&CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..CfdOptions::rans() });
+        for l in ["MUSCL_FLOW= YES", "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN", "VENKAT_LIMITER_COEFF= 0.05"] {
+            assert!(has(&v, l), "missing {l:?} in\n{v}");
+        }
+        assert!(!v.contains("LIMITER_ITER") && !v.contains("VAN_ALBADA"), "{v}");
+        assert_eq!(d.replace("SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE", "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN\nVENKAT_LIMITER_COEFF= 0.05"), v);
         // The first-order startup stage has no limiter whichever is set.
         let startup = CaseFiles { stage: Stage::Startup, ..Default::default() };
         for limiter in [None, Some(Limiter::Venkatakrishnan), Some(Limiter::VanAlbadaEdge)] {
@@ -779,16 +785,25 @@ mod tests {
             "MUSCL_FLOW= YES",
             "NUM_METHOD_GRAD= GREEN_GAUSS",
             "NUM_METHOD_GRAD_RECON= WEIGHTED_LEAST_SQUARES",
-            "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN",
-            "VENKAT_LIMITER_COEFF= 0.05",
+            "SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE",
         ] {
             assert!(has(&rans_hllc, l), "missing {l:?} in\n{rans_hllc}");
         }
-        assert!(!rans_hllc.contains("LIMITER_ITER") && !rans_hllc.contains("ENTROPY") && !rans_hllc.contains("USE_ACCURATE_FLUX_JACOBIANS"), "{rans_hllc}");
+        assert!(
+            !rans_hllc.contains("LIMITER_ITER")
+                && !rans_hllc.contains("VENKAT")
+                && !rans_hllc.contains("ENTROPY")
+                && !rans_hllc.contains("USE_ACCURATE_FLUX_JACOBIANS"),
+            "{rans_hllc}"
+        );
         assert_eq!(rans_roe.replace("CONV_NUM_METHOD_FLOW= ROE", "CONV_NUM_METHOD_FLOW= HLLC").replace("USE_ACCURATE_FLUX_JACOBIANS= YES\n", ""), rans_hllc);
-        // The edge-based limiter works with HLLC the same way.
-        let both = at(&CfdOptions { scheme: Scheme::Hllc, limiter: Some(Limiter::VanAlbadaEdge), ..CfdOptions::rans() }, &own);
-        assert!(has(&both, "CONV_NUM_METHOD_FLOW= HLLC") && has(&both, "SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE") && !both.contains("VENKAT"), "{both}");
+        // The Venkatakrishnan limiter works with HLLC the same way.
+        let both = at(&CfdOptions { scheme: Scheme::Hllc, limiter: Some(Limiter::Venkatakrishnan), ..CfdOptions::rans() }, &own);
+        assert!(
+            has(&both, "CONV_NUM_METHOD_FLOW= HLLC") && has(&both, "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN") && has(&both, "VENKAT_LIMITER_COEFF= 0.05"),
+            "{both}"
+        );
+        assert!(!both.contains("VAN_ALBADA") && !both.contains("LIMITER_ITER"), "{both}");
         // The RANS startup stage is the same first-order Roe text whichever scheme the second-order stage uses.
         let startup = CaseFiles { stage: Stage::Startup, ..Default::default() };
         let a = at(&CfdOptions::rans(), &startup);

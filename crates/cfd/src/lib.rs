@@ -344,9 +344,10 @@ pub const EULER_BYTES_PER_CELL: f64 = 3.3e3;
 /// RANS bytes per mesh node (summed over ranks). Measured (SU2 8.3, SA, Roe + MUSCL with the edge-based Van Albada
 /// limiter, FGMRES/ILU, prism boundary layer + tetrahedra, peak RSS minus 40 MB per rank): 10.50 kB at 348 k nodes,
 /// 10.10 kB at 580 k, 10.19 kB at 787 k and 10.22 kB at 1.05 M nodes (4 ranks each; doc/data/cfd/rans_memory.csv);
-/// 12 kB keeps a margin of about 14 % over the largest. The Venkatakrishnan limiter, the RANS default, allocates three
-/// more arrays of 7 doubles per node (limiter, maximum, minimum of the 3-D primitive gradients), 168 B per node, about
-/// 1.6 % of the measured value (calculated from the SU2 source, not measured), well inside the margin.
+/// 12 kB keeps a margin of about 14 % over the largest. The edge-based Van Albada limiter is the RANS default; the
+/// Venkatakrishnan limiter (`aero.cfd.limiter`) allocates three more arrays of 7 doubles per node (limiter, maximum,
+/// minimum of the 3-D primitive gradients), 168 B per node, about 1.6 % of the measured value (calculated from the SU2
+/// source, not measured), well inside the margin.
 pub const RANS_BYTES_PER_NODE: f64 = 12e3;
 
 /// Resolves `ranks_per_case` / `parallel_cases` (0 = auto) against the budget.
@@ -1030,14 +1031,14 @@ mod tests {
         // Euler: Roe and Venkatakrishnan, whatever the key says.
         let (scheme, limiter, _) = rec(CfdOptions::default());
         assert_eq!((name(&scheme), name(&limiter)), (Some("roe".into()), Some("venkatakrishnan".into())));
-        // RANS: the default is Venkatakrishnan; the key is recorded as the limiter in effect.
+        // RANS: the default is the edge-based Van Albada limiter; the limiter in effect is recorded, set or not.
         let (scheme, limiter, _) = rec(CfdOptions::rans());
-        assert_eq!((name(&scheme), name(&limiter)), (Some("roe".into()), Some("venkatakrishnan".into())));
-        let (scheme, limiter, json) = rec(CfdOptions { limiter: Some(config::Limiter::VanAlbadaEdge), ..CfdOptions::rans() });
         assert_eq!((name(&scheme), name(&limiter)), (Some("roe".into()), Some("van_albada_edge".into())));
-        assert_eq!((json["scheme"].as_str(), json["limiter"].as_str()), (Some("roe"), Some("van_albada_edge")));
+        let (scheme, limiter, json) = rec(CfdOptions { limiter: Some(config::Limiter::Venkatakrishnan), ..CfdOptions::rans() });
+        assert_eq!((name(&scheme), name(&limiter)), (Some("roe".into()), Some("venkatakrishnan".into())));
+        assert_eq!((json["scheme"].as_str(), json["limiter"].as_str()), (Some("roe"), Some("venkatakrishnan")));
         let (scheme, limiter, _) = rec(CfdOptions { scheme: Scheme::Hllc, ..CfdOptions::rans() });
-        assert_eq!((name(&scheme), name(&limiter)), (Some("hllc".into()), Some("venkatakrishnan".into())));
+        assert_eq!((name(&scheme), name(&limiter)), (Some("hllc".into()), Some("van_albada_edge".into())));
         // JST has no limiter: the field is not written.
         let (scheme, limiter, json) = rec(CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() });
         assert_eq!((name(&scheme), limiter), (Some("jst".into()), None));

@@ -805,8 +805,8 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
    * - .. _cfg-aero-cfd-limiter:
 
        ``aero.cfd.limiter``
-          文字列、なし（RANS は ``"venkatakrishnan"``、Euler は常に Venkatakrishnan）
-     - 2 次精度の再構成の制限関数。選べる値は ``"venkatakrishnan"``、``"van_albada_edge"``。RANS では、2 次精度の段の制限関数をこの値にし、書かなければ ``"venkatakrishnan"`` である。``"van_albada_edge"`` は RANS だけで指定できる。Euler は常に Venkatakrishnan を使い、書かないときも ``"venkatakrishnan"`` と書くときも結果は変わらず、``"van_albada_edge"`` はエラーである。``scheme = "jst"`` は再構成を使わないので、このキーを書くとエラーである。RANS の 1 次精度の起動の段には働かない（:ref:`sec-cfd-int-discretization`）。
+          文字列、なし（RANS は ``"van_albada_edge"``、Euler は常に Venkatakrishnan）
+     - 2 次精度の再構成の制限関数。選べる値は ``"van_albada_edge"``、``"venkatakrishnan"``。RANS では、2 次精度の段の制限関数をこの値にし、書かなければ ``"van_albada_edge"`` である。``"van_albada_edge"`` は RANS だけで指定できる。Euler は常に Venkatakrishnan を使い、書かないときも ``"venkatakrishnan"`` と書くときも結果は変わらず、``"van_albada_edge"`` はエラーである。``scheme = "jst"`` は再構成を使わないので、このキーを書くとエラーである。RANS の 1 次精度の起動の段には働かない（:ref:`sec-cfd-int-discretization`）。
    * - .. _cfg-aero-cfd-prefix:
 
        ``aero.cfd.prefix``

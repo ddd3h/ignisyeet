@@ -872,7 +872,7 @@ V7 の :math:`M=2`、:math:`\alpha=4^\circ` の値は、:math:`\alpha=-4^\circ` 
 平板（V1、V2）
 ~~~~~~~~~~~~~~
 
-NASA Turbulence Modeling Resource（TMR）の 2 次元の平板（2DZP）の格子 69×49、137×97、273×193 を、CFD モードで ``limiter = "van_albada_edge"`` としたときと同じ設定（SA-neg、Roe、1 次精度の起動の段、MUSCL と Van Albada の制限関数）で解いた。
+NASA Turbulence Modeling Resource（TMR）の 2 次元の平板（2DZP）の格子 69×49、137×97、273×193 を、CFD モードと同じ設定（SA-neg、Roe、1 次精度の起動の段、MUSCL と Van Albada の制限関数）で解いた。
 単位長さあたりの Reynolds 数 :math:`5\times10^6`、温度 300 K、断熱壁で、:math:`M=0.2` と :math:`M=2` を解き、残差を 8 桁下げた（:math:`M=2` の 137×97 だけは 20000 反復の上限で 5.8 桁）。
 :math:`x=0.97` の摩擦係数 :math:`c_f` を、:math:`M=0.2` では TMR の CFL3D と FUN3D の SA の解（545×385 の平均、:math:`2.7055\times10^{-3}`）と、:math:`M=2` では van Driest II の相関式（Kármán–Schoenherr の式、回復係数 0.89）と比べた。
 

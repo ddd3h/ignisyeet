@@ -202,20 +202,22 @@ pub enum Scheme {
 }
 
 /// Slope limiter of the second-order (MUSCL) reconstruction of the Roe and HLLC schemes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Limiter {
     /// The node-based Venkatakrishnan limiter with `VENKAT_LIMITER_COEFF = 0.05`: the gradient at a node is limited so that
     /// the reconstructed value stays essentially within the range of the values at all neighbours of the node (the function
-    /// is smooth, so a small excursion remains possible).
-    #[default]
+    /// is smooth, so a small excursion remains possible). The only limiter of the Euler model.
     Venkatakrishnan,
     /// The edge-based Van Albada limiter: each edge is limited by the difference between its own two nodes only, so the
-    /// reconstructed value is not bound by the other neighbours. RANS only.
+    /// reconstructed value is not bound by the other neighbours. RANS only; the RANS default.
     VanAlbadaEdge,
 }
 
 impl Limiter {
+    /// The limiter of the RANS second-order stage when `limiter` is not set.
+    pub const RANS_DEFAULT: Limiter = Limiter::VanAlbadaEdge;
+
     /// The name in the configuration file.
     pub fn name(self) -> &'static str {
         match self {
@@ -439,7 +441,7 @@ pub struct CfdOptions {
     /// Convective scheme.
     pub scheme: Scheme,
     /// Slope limiter of the second-order reconstruction of `scheme = "roe"` and `"hllc"`, see [`Limiter`]. RANS: unset means
-    /// `"venkatakrishnan"`, never frozen; `"van_albada_edge"` selects the edge-based Van Albada limiter. Euler: the limiter is
+    /// `"van_albada_edge"`; the limiter is never frozen, `"venkatakrishnan"` selects the node-based limiter. Euler: the limiter is
     /// Venkatakrishnan, frozen at `min_iterations`, and `"van_albada_edge"` is an error. Not allowed with `scheme = "jst"`
     /// (no reconstruction). It acts on the second-order stage only. See [`CfdOptions::effective_limiter`].
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -630,24 +632,24 @@ impl CfdOptions {
     }
 
     /// The slope limiter of the second-order reconstruction that the configuration selects: `None` for `scheme = "jst"` (no
-    /// reconstruction); Venkatakrishnan for Euler; for RANS the value of `limiter`, Venkatakrishnan when it is unset. The
+    /// reconstruction); Venkatakrishnan for Euler; for RANS the value of `limiter`, [`Limiter::RANS_DEFAULT`] when it is unset. The
     /// first-order startup stage of a RANS case has no limiter whatever this returns.
     pub fn effective_limiter(&self) -> Option<Limiter> {
         match (self.scheme, self.model) {
             (Scheme::Jst, _) => None,
             (_, FlowModel::Euler) => Some(Limiter::Venkatakrishnan),
-            (_, FlowModel::Rans) => Some(self.limiter.unwrap_or_default()),
+            (_, FlowModel::Rans) => Some(self.limiter.unwrap_or(Limiter::RANS_DEFAULT)),
         }
     }
 
     /// The limiter stamp of the table cache key of a CFD run: the name of the limiter of a RANS table whose second-order stage
-    /// uses a limiter other than `van_albada_edge`, `None` otherwise. Euler tables, RANS tables with the edge-based Van Albada
-    /// limiter and RANS tables of `scheme = "jst"` carry no stamp, so their cache keys do not depend on this key.
+    /// uses a limiter other than the RANS default, `None` otherwise. The key itself is not hashed, so a spelled-out default
+    /// and an unset key give one table; Euler tables and RANS tables of `scheme = "jst"` carry no stamp.
     pub fn table_limiter_stamp(&self) -> Option<&'static str> {
         if self.model != FlowModel::Rans {
             return None;
         }
-        self.effective_limiter().filter(|&l| l != Limiter::VanAlbadaEdge).map(Limiter::name)
+        self.effective_limiter().filter(|&l| l != Limiter::RANS_DEFAULT).map(Limiter::name)
     }
 
     /// RANS with `rans_base = "cfd"`: the base drag is the force integrated on the base cap.
@@ -1281,19 +1283,23 @@ mod tests {
             }
             CfdOptions { scheme: Scheme::Jst, ..model_opts }.validate().unwrap();
         }
-        // The limiter the solver gets: none for JST, Venkatakrishnan for Euler, the key (default Venkatakrishnan) for RANS.
+        // The limiter the solver gets: none for JST, Venkatakrishnan for Euler, the key (default Van Albada edge) for RANS.
         let eff = |o: CfdOptions| o.effective_limiter();
         assert_eq!(eff(CfdOptions::default()), Some(Limiter::Venkatakrishnan));
         assert_eq!(eff(CfdOptions { scheme: Scheme::Hllc, ..Default::default() }), Some(Limiter::Venkatakrishnan));
         assert_eq!(eff(CfdOptions { scheme: Scheme::Jst, ..Default::default() }), None);
-        assert_eq!(eff(CfdOptions::rans()), Some(Limiter::Venkatakrishnan));
+        assert_eq!(eff(CfdOptions::rans()), Some(Limiter::VanAlbadaEdge));
+        assert_eq!(eff(CfdOptions { scheme: Scheme::Hllc, ..CfdOptions::rans() }), Some(Limiter::VanAlbadaEdge));
         assert_eq!(eff(CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), ..CfdOptions::rans() }), Some(Limiter::VanAlbadaEdge));
+        assert_eq!(eff(CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..CfdOptions::rans() }), Some(Limiter::Venkatakrishnan));
         assert_eq!(eff(CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() }), None);
-        // The cache stamp: only a RANS table whose limiter is not the edge-based Van Albada one carries it.
+        // The cache stamp: only a RANS table whose limiter is not the RANS default carries it.
         let stamp = |o: CfdOptions| o.table_limiter_stamp();
-        assert_eq!(stamp(CfdOptions::rans()), Some("venkatakrishnan"));
-        assert_eq!(stamp(CfdOptions { scheme: Scheme::Hllc, ..CfdOptions::rans() }), Some("venkatakrishnan"));
+        assert_eq!(stamp(CfdOptions::rans()), None);
         assert_eq!(stamp(CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), ..CfdOptions::rans() }), None);
+        assert_eq!(stamp(CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..CfdOptions::rans() }), Some("venkatakrishnan"));
+        assert_eq!(stamp(CfdOptions { scheme: Scheme::Hllc, limiter: Some(Limiter::Venkatakrishnan), ..CfdOptions::rans() }), Some("venkatakrishnan"));
+        assert_eq!(stamp(CfdOptions { scheme: Scheme::Hllc, ..CfdOptions::rans() }), None);
         assert_eq!(stamp(CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() }), None);
         assert_eq!(stamp(CfdOptions::default()), None);
         assert_eq!(stamp(CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..Default::default() }), None);

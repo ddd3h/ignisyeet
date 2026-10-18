@@ -1140,8 +1140,9 @@ fn aero_inputs(cfg: &Config) -> Result<serde_json::Value> {
             if let Some(layout) = cfd::mesh::table_stamp(&cfg.aero.cfd) {
                 c.insert("rans_mesh_layout".into(), layout.into());
             }
-            // The limiter of the RANS second-order stage enters as the stamp of the limiter in effect (the key itself is not
-            // hashed): an unset key and "venkatakrishnan" are the same table, and so are Euler tables whatever the key says.
+            // The limiter of the RANS second-order stage enters as the stamp of a limiter other than the RANS default (the key
+            // itself is not hashed): an unset key and a spelled-out default are the same table, and so are Euler tables
+            // whatever the key says.
             c.remove("limiter");
             if let Some(limiter) = cfg.aero.cfd.table_limiter_stamp() {
                 c.insert("rans_limiter".into(), limiter.into());
@@ -1230,7 +1231,7 @@ fn run_hash(cfg: &Config, kind: RunKind) -> String {
     if let Some(o) = v.as_object_mut() {
         o.remove("output");
         o.remove("resources");
-        // The limiter key is replaced by the stamp of the limiter in effect below, as in the cache key of the table.
+        // The limiter key is replaced by the stamp of a non-default limiter below, as in the cache key of the table.
         if let Some(c) = o.get_mut("aero").and_then(|a| a.get_mut("cfd")).and_then(|c| c.as_object_mut()) {
             c.remove("limiter");
         }
@@ -3474,26 +3475,34 @@ mod tests {
         let both = |c: &Config| (source_hash(c).unwrap(), run_hash(c, RunKind::Flight));
         let inputs = |c: &Config| aero_inputs(c).unwrap().get("cfd").cloned().unwrap();
         for machs in ["[1.8, 2.4]", "[1.8]"] {
-            // RANS: the limiter in effect is in the key, and the key `limiter` itself is not.
+            // RANS: the limiter in effect decides the key, the key `limiter` itself is not hashed.
             let unset = cfd_cfg("cfd", "rans", machs, "");
-            let venkat = cfd_cfg("cfd", "rans", machs, "limiter = \"venkatakrishnan\"");
             let edge = cfd_cfg("cfd", "rans", machs, "limiter = \"van_albada_edge\"");
-            assert_eq!(inputs(&unset).get("rans_limiter"), Some(&serde_json::json!("venkatakrishnan")), "{machs}");
-            assert!(inputs(&unset).get("limiter").is_none() && inputs(&venkat).get("limiter").is_none() && inputs(&edge).get("limiter").is_none());
-            // Unset and "venkatakrishnan" are one table; the edge-based limiter is another.
-            assert_eq!(both(&unset), both(&venkat), "{machs}");
-            assert_ne!(source_hash(&unset).unwrap(), source_hash(&edge).unwrap(), "{machs}");
-            assert_ne!(run_hash(&unset, RunKind::Flight), run_hash(&edge, RunKind::Flight), "{machs}");
-            // The key of a table with the edge-based limiter has no limiter entry at all: it is the key of the configuration
-            // without the limiter key, so those tables stay valid.
-            let mut without = inputs(&unset);
+            let venkat = cfd_cfg("cfd", "rans", machs, "limiter = \"venkatakrishnan\"");
+            for c in [&unset, &edge, &venkat] {
+                assert!(inputs(c).get("limiter").is_none(), "{machs}");
+            }
+            // The default limiter adds nothing: unset and spelled out are one table, with the inputs of a configuration
+            // without any limiter notion.
+            assert!(inputs(&unset).get("rans_limiter").is_none() && inputs(&edge).get("rans_limiter").is_none(), "{machs}");
+            assert_eq!(inputs(&unset), inputs(&edge), "{machs}");
+            assert_eq!(both(&unset), both(&edge), "{machs}");
+            // Another limiter is another table, with the limiter in its inputs.
+            assert_eq!(inputs(&venkat).get("rans_limiter"), Some(&serde_json::json!("venkatakrishnan")), "{machs}");
+            let mut without = inputs(&venkat);
             without.as_object_mut().unwrap().remove("rans_limiter");
-            assert_eq!(inputs(&edge), without, "{machs}");
-            // HLLC is another table (the scheme is in the options) with its own limiter stamp.
+            assert_eq!(without, inputs(&unset), "{machs}");
+            assert_ne!(source_hash(&unset).unwrap(), source_hash(&venkat).unwrap(), "{machs}");
+            assert_ne!(run_hash(&unset, RunKind::Flight), run_hash(&venkat, RunKind::Flight), "{machs}");
+            // HLLC is another table (the scheme is in the options); its limiter follows the same rule.
             let hllc = cfd_cfg("cfd", "rans", machs, "scheme = \"hllc\"");
-            assert_eq!(inputs(&hllc).get("rans_limiter"), Some(&serde_json::json!("venkatakrishnan")));
+            let hllc_edge = cfd_cfg("cfd", "rans", machs, "scheme = \"hllc\"\nlimiter = \"van_albada_edge\"");
+            let hllc_venkat = cfd_cfg("cfd", "rans", machs, "scheme = \"hllc\"\nlimiter = \"venkatakrishnan\"");
+            assert!(inputs(&hllc).get("rans_limiter").is_none());
+            assert_eq!(both(&hllc), both(&hllc_edge), "{machs}");
+            assert_eq!(inputs(&hllc_venkat).get("rans_limiter"), Some(&serde_json::json!("venkatakrishnan")));
             assert_ne!(source_hash(&hllc).unwrap(), source_hash(&unset).unwrap());
-            assert_ne!(source_hash(&hllc).unwrap(), source_hash(&cfd_cfg("cfd", "rans", machs, "scheme = \"hllc\"\nlimiter = \"van_albada_edge\"")).unwrap());
+            assert_ne!(source_hash(&hllc).unwrap(), source_hash(&hllc_venkat).unwrap());
             // JST has no limiter: nothing is added.
             assert!(inputs(&cfd_cfg("cfd", "rans", machs, "scheme = \"jst\"")).get("rans_limiter").is_none());
             // Euler: an unset key, "venkatakrishnan" and either scheme add nothing, and the hashes do not see the key.

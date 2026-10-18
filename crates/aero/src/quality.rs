@@ -10,7 +10,9 @@
 //!   solver, the flow model, the mesh and the number of cases per convergence status;
 //! * [`ComputedHull`]: the Mach, angle-of-attack and sideslip ranges that CFD cases cover;
 //! * [`QualityMap`]: the origin of every node of the table grid ([`Origin`]) and, for nodes that depend on CFD
-//!   cases, the worst convergence status ([`Convergence`]) of the cases they depend on.
+//!   cases, the worst convergence status ([`Convergence`]) of the cases they depend on. A node that depends on a case
+//!   that failed (no coefficients; the table bridges it from the cases around it) is marked `bridged`, and its status
+//!   includes the status of the failed case.
 //!
 //! A table without a quality map (an external table, a table written by an older version) has unknown quality:
 //! nothing is assumed about it.
@@ -18,9 +20,10 @@
 //! # Encoding of the quality map
 //!
 //! The nodes are taken in the row order of the table CSV (Mach outermost, then alpha, then beta for a general
-//! table). The map lists the distinct node states once (`states`, each `{"origin": ..., "convergence": ...}`,
-//! `convergence` absent for nodes without a CFD case behind them) and the nodes as runs `[state, count]`: the
-//! next `count` nodes have the state `states[state]`. The runs add up to the number of grid nodes.
+//! table). The map lists the distinct node states once (`states`, each `{"origin": ..., "convergence": ...,
+//! "bridged": true}`, `convergence` absent for nodes without a CFD case behind them, `bridged` absent for nodes that
+//! do not rest on a failed case) and the nodes as runs `[state, count]`: the next `count` nodes have the state
+//! `states[state]`. The runs add up to the number of grid nodes.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::Arc;
@@ -155,25 +158,40 @@ pub struct NodeQuality {
     pub origin: Origin,
     /// Worst status of the CFD cases the node depends on; `None` when no case is behind the node.
     pub convergence: Option<Convergence>,
+    /// The node rests on a case that failed (it left no coefficients and the table bridges it from the cases around it):
+    /// changing the value of that case would change the node. `convergence` then includes the status of the failed case.
+    pub bridged: bool,
 }
 
 impl NodeQuality {
     pub fn new(origin: Origin, convergence: Option<Convergence>) -> Self {
-        Self { origin, convergence }
+        Self { origin, convergence, bridged: false }
     }
 
-    /// One byte: the origin rank in the low three bits, the convergence rank (0: none) above.
+    /// The same node, marked as resting (or not) on a failed case.
+    pub fn with_bridged(self, bridged: bool) -> Self {
+        Self { bridged, ..self }
+    }
+
+    /// One byte: the origin rank in the low three bits, the convergence rank (0: none) in the next three, and
+    /// [`BRIDGED_BIT`].
     pub fn code(self) -> u8 {
-        self.origin.rank() | (self.convergence.map_or(0, Convergence::rank) << 3)
+        self.origin.rank() | (self.convergence.map_or(0, Convergence::rank) << 3) | if self.bridged { BRIDGED_BIT } else { 0 }
     }
 
     pub fn from_code(code: u8) -> Option<NodeQuality> {
+        if code >= BRIDGED_BIT << 1 {
+            return None;
+        }
         let origin = Origin::from_rank(code & 7)?;
-        let c = code >> 3;
+        let c = code_status_rank(code);
         let convergence = if c == 0 { None } else { Some(Convergence::from_rank(c)?) };
-        Some(NodeQuality { origin, convergence })
+        Some(NodeQuality { origin, convergence, bridged: code_bridged(code) })
     }
 }
+
+/// The bit of a node code that marks a node resting on a failed case (see [`NodeQuality::bridged`]).
+pub const BRIDGED_BIT: u8 = 1 << 6;
 
 /// Origin rank (low three bits) of a node code.
 pub fn code_origin_rank(code: u8) -> u8 {
@@ -182,7 +200,12 @@ pub fn code_origin_rank(code: u8) -> u8 {
 
 /// Convergence rank (0: none) of a node code.
 pub fn code_status_rank(code: u8) -> u8 {
-    code >> 3
+    (code >> 3) & 7
+}
+
+/// Whether a node code marks a node that rests on a failed case.
+pub fn code_bridged(code: u8) -> bool {
+    code & BRIDGED_BIT != 0
 }
 
 /// The origin of every table node, run-length encoded in the sidecar (see the module documentation).
@@ -198,6 +221,9 @@ struct StateRepr {
     origin: Origin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     convergence: Option<Convergence>,
+    /// The node rests on a failed case; absent when it does not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    bridged: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -248,6 +274,11 @@ impl QualityMap {
         Self { codes: Arc::new(Vec::new()), problem: Some(why.into()) }
     }
 
+    /// Number of nodes that rest on a failed case.
+    pub fn bridged_count(&self) -> usize {
+        self.codes.iter().filter(|&&c| code_bridged(c)).count()
+    }
+
     /// Number of nodes per state, in order of first appearance.
     pub fn counts(&self) -> Vec<(NodeQuality, u64)> {
         let mut out: Vec<(NodeQuality, u64)> = Vec::new();
@@ -277,14 +308,14 @@ impl QualityMap {
             .into_iter()
             .map(|c| {
                 let n = NodeQuality::from_code(c).unwrap_or(NodeQuality::new(Origin::Model, None));
-                StateRepr { origin: n.origin, convergence: n.convergence }
+                StateRepr { origin: n.origin, convergence: n.convergence, bridged: n.bridged }
             })
             .collect();
         QualityRepr { states, runs }
     }
 
     fn from_repr(r: QualityRepr) -> Self {
-        let codes_of: Vec<u8> = r.states.iter().map(|s| NodeQuality::new(s.origin, s.convergence).code()).collect();
+        let codes_of: Vec<u8> = r.states.iter().map(|s| NodeQuality::new(s.origin, s.convergence).with_bridged(s.bridged).code()).collect();
         let total: u64 = r.runs.iter().map(|&(_, n)| n).fold(0u64, |a, n| a.saturating_add(n));
         if total > MAX_NODES {
             return Self::invalid(format!("the runs cover {total} nodes, more than any table has"));
@@ -499,10 +530,36 @@ mod tests {
             for c in Convergence::ALL {
                 let n = NodeQuality::new(o, Some(c));
                 assert_eq!(NodeQuality::from_code(n.code()), Some(n));
-                assert!(n.code() < 64);
+                assert!(n.code() < BRIDGED_BIT);
+                let b = n.with_bridged(true);
+                assert_eq!(NodeQuality::from_code(b.code()), Some(b));
+                assert!(b.code() >= BRIDGED_BIT && b.code() < 2 * BRIDGED_BIT);
+                assert_eq!((code_origin_rank(b.code()), code_status_rank(b.code()), code_bridged(b.code())), (o.rank(), c.rank(), true));
+                assert_eq!(code_status_rank(n.code()), c.rank(), "the bridged bit does not move the status rank");
             }
         }
         assert!(NodeQuality::from_code(7).is_none(), "an origin rank that does not exist");
+        assert!(NodeQuality::from_code(2 * BRIDGED_BIT).is_none(), "a code with a bit above the bridged bit");
+    }
+
+    #[test]
+    fn the_bridged_mark_is_written_only_when_set_and_old_maps_read_without_it() {
+        let plain = NodeQuality::new(Origin::Interpolated, Some(Convergence::Unknown));
+        let bridged = plain.with_bridged(true);
+        let m = QualityMap::from_nodes([plain, plain, bridged, bridged, bridged, plain]);
+        assert_eq!(m.bridged_count(), 3);
+        let json = serde_json::to_value(&m).unwrap();
+        let states = json["states"].as_array().unwrap();
+        assert_eq!(states.len(), 2, "a bridged node is a state of its own");
+        let marked: Vec<bool> = states.iter().map(|s| s.get("bridged").is_some()).collect();
+        assert_eq!(marked.iter().filter(|&&x| x).count(), 1, "only the state that rests on a failed case carries the key: {json}");
+        let back: QualityMap = serde_json::from_value(json).unwrap();
+        assert_eq!(back, m);
+        assert_eq!(back.node(2), Some(bridged));
+        // A map written before the mark existed has none.
+        let old: QualityMap =
+            serde_json::from_value(serde_json::json!({"states": [{"origin": "computed", "convergence": "stalled"}], "runs": [[0, 4]]})).unwrap();
+        assert_eq!(old.bridged_count(), 0);
     }
 
     #[test]

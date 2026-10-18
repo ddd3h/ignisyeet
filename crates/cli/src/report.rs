@@ -804,10 +804,20 @@ fn provenance_rows(a: &Value) -> Vec<(&'static str, String)> {
 /// Nodes per state of the quality map of the sidecar and, for a CFD table, the Mach and angle map.
 fn quality_map(a: &Value) -> String {
     let Some(q) = a.get("quality").filter(|q| q.is_object()) else { return String::new() };
-    let states: Vec<(String, Option<String>)> = q
+    let states: Vec<(String, Option<String>, bool)> = q
         .get("states")
         .and_then(Value::as_array)
-        .map(|v| v.iter().map(|s| (get_str(s, "origin").unwrap_or("?").to_string(), get_str(s, "convergence").map(str::to_string))).collect())
+        .map(|v| {
+            v.iter()
+                .map(|s| {
+                    (
+                        get_str(s, "origin").unwrap_or("?").to_string(),
+                        get_str(s, "convergence").map(str::to_string),
+                        s.get("bridged").and_then(Value::as_bool) == Some(true),
+                    )
+                })
+                .collect()
+        })
         .unwrap_or_default();
     let runs: Vec<(usize, u64)> = q
         .get("runs")
@@ -828,9 +838,10 @@ fn quality_map(a: &Value) -> String {
     let mut order: Vec<usize> = (0..states.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(per_state[i]));
     for i in order.into_iter().filter(|&i| per_state[i] > 0) {
-        let (origin, conv) = &states[i];
+        let (origin, conv, failed) = &states[i];
         let bad = conv.as_deref().is_some_and(|c| c != "converged");
         let c = conv.as_deref().unwrap_or("no case (component model)");
+        let c = if *failed { format!("{c}, rests on a failed case") } else { c.to_string() };
         let c = if bad { format!("<span class=\"bad\">{}</span>", t(c)) } else { t(c) };
         let _ = write!(
             o,
@@ -840,12 +851,20 @@ fn quality_map(a: &Value) -> String {
             100.0 * per_state[i] as f64 / total as f64
         );
     }
-    o.push_str("</tbody></table></div><p class=\"sub\">Computed: a CFD case at the node. Interpolated: between computed nodes. Empirical: above the highest computed angle, where the CFD value is continued with the shape of the Barrowman model. Extrapolated: outside the computed Mach range, where the value of the edge is held. The convergence of an interpolated node is the worst of the cases around it.</p>");
+    o.push_str("</tbody></table></div><p class=\"sub\">Computed: a CFD case at the node. Interpolated: between computed nodes. Empirical: above the highest computed angle, where the CFD value is continued with the shape of the Barrowman model. Extrapolated: outside the computed Mach range, where the value of the edge is held. The convergence of a node is the worst of the cases it depends on. A case that failed has no result and the table is bridged across it from the cases around it: the nodes that depend on it carry its status (at least unknown) and are marked as resting on a failed case.</p>");
+    let failed: u64 = runs.iter().filter(|&&(s, _)| states.get(s).is_some_and(|s| s.2)).map(|r| r.1).sum();
+    if failed > 0 {
+        let _ = write!(
+            o,
+            "<p><span class=\"bad\">{failed} of {total} table nodes ({:.1} %) rest on a case that failed.</span></p>",
+            100.0 * failed as f64 / total as f64
+        );
+    }
     o + &quality_figure(a, &states, &runs)
 }
 
 /// Mach-angle map of the node states (axisymmetric table; a general table at zero sideslip).
-fn quality_figure(a: &Value, states: &[(String, Option<String>)], runs: &[(usize, u64)]) -> String {
+fn quality_figure(a: &Value, states: &[(String, Option<String>, bool)], runs: &[(usize, u64)]) -> String {
     let (machs, alphas, betas) = (num_list(a.get("machs")), num_list(a.get("alphas_deg")), num_list(a.get("betas_deg")));
     let (nm, na, nb) = (machs.len(), alphas.len(), betas.len().max(1));
     let total: u64 = runs.iter().map(|r| r.1).sum();
@@ -853,7 +872,7 @@ fn quality_figure(a: &Value, states: &[(String, Option<String>)], runs: &[(usize
         return String::new();
     }
     let kb = betas.iter().position(|b| b.abs() < 1e-9).unwrap_or(0);
-    let class = |s: &(String, Option<String>)| -> usize {
+    let class = |s: &(String, Option<String>, bool)| -> usize {
         match (s.0.as_str(), s.1.as_deref()) {
             (_, Some(c)) if c != "converged" => 1,
             ("empirical" | "extrapolated", _) => 3,
@@ -878,7 +897,7 @@ fn quality_figure(a: &Value, states: &[(String, Option<String>)], runs: &[(usize
         }
         idx += n as usize;
     }
-    let names = ["interpolated", "depends on a case that is not converged or unclassified", "computed, converged", "empirical or extrapolated"];
+    let names = ["interpolated", "depends on a case that is not converged, unclassified or failed", "computed, converged", "empirical or extrapolated"];
     let mut ch = Chart::new("Origin of the table nodes", "Mach number [-]", "Angle of attack [deg]");
     for (c, name) in [(0usize, names[0]), (3, names[3]), (2, names[2]), (1, names[1])] {
         if !pts[c].is_empty() {
@@ -960,6 +979,23 @@ fn quality_block(v: &Value, title: &str) -> String {
         };
         rows.push((label, cell));
     }
+    // The nodes that rest on a failed case and the lookups that used them (those are also in the class of their status).
+    if let Some(b) = q.get("bridged").filter(|b| b.is_object()) {
+        let nodes = get(b, "nodes").unwrap_or(0.0) as u64;
+        let used = get(b, "lookups").unwrap_or(0.0) > 0.0;
+        let text = match class_text(q, "bridged", "used them").filter(|_| used) {
+            Some(x) => format!("{nodes} table nodes; {x}"),
+            None => format!("{nodes} table nodes; no lookup used them"),
+        };
+        let cell = if class_significant(q, "bridged") {
+            format!("<span class=\"bad\">{}</span>", t(text))
+        } else if used {
+            t(format!("{text}{line}"))
+        } else {
+            t(text)
+        };
+        rows.push(("Rest on a failed case", cell));
+    }
     format!("<h3>{}</h3>{}", t(title), kv(&rows))
 }
 
@@ -976,6 +1012,9 @@ fn quality_notice(what: &str, v: Option<&Value>) -> Option<String> {
     }
     if let Some(x) = counted("unverified", "used table nodes of CFD cases of unknown convergence") {
         parts.push(format!("{} ({})", t(x), code_link("IY-O552")));
+    }
+    if let Some(x) = counted("bridged", "used table nodes that rest on a CFD case that failed") {
+        parts.push(format!("{}: no result, the table is bridged across the failed case", t(x)));
     }
     (!parts.is_empty()).then(|| format!("<strong>Aerodynamics of doubtful quality in the {}.</strong> {}.", t(what), parts.join("; ")))
 }
@@ -1957,10 +1996,41 @@ mod tests {
         }
         // The map: dots in the classes that exist.
         assert!(
-            r.html.contains("<figure>") && r.html.contains("computed, converged") && r.html.contains("depends on a case that is not converged or unclassified")
+            r.html.contains("<figure>")
+                && r.html.contains("computed, converged")
+                && r.html.contains("depends on a case that is not converged, unclassified or failed")
         );
         // Without an aero_quality object in the results there is no notice.
         assert!(!r.html.contains("Aerodynamics of doubtful quality"));
+    }
+
+    #[test]
+    fn nodes_that_rest_on_a_failed_case_are_marked_in_the_node_table_the_block_and_the_notice() {
+        let d = TempDir::new("report_failed");
+        write_full(&d);
+        let side = cfd_sidecar()
+            .replace(
+                r#"{"origin":"empirical","convergence":"converged"}]"#,
+                r#"{"origin":"empirical","convergence":"converged"},{"origin":"interpolated","convergence":"diverged","bridged":true}]"#,
+            )
+            .replace(r#""runs":[[0,3],[1,2],[3,1],[2,3]]"#, r#""runs":[[0,3],[1,2],[3,1],[2,3],[4,2]]"#);
+        std::fs::write(d.join("aero_table.json"), side).unwrap();
+        let bridged = r#""unverified":null,"bridged":{"nodes":2,"lookups":30,"mach":[0.9,1.0],"alpha_deg_max":3.5,"q_fraction":0.4,"significant":true}"#;
+        std::fs::write(d.join("summary.json"), summary(&quality_json(120, 0, 0.4).replace(r#""unverified":null"#, bridged))).unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        let h = &r.html;
+        assert!(h.contains("diverged, rests on a failed case"), "the node table names the state");
+        assert!(h.contains("2 of 11 table nodes (18.2 %) rest on a case that failed"), "the share of the table");
+        assert!(h.contains("Rest on a failed case") && h.contains("2 table nodes; 30 lookups used them, Mach 0.90 to 1.00"), "the block");
+        assert!(
+            h.contains("30 lookups used table nodes that rest on a CFD case that failed") && h.contains("the table is bridged across the failed case"),
+            "the notice"
+        );
+        // Without such a node the sidecar and the results are as before.
+        std::fs::write(d.join("aero_table.json"), cfd_sidecar()).unwrap();
+        std::fs::write(d.join("summary.json"), summary(&quality_json(120, 0, 0.4))).unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        assert!(!r.html.contains("rest on a case that failed") && !r.html.contains("Rest on a failed case"));
     }
 
     #[test]

@@ -205,7 +205,7 @@ RANS では、Mach 数を足して実行し直すと、足した Mach 数のメ�
    * - ``unconverged``
      - RANS で、係数の振動か残差の停滞のまま、直近の窓の平均を受け入れた。係数のばらつきを確かめてから使う
    * - ``failed``
-     - SU2 のエラー、履歴の分類が ``diverged`` か ``unknown``（RANS では、停滞や振動の判定で終わったケースも含む）、出力ファイルの途中での切れや欠け。表の作成では、失敗したケースを飛ばして補間する。原因は実行の最後の ``error[IY-F1nn]`` の行と、ケースの ``failed.json`` にある
+     - SU2 のエラー、履歴の分類が ``diverged`` か ``unknown``（RANS では、停滞や振動の判定で終わったケースも含む）、出力ファイルの途中での切れや欠け。表の作成では、失敗したケースを飛ばして補間し、補間した値に依存するノードは、そのケースの分類を状態として持つ（:ref:`sec-aero-quality`）。原因は実行の最後の ``error[IY-F1nn]`` の行と、ケースの ``failed.json`` にある
 
 受け入れの条件は :ref:`sec-cfd-int-convergence` と :ref:`sec-cfd-int-rans-accept` にある。
 次に ``cfd_report.json`` で、失敗と未収束のケース（``failed``、``unconverged``、``filled``）、``warnings``、:math:`\alpha=\beta=0` の横方向の力 ``zero_angle``、
@@ -1055,7 +1055,7 @@ Mach 数の刻みは、作り方で異なる。部品積み上げ法は ``aero.g
      - CFD のケースが覆う範囲。``mach`` に最小と最大を持つ。軸対称表の ``alpha_deg`` は 0 から解いた最大の迎角まで、一般表は ``alpha_deg`` と ``beta_deg`` の最小と最大を持つ
    * - ``quality``
      - 任意
-     - ノードごとの由来の記録（:ref:`sec-aero-quality`）。``states`` に、現れる状態を重複なく ``{"origin": …, "convergence": …}`` の形で並べる（CFD のケースに依存しないノードの状態は ``convergence`` を持たない）。
+     - ノードごとの由来の記録（:ref:`sec-aero-quality`）。``states`` に、現れる状態を重複なく ``{"origin": …, "convergence": …, "bridged": true}`` の形で並べる（CFD のケースに依存しないノードの状態は ``convergence`` を持たず、結果が得られなかったケースに依存しないノードの状態は ``bridged`` を持たない）。
        ``runs`` は ``[状態の番号, ノード数]`` の組の並びで、CSV の行と同じ順（Mach 数が最も外側、次に迎角、一般表は最後に横滑り角）に、同じ状態が続くノードの数を数える。組のノード数の合計は、格子点の数に一致する
 
 部品積み上げ法、パネル法、CFD の軸対称表の ``fin_cant_ref_deg`` は、設定したカントである。CFD の一般表では、``stl`` と ``step`` のとき設定したカント、``panel_mesh`` のとき 0 である（形状にカントがないため）。この値は ``cfd_report.json`` の ``fin_cant_ref_deg`` にも出る。

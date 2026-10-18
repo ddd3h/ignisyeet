@@ -29,7 +29,9 @@
 //! and Magnus columns) or 18 (without `cmpa`).
 
 use crate::model::{axial_alpha_factor, AeroModel};
-use crate::quality::{code_origin_rank, code_status_rank, ComputedHull, Convergence, NodeQuality, Origin, Provenance, QualityMap, Q_SIGNIFICANCE};
+use crate::quality::{
+    code_bridged, code_origin_rank, code_status_rank, ComputedHull, Convergence, NodeQuality, Origin, Provenance, QualityMap, Q_SIGNIFICANCE,
+};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -78,13 +80,24 @@ struct RangeCounters {
     q_max: AtomicU64,
     q_by_origin: [AtomicU64; 5],
     q_by_status: [AtomicU64; 7],
-    /// Extents of the lookups that used extrapolated nodes, nodes of an unconverged case and nodes of a case of
-    /// unknown convergence ([`ExtentCounters`]).
+    /// Largest dynamic pressure [Pa] of the lookups that used a node resting on a failed case ([`BRIDGED_ANY`]), and of
+    /// those whose worst status comes from such a node and is "not converged" or "unknown" ([`BRIDGED_UNCONVERGED`],
+    /// [`BRIDGED_UNVERIFIED`]).
+    q_bridged: [AtomicU64; 3],
+    /// Extents of the lookups that used extrapolated nodes, nodes of an unconverged case, nodes of a case of
+    /// unknown convergence and nodes that rest on a failed case ([`ExtentCounters`]).
     extrapolated: ExtentCounters,
     empirical: ExtentCounters,
     unconverged: ExtentCounters,
     unverified: ExtentCounters,
+    bridged: [ExtentCounters; 3],
 }
+
+/// Indices of the counters of the lookups that rest on a failed case: any node of the stencil does; the worst status of
+/// the stencil comes from such a node and is that of a case not converged (`unfinished` and worse); or is `unknown`.
+const BRIDGED_ANY: usize = 0;
+const BRIDGED_UNCONVERGED: usize = 1;
+const BRIDGED_UNVERIFIED: usize = 2;
 
 /// The counts of the lookups of the threads that map to one shard.
 #[derive(Debug, Default)]
@@ -95,6 +108,8 @@ struct Shard {
     /// the interpolation used; only tables with a quality map count.
     by_origin: [AtomicU64; 5],
     by_status: [AtomicU64; 7],
+    /// Lookups that used a node resting on a failed case, in the three classes of [`BRIDGED_ANY`].
+    bridged: [AtomicU64; 3],
 }
 
 const SHARDS: usize = 32;
@@ -159,6 +174,16 @@ impl Default for MinBits {
 
 /// A node whose interpolation weight is below this is not part of the stencil of a lookup.
 const STENCIL_EPS: f64 = 1e-9;
+
+/// What the nodes of the interpolation stencil of a lookup say about its quality: the doubtful-most origin rank and
+/// status rank, whether any node rests on a failed case, and whether a node of the worst status does.
+#[derive(Debug, Clone, Copy, Default)]
+struct Stencil {
+    origin: u8,
+    status: u8,
+    bridged: bool,
+    worst_bridged: bool,
+}
 
 impl ExtentCounters {
     fn add(&self, m: f64, alpha_deg: f64) {
@@ -232,6 +257,14 @@ pub struct QualityStats {
     pub unconverged: Extent,
     /// Lookups that used nodes of a case of unknown convergence (and of no case known not to be converged).
     pub unverified: Extent,
+    /// Lookups that used a node resting on a failed case. Every such node carries the status of its failed case (at
+    /// least `unknown`), so these lookups are also in `unconverged` or `unverified`, by their worst status.
+    pub bridged: Extent,
+    /// The lookups of `unconverged` whose worst status comes from a node that rests on a failed case (a lookup that
+    /// also used a computed case that did not converge, with a worse status, is not one of them).
+    pub bridged_unconverged: Extent,
+    /// The lookups of `unverified` whose worst status, `unknown`, comes from a node that rests on a failed case.
+    pub bridged_unverified: Extent,
 }
 
 impl QualityStats {
@@ -757,8 +790,10 @@ impl AeroTable {
                         let [u, v, w] = airspeed_direction(a.to_radians(), b.to_radians());
                         let total = v.hypot(w).atan2(u);
                         let eff = total.min(std::f64::consts::PI - total);
-                        let (o, st) = self.stencil_at(m, eff.to_degrees()).unwrap_or((0, 0));
-                        nodes.push(NodeQuality::new(Origin::from_rank(o).unwrap_or(Origin::Model), Convergence::from_rank(st)));
+                        let st = self.stencil_at(m, eff.to_degrees()).unwrap_or_default();
+                        nodes.push(
+                            NodeQuality::new(Origin::from_rank(st.origin).unwrap_or(Origin::Model), Convergence::from_rank(st.status)).with_bridged(st.bridged),
+                        );
                     }
                 }
             }
@@ -777,7 +812,7 @@ impl AeroTable {
     }
 
     /// [`stencil`](Self::stencil) of the axisymmetric lookup at Mach `m` and total angle `alpha_deg`.
-    fn stencil_at(&self, m: f64, alpha_deg: f64) -> Option<(u8, u8)> {
+    fn stencil_at(&self, m: f64, alpha_deg: f64) -> Option<Stencil> {
         let clamp = self.meta.extrapolation == Extrapolation::Clamp;
         let (i, tm) = locate(&self.meta.machs, m, true);
         let (j, ta) = locate(&self.meta.alphas_deg, alpha_deg, clamp);
@@ -1086,15 +1121,15 @@ impl AeroTable {
             a.store(0, Ordering::Relaxed);
         }
         for sh in &c.shards {
-            for a in std::iter::once(&sh.lookups).chain(sh.by_origin.iter()).chain(sh.by_status.iter()) {
+            for a in std::iter::once(&sh.lookups).chain(sh.bridged.iter()).chain(sh.by_origin.iter()).chain(sh.by_status.iter()) {
                 a.store(0, Ordering::Relaxed);
             }
         }
         c.min_mach.0.store(UNSET, Ordering::Relaxed);
-        for a in std::iter::once(&c.q_max).chain(c.q_by_origin.iter()).chain(c.q_by_status.iter()) {
+        for a in std::iter::once(&c.q_max).chain(c.q_bridged.iter()).chain(c.q_by_origin.iter()).chain(c.q_by_status.iter()) {
             a.store(0, Ordering::Relaxed);
         }
-        for e in [&c.extrapolated, &c.empirical, &c.unconverged, &c.unverified] {
+        for e in [&c.extrapolated, &c.empirical, &c.unconverged, &c.unverified].into_iter().chain(c.bridged.iter()) {
             e.reset();
         }
     }
@@ -1112,6 +1147,7 @@ impl AeroTable {
         let load = |a: &AtomicU64| a.load(Ordering::Relaxed);
         let by_origin: [u64; 5] = std::array::from_fn(|k| c.shards.iter().map(|sh| load(&sh.by_origin[k])).sum());
         let by_status: [u64; 7] = std::array::from_fn(|k| c.shards.iter().map(|sh| load(&sh.by_status[k])).sum());
+        let bridged: [u64; 3] = std::array::from_fn(|k| c.shards.iter().map(|sh| load(&sh.bridged[k])).sum());
         let lookups: u64 = by_origin.iter().sum();
         let unconverged: u64 = by_status[Convergence::Unfinished.rank() as usize..].iter().sum();
         let min = load(&c.min_mach.0);
@@ -1137,6 +1173,9 @@ impl AeroTable {
             empirical: c.empirical.snapshot(by_origin[Origin::Empirical.rank() as usize], q_by_origin[Origin::Empirical.rank() as usize]),
             unconverged: c.unconverged.snapshot(unconverged, q_by_status[Convergence::Unfinished.rank() as usize..].iter().copied().fold(0.0, f64::max)),
             unverified: c.unverified.snapshot(by_status[Convergence::Unknown.rank() as usize], q_by_status[Convergence::Unknown.rank() as usize]),
+            bridged: c.bridged[BRIDGED_ANY].snapshot(bridged[BRIDGED_ANY], q(&c.q_bridged[BRIDGED_ANY])),
+            bridged_unconverged: c.bridged[BRIDGED_UNCONVERGED].snapshot(bridged[BRIDGED_UNCONVERGED], q(&c.q_bridged[BRIDGED_UNCONVERGED])),
+            bridged_unverified: c.bridged[BRIDGED_UNVERIFIED].snapshot(bridged[BRIDGED_UNVERIFIED], q(&c.q_bridged[BRIDGED_UNVERIFIED])),
         }
     }
 
@@ -1160,16 +1199,22 @@ impl AeroTable {
     /// The doubtful-most origin rank and status rank among the nodes of the interpolation stencil; `None` for a
     /// table without a quality map. `axes[k] = (lower index, upper index, fraction)`; a node whose weight is zero
     /// is not part of the stencil.
-    fn stencil(&self, axes: &[(usize, usize, f64)]) -> Option<(u8, u8)> {
+    fn stencil(&self, axes: &[(usize, usize, f64)]) -> Option<Stencil> {
         let codes = self.quality_codes()?;
         let used = |lower: bool, t: f64| if lower { (1.0 - t).abs() > STENCIL_EPS } else { t.abs() > STENCIL_EPS };
         let dims = [self.meta.machs.len(), self.meta.alphas_deg.len(), self.meta.betas_deg.len().max(1)];
-        let (mut o, mut st) = (0u8, 0u8);
+        let (mut o, mut st, mut br, mut worst_br) = (0u8, 0u8, false, false);
         let mut visit = |idx: [usize; 3]| {
             let n = (idx[0] * dims[1] + idx[1]) * dims[2] + idx[2];
             if let Some(&c) = codes.get(n) {
                 o = o.max(code_origin_rank(c));
-                st = st.max(code_status_rank(c));
+                let (rank, bridged) = (code_status_rank(c), code_bridged(c));
+                if rank > st {
+                    (st, worst_br) = (rank, bridged);
+                } else if rank == st {
+                    worst_br |= bridged;
+                }
+                br |= bridged;
             }
         };
         let get = |k: usize| axes.get(k).copied().unwrap_or((0, 0, 0.0));
@@ -1183,17 +1228,17 @@ impl AeroTable {
                 }
             }
         }
-        Some((o, st))
+        Some(Stencil { origin: o, status: st, bridged: br, worst_bridged: worst_br })
     }
 
-    fn record(&self, m: f64, alpha_deg: f64, angle_out: bool, stencil: Option<(u8, u8)>, q: Option<f64>) {
+    fn record(&self, m: f64, alpha_deg: f64, angle_out: bool, stencil: Option<Stencil>, q: Option<f64>) {
         let c = &self.counters;
         let shard = &c.shards[shard_index()];
         let q_bits = q.filter(|q| q.is_finite() && *q > 0.0).map(f64::to_bits);
         if let Some(b) = q_bits {
             raise(&c.q_max, b);
         }
-        if let Some((origin, status)) = stencil {
+        if let Some(Stencil { origin, status, bridged, worst_bridged }) = stencil {
             if let Some(b) = q_bits {
                 raise(&c.q_by_origin[origin as usize], b);
                 raise(&c.q_by_status[status as usize], b);
@@ -1213,6 +1258,23 @@ impl AeroTable {
                 c.unconverged.add(m, alpha_deg);
             } else if status == Convergence::Unknown.rank() {
                 c.unverified.add(m, alpha_deg);
+            }
+            let count_bridged = |k: usize| {
+                shard.bridged[k].fetch_add(1, Ordering::Relaxed);
+                if let Some(b) = q_bits {
+                    raise(&c.q_bridged[k], b);
+                }
+                c.bridged[k].add(m, alpha_deg);
+            };
+            if bridged {
+                count_bridged(BRIDGED_ANY);
+            }
+            if worst_bridged {
+                if status >= Convergence::Unfinished.rank() {
+                    count_bridged(BRIDGED_UNCONVERGED);
+                } else if status == Convergence::Unknown.rank() {
+                    count_bridged(BRIDGED_UNVERIFIED);
+                }
             }
         }
         shard.lookups.fetch_add(1, Ordering::Relaxed);
@@ -1262,6 +1324,12 @@ impl AeroTable {
     /// ([`Q_SIGNIFICANCE`]).
     pub fn lookup_q(&self, m: f64, alpha: f64, q: f64) -> AeroCoeffs {
         self.lookup_rec(m, alpha, Rec::Q(q))
+    }
+
+    /// [`lookup`](Self::lookup) for a tool that examines the table: the lookup is not counted in the range and quality
+    /// statistics, which belong to the flights.
+    pub fn probe(&self, m: f64, alpha: f64) -> AeroCoeffs {
+        self.lookup_rec(m, alpha, Rec::No)
     }
 
     /// [`lookup`](Self::lookup); counts the lookup in the range statistics only when `rec` says so.
@@ -1357,6 +1425,11 @@ impl AeroTable {
     /// [`lookup6`](Self::lookup6) of a flight state with the dynamic pressure `q` \[Pa\], see [`lookup_q`](Self::lookup_q).
     pub fn lookup6_q(&self, m: f64, alpha: f64, beta: f64, q: f64) -> Coeffs6 {
         self.lookup6_rec(m, alpha, beta, Rec::Q(q))
+    }
+
+    /// [`lookup6`](Self::lookup6) that is not counted in the statistics, see [`probe`](Self::probe).
+    pub fn probe6(&self, m: f64, alpha: f64, beta: f64) -> Coeffs6 {
+        self.lookup6_rec(m, alpha, beta, Rec::No)
     }
 
     /// [`lookup6`](Self::lookup6); counts the lookup in the range statistics only when `rec` says so.
@@ -2594,6 +2667,93 @@ mod tests {
         assert_eq!((q.unverified.lookups, q.unconverged.lookups), (1, 0));
         // Table-grid statistics are unchanged by the classification.
         assert_eq!(t.out_of_range_stats().lookups, 1);
+    }
+
+    #[test]
+    fn lookups_that_use_a_node_resting_on_a_failed_case_are_counted_with_their_extent_and_dynamic_pressure() {
+        // The node (2, 2) (Mach row 2, 4 deg) rests on a failed case classified diverged; the node (1, 1) on one of unknown
+        // convergence; the node (1, 3) is a computed case that did not converge (not a failed one).
+        let t = quality_table(|i, j| match (i, j) {
+            (2, 2) => node(Origin::Interpolated, Some(Convergence::Diverged)).with_bridged(true),
+            (1, 1) => node(Origin::Interpolated, Some(Convergence::Unknown)).with_bridged(true),
+            (1, 3) => node(Origin::Computed, Some(Convergence::Stalled)),
+            _ => node(Origin::Interpolated, Some(Convergence::Converged)),
+        });
+        let deg = f64::to_radians;
+        t.lookup_q(0.0, deg(7.0), 100.0); // row 0 only: nothing bad
+        t.lookup_q(2.0, deg(4.0), 5000.0); // exactly the bridged diverged node
+        t.lookup_q(0.9, deg(2.5), 300.0); // rows 0-1, alpha 2-4 deg: the bridged unknown node (1, 1) is in the stencil
+        t.lookup_q(1.0, deg(2.0), 700.0); // exactly the bridged unknown node
+        t.lookup_q(1.0, deg(6.0), 900.0); // alpha 6 deg is index 3: the stalled computed node, not bridged
+        let q = t.quality_stats();
+        assert_eq!(q.lookups, 5);
+        assert_eq!(q.bridged.lookups, 3, "{q:?}");
+        assert_eq!((q.bridged.mach_min, q.bridged.mach_max), (0.9, 2.0));
+        assert_eq!(q.bridged.q_max, 5000.0);
+        assert!((q.bridged.alpha_max_deg - 4.0).abs() < 1e-9);
+        // They are also in the class of their worst status, next to the computed case that did not converge.
+        assert_eq!((q.unconverged.lookups, q.unverified.lookups), (2, 2), "{q:?}");
+        assert_eq!(q.status(Convergence::Stalled), 1);
+        assert_eq!(q.status(Convergence::Diverged), 1);
+        // A table of the same map without the mark counts none.
+        let plain = quality_table(|i, j| match (i, j) {
+            (2, 2) => node(Origin::Interpolated, Some(Convergence::Diverged)),
+            _ => node(Origin::Interpolated, Some(Convergence::Converged)),
+        });
+        plain.lookup_q(2.0, deg(4.0), 5000.0);
+        assert_eq!(plain.quality_stats().bridged.lookups, 0);
+        assert_eq!(plain.quality_stats().unconverged.lookups, 1);
+        // Reset clears it.
+        t.reset_out_of_range_stats();
+        let q = t.quality_stats();
+        assert_eq!((q.bridged.lookups, q.bridged.q_max), (0, 0.0));
+        assert!(q.bridged.mach_min.is_nan());
+        // The mark travels into the general table expanded from the axisymmetric one.
+        let t = quality_table(|i, j| node(Origin::Interpolated, Some(Convergence::Unknown)).with_bridged((i, j) == (1, 2)));
+        let g = t.to_general(vec![-10.0, -4.0, 0.0, 4.0, 10.0], vec![-4.0, 0.0, 4.0]);
+        let m = g.meta.quality.as_ref().unwrap();
+        let idx = |im: usize| (im * 5 + 3) * 3 + 1;
+        assert!(m.node(idx(1)).unwrap().bridged && !m.node(idx(0)).unwrap().bridged);
+        g.lookup6(1.0, 4.0f64.to_radians(), 0.0);
+        assert_eq!(g.quality_stats().bridged.lookups, 1);
+    }
+
+    #[test]
+    fn a_lookup_counts_as_failed_in_its_class_only_when_a_node_of_its_worst_status_rests_on_a_failed_case() {
+        let t = quality_table(|i, j| match (i, j) {
+            // Mach 1: a failed case of unknown convergence next to a computed case that stalled: the worst status is the
+            // stalled case's.
+            (1, 1) => node(Origin::Interpolated, Some(Convergence::Unknown)).with_bridged(true),
+            (1, 2) => node(Origin::Computed, Some(Convergence::Stalled)),
+            // Mach 2: a failed case that diverged next to a computed case that stalled: the worst status is the failed case's.
+            (2, 1) => node(Origin::Interpolated, Some(Convergence::Diverged)).with_bridged(true),
+            (2, 2) => node(Origin::Computed, Some(Convergence::Stalled)),
+            // Mach 3: a failed case and a computed case, both of unknown convergence.
+            (3, 3) => node(Origin::Interpolated, Some(Convergence::Unknown)).with_bridged(true),
+            (3, 4) => node(Origin::Computed, Some(Convergence::Unknown)),
+            _ => node(Origin::Interpolated, Some(Convergence::Converged)),
+        });
+        let deg = f64::to_radians;
+        t.lookup_q(1.0, deg(3.0), 1000.0);
+        t.lookup_q(2.0, deg(3.0), 4000.0);
+        t.lookup_q(3.0, deg(7.0), 2000.0);
+        let q = t.quality_stats();
+        assert_eq!((q.lookups, q.bridged.lookups, q.unconverged.lookups, q.unverified.lookups), (3, 3, 2, 1), "{q:?}");
+        assert_eq!((q.bridged_unconverged.lookups, q.bridged_unverified.lookups), (1, 1), "{q:?}");
+        assert_eq!((q.bridged_unconverged.mach_min, q.bridged_unconverged.mach_max, q.bridged_unconverged.q_max), (2.0, 2.0, 4000.0));
+        assert_eq!((q.bridged_unverified.mach_min, q.bridged_unverified.q_max), (3.0, 2000.0));
+        t.reset_out_of_range_stats();
+        let q = t.quality_stats();
+        assert_eq!((q.bridged_unconverged.lookups, q.bridged_unverified.lookups, q.bridged_unverified.q_max), (0, 0, 0.0));
+    }
+
+    #[test]
+    fn a_probe_does_not_count() {
+        let t = quality_table(|_, _| node(Origin::Interpolated, Some(Convergence::Unknown)).with_bridged(true));
+        let c = t.probe(1.0, 0.05);
+        assert_eq!(c.cn, t.lookup(1.0, 0.05).cn, "the same value as a lookup");
+        let q = t.quality_stats();
+        assert_eq!((q.lookups, q.bridged.lookups, t.out_of_range_stats().lookups), (1, 1, 1), "only the lookup was counted");
     }
 
     #[test]

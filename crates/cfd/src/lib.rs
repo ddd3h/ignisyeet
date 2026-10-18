@@ -892,7 +892,6 @@ pub fn build_table_with_progress(
         }
     }
     let results_raw = quality::raw_cases(&results);
-    let ranks: Vec<u8> = results_raw.iter().map(quality::RawCase::rank).collect();
     let records: (aero::quality::QualityMap, aero::quality::ComputedHull);
     let mut tab = if cfd.general_table() {
         let points: Vec<general::SolvedPoint6> = results
@@ -932,10 +931,10 @@ pub fn build_table_with_progress(
         };
         let usable: Vec<f64> = fill.slopes.iter().map(|s| s.mach).collect();
         let cols = quality::general_columns(&results_raw, &usable, shape);
-        // The cases a node depends on, measured through the builder.
+        // The cases a node depends on, measured through the builder; the cases that failed are filled for it.
         let mt = general::model_table(&inp);
         let build = |p: &[general::SolvedPoint6]| general::build_general_with(&inp.with_points(p), Some(&mt)).ok().map(|r| r.0);
-        let status = quality::dependence(&tab, &points, &ranks, quality::POINT6_COMPONENTS, &quality::perturb_point6, &build);
+        let status = quality::general_status(&tab, &inp, &results_raw, &build);
         records = quality::general_map(&tab.meta.machs, &tab.meta.alphas_deg, &tab.meta.betas_deg, &cols, &status);
         report.axial = fill.axial.clone();
         report.filled = fill.filled.iter().map(|f| (f.0, f.1)).collect();
@@ -969,7 +968,8 @@ pub fn build_table_with_progress(
                 .ok()
                 .map(|r| r.0)
         };
-        let status = quality::dependence(&tab, &raw_points, &ranks, quality::POINT_COMPONENTS, &quality::perturb_point, &build);
+        let parts = |mach: f64, alpha_rad: f64| quality::axial_parts(cfd.model, cfd.surface_is_user_shape(), base_from_cfd, &model, mach, alpha_rad);
+        let status = quality::axisym_status(&tab, &raw_points, &results_raw, cfd.alpha_mode, &parts, &build);
         records = quality::axisym_map(&tab.meta.machs, &tab.meta.alphas_deg, &cols, &status);
         report.axial = std::mem::take(&mut fill.axial);
         report.filled = fill.filled;

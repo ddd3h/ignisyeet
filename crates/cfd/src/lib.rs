@@ -39,7 +39,8 @@ mod test_tmp;
 pub mod tools;
 
 pub use config::{
-    y_symmetric_layout, z_symmetric_layout, AlphaMode, BaseTreatment, CfdOptions, FinSize, FlowModel, Scheme, ShapeSymmetry, StepUnit, StlRemesh, SurfaceKind,
+    y_symmetric_layout, z_symmetric_layout, AlphaMode, BaseTreatment, CfdOptions, FinSize, FlowModel, Limiter, Scheme, ShapeSymmetry, StepUnit, StlRemesh,
+    SurfaceKind,
 };
 
 use aero::{AeroOptions, AeroTable, Extrapolation};
@@ -368,10 +369,13 @@ pub fn estimate_nodes(cells: usize) -> usize {
 }
 
 pub const EULER_BYTES_PER_CELL: f64 = 3.3e3;
-/// RANS bytes per mesh node (summed over ranks). Measured (SU2 8.3, SA, Roe + MUSCL, accurate Jacobians,
-/// FGMRES/ILU, prism boundary layer + tetrahedra, peak RSS minus 40 MB per rank): 10.50 kB at 348 k nodes,
+/// RANS bytes per mesh node (summed over ranks). Measured (SU2 8.3, SA, Roe + MUSCL with the edge-based Van Albada
+/// limiter, FGMRES/ILU, prism boundary layer + tetrahedra, peak RSS minus 40 MB per rank): 10.50 kB at 348 k nodes,
 /// 10.10 kB at 580 k, 10.19 kB at 787 k and 10.22 kB at 1.05 M nodes (4 ranks each; doc/data/cfd/rans_memory.csv);
-/// 12 kB keeps a margin of about 14 % over the largest.
+/// 12 kB keeps a margin of about 14 % over the largest. The edge-based Van Albada limiter is the RANS default; the
+/// Venkatakrishnan limiter (`aero.cfd.limiter`) allocates three more arrays of 7 doubles per node (limiter, maximum,
+/// minimum of the 3-D primitive gradients), 168 B per node, about 1.6 % of the measured value (calculated from the SU2
+/// source, not measured), well inside the margin.
 pub const RANS_BYTES_PER_NODE: f64 = 12e3;
 
 /// Resolves `ranks_per_case` / `parallel_cases` (0 = auto) against the budget.
@@ -668,6 +672,8 @@ fn cfd_provenance(
         solver_version: tools.su2.version.clone(),
         model: format!("{:?}", cfd.model).to_lowercase(),
         turbulence_model: rans.then(|| "Spalart-Allmaras (SA-neg, FT2)".to_string()),
+        scheme: Some(format!("{:?}", cfd.scheme).to_lowercase()),
+        limiter: cfd.effective_limiter().map(|l| l.name().to_string()),
         surface: opts.get("surface").and_then(|v| v.as_str()).unwrap_or("panel_mesh").to_string(),
         mesh: aero::quality::MeshProvenance {
             size_factor: Some(cfd.size_factor),
@@ -1044,6 +1050,38 @@ mod tests {
         // Euler: the record has no per-Mach list at all.
         let euler = cfd_provenance(&CfdOptions { wall_size: 0.002, ..Default::default() }, &report, &stats, &[], &[]);
         assert!(serde_json::to_value(&euler).unwrap()["mesh"].get("per_mach").is_none());
+    }
+
+    #[test]
+    fn provenance_records_the_scheme_and_the_limiter_in_effect() {
+        let report = tools::ToolReport {
+            prefix: None,
+            su2: tools::ToolInfo { name: "SU2_CFD", path: None, version: None, problem: None },
+            mpi: tools::ToolInfo { name: "mpirun", path: None, version: None, problem: None },
+            gmsh: tools::ToolInfo { name: "gmsh", path: None, version: None, problem: None },
+            manifold: tools::ToolInfo { name: "manifold3d", path: None, version: None, problem: None },
+        };
+        let stats = mesh::MeshStats::default();
+        let rec = |o: CfdOptions| {
+            let p = cfd_provenance(&o, &report, &stats, &[], &[]);
+            (p.scheme.clone(), p.limiter.clone(), serde_json::to_value(&p).unwrap())
+        };
+        let name = |s: &Option<String>| s.as_deref().map(str::to_string);
+        // Euler: Roe and Venkatakrishnan, whatever the key says.
+        let (scheme, limiter, _) = rec(CfdOptions::default());
+        assert_eq!((name(&scheme), name(&limiter)), (Some("roe".into()), Some("venkatakrishnan".into())));
+        // RANS: the default is the edge-based Van Albada limiter; the limiter in effect is recorded, set or not.
+        let (scheme, limiter, _) = rec(CfdOptions::rans());
+        assert_eq!((name(&scheme), name(&limiter)), (Some("roe".into()), Some("van_albada_edge".into())));
+        let (scheme, limiter, json) = rec(CfdOptions { limiter: Some(config::Limiter::Venkatakrishnan), ..CfdOptions::rans() });
+        assert_eq!((name(&scheme), name(&limiter)), (Some("roe".into()), Some("venkatakrishnan".into())));
+        assert_eq!((json["scheme"].as_str(), json["limiter"].as_str()), (Some("roe"), Some("venkatakrishnan")));
+        let (scheme, limiter, _) = rec(CfdOptions { scheme: Scheme::Hllc, ..CfdOptions::rans() });
+        assert_eq!((name(&scheme), name(&limiter)), (Some("hllc".into()), Some("van_albada_edge".into())));
+        // JST has no limiter: the field is not written.
+        let (scheme, limiter, json) = rec(CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() });
+        assert_eq!((name(&scheme), limiter), (Some("jst".into()), None));
+        assert!(json.get("limiter").is_none(), "{json}");
     }
 
     #[test]

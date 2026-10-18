@@ -2443,6 +2443,52 @@ IY-C139
 関連
     :ref:`sec-cfd-size-factor`
 
+.. _IY-C140:
+
+IY-C140
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C140]: aero.cfd.limiter = "van_albada_edge" needs model = "rans": the Euler model uses the Venkatakrishnan limiter, frozen at min_iterations (leave the key out or write "venkatakrishnan")
+
+意味
+    Euler で ``limiter = "van_albada_edge"`` を指定した。``"van_albada_edge"`` は RANS の 2 次精度の段の制限関数で、Euler の制限関数は選べない。Euler は ``min_iterations`` の反復で固定した Venkatakrishnan の制限関数を使う。
+
+主な原因
+    RANS の設定を Euler に流用した。``model = "rans"`` への変更を忘れた。
+
+対処
+    ``model = "rans"`` にするか、``limiter`` を消す（``"venkatakrishnan"`` と書いても同じである）。
+
+関連
+    :ref:`sec-cfd-int-discretization`
+
+.. _IY-C141:
+
+IY-C141
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C141]: aero.cfd.limiter = "<value>" has no effect with scheme = "jst" (a central scheme without reconstruction): leave the key out
+
+意味
+    ``scheme = "jst"`` で ``limiter`` を指定した。JST は再構成を使わない中心差分なので、制限関数は働かない。
+
+主な原因
+    ``scheme`` を ``"jst"`` に切り替えたときに、``limiter`` を消し忘れた。
+
+対処
+    ``limiter`` を消す。制限関数を選ぶときは ``scheme`` を ``"roe"`` か ``"hllc"`` にする。
+
+関連
+    :ref:`sec-cfd-int-discretization`
+
 .. _IY-C500:
 
 IY-C500

@@ -203,6 +203,8 @@ PDF の組版中に LaTeX がエラーで止まったときは、``doc/build/lat
 
 上のドキュメントのビルドに必要なソフトウェアに加えて、Node.js（版は ``web/.nvmrc``）が要る。
 R&D の報告書は ``web/src/content/research/<番号>/`` に置く。論文の HTML は ``web/scripts/make_tr_page.py`` で作り、生成物をコミットする。
+トップページの回る機体（``web/public/landing/rocket.gif`` と ``rocket.webp``）は ``web/scripts/make_rocket_gif.sh`` で作り、生成物をコミットする。
+``examples/sample_rocket.stl`` を Blender で描き、ffmpeg でまとめる（どちらも要る。描画に数分かかる）。
 
 .. _sec-dev-doc-scripts:
 

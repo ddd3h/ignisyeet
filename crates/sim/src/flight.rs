@@ -703,6 +703,11 @@ impl<'a> Simulation<'a> {
 
     /// Table lookup with the dispersion multipliers applied. `q` is the dynamic pressure of the state [Pa]; the table keeps
     /// the largest one of each class of lookups (see `AeroTable::lookup_q`).
+    ///
+    /// With a Mach-dependent uncertainty the centre of pressure `xcp` moves by the shift of the run. That moves the point where
+    /// the normal force acts: the static moment about the CG, the stability margin, the resonance roll rate and the arm of the
+    /// Magnus force (it acts at the centre of pressure). The damping sums, the rotation-induced force and the lag (apparent-mass)
+    /// terms keep their positions; the damping sums follow the normal-force factor only, the lag terms not even that.
     fn lookup(&self, mach: f64, alpha: f64, q: f64) -> AeroCoeffs {
         let mut c = self.table.lookup_q(mach, alpha, q);
         let AeroScale { mut cn, mut ca, cl, clp, lag, magnus, damp, cnq: _ } = self.aero_scale;
@@ -728,6 +733,9 @@ impl<'a> Simulation<'a> {
 
     /// General-table lookup with the dispersion multipliers applied (`cn` scales every normal-force
     /// and moment coefficient and the damping sums, `ca` the axial force).
+    ///
+    /// A shift of the centre of pressure adds the moment of the (scaled) transverse force at the shifted arm to the moments
+    /// about the nose tip; what it moves and what it leaves is as for [`Simulation::lookup`].
     fn lookup6(&self, mach: f64, alpha: f64, beta: f64, q: f64) -> Coeffs6 {
         let mut c = self.table.lookup6_q(mach, alpha, beta, q);
         let AeroScale { mut cn, mut ca, cl, clp, lag, magnus, damp, cnq: _ } = self.aero_scale;
@@ -3072,6 +3080,11 @@ mod tests {
     }
 
     fn axisymmetric_table() -> AeroTable {
+        axisymmetric_table_xcp(0.6)
+    }
+
+    /// `axisymmetric_table` with the centre of pressure `xcp` [m] at every node.
+    fn axisymmetric_table_xcp(xcp: f64) -> AeroTable {
         let meta = TableMeta {
             source_hash: String::new(),
             ref_area: 0.01,
@@ -3085,7 +3098,7 @@ mod tests {
         AeroTable::from_fn(meta, |_, a| AeroCoeffs {
             cn: 2.0 * a.to_radians(),
             cna: 2.0,
-            xcp: 0.6,
+            xcp,
             ca_on: 0.7,
             ca_off: 0.5,
             damp: [1.0, 0.5, 0.25],
@@ -3221,5 +3234,55 @@ mod tests {
         sim.aero_unc = Some(MachUncertainty { sigma: &u, draw: AeroDraw { cn: -1.5, ca: 0.0, xcp: 0.0 } });
         let w1 = sim.pitch_frequency(1.0, &aux);
         assert!(w0.is_finite() && w1.is_finite() && (w1 / w0 - 0.7f64.sqrt()).abs() < 1e-9, "{w0} {w1}");
+    }
+
+    /// Angular acceleration [rad/s^2] of the body at an airflow of 100 m/s, 5 deg off the axis towards body z, no spin, after
+    /// burnout, for `table` with the uncertainty draw `xcp_draw` of `unc`.
+    fn angular_acceleration(table: &AeroTable, motor: &Motor, unc: Option<&AeroUncertainty>, xcp_draw: f64) -> Vec3 {
+        let mut sim = vacuum_sim(table, motor);
+        sim.aero_unc = unc.map(|u| MachUncertainty { sigma: u, draw: AeroDraw { cn: 0.0, ca: 0.0, xcp: xcp_draw } });
+        let frame = Frame::new(&sim.earth, &sim.launch);
+        let cx = Ctx {
+            frame,
+            rail: frame.from_launch_enu(sim.launch.rail_dir_enu()),
+            cd_s: Default::default(),
+            segment: std::cell::Cell::new(sim.motor.segment_after(10.0)),
+            gravity_off: true,
+        };
+        let q = sim.initial_attitude(&frame);
+        let axes = q.to_mat();
+        let a = 5f64.to_radians();
+        let s = State { pos: frame.origin(), vel: axes.col(0) * (100.0 * a.cos()) + axes.col(2) * (100.0 * a.sin()), q, w: Vec3::ZERO };
+        sim.deriv(&cx, 10.0, &s, Phase::Free).0.w
+    }
+
+    #[test]
+    fn a_shift_of_the_centre_of_pressure_changes_the_pitching_moment_of_the_flight() {
+        let (_, motor) = vacuum_parts();
+        // 0.02 m at every Mach number
+        let u = uncertainty(&[(0.0, 0.0, 0.0, 0.02), (5.0, 0.0, 0.0, 0.02)]);
+        for general in [false, true] {
+            let make = |xcp: f64| {
+                let t = axisymmetric_table_xcp(xcp);
+                if general {
+                    t.to_general(aero::table::angle_axis(180.0, 30.0, 2.0, 10.0), aero::table::angle_axis(90.0, 30.0, 2.0, 10.0))
+                } else {
+                    t
+                }
+            };
+            let (t0, t_aft, t_fwd) = (make(0.6), make(0.62), make(0.58));
+            let nominal = angular_acceleration(&t0, &motor, None, 0.0);
+            let aft = angular_acceleration(&t0, &motor, Some(&u), 1.0);
+            let fwd = angular_acceleration(&t0, &motor, Some(&u), -1.0);
+            // The airflow is in the x-z plane, so the moment is about body y; the centre of pressure is behind the CG, the moment restores.
+            assert!(nominal.y < 0.0 && nominal.x.abs() < 1e-9 * nominal.y.abs() && nominal.z.abs() < 1e-9 * nominal.y.abs(), "general {general}: {nominal:?}");
+            // A centre of pressure 0.02 m further aft restores more, 0.02 m further forward less (arm 0.1 m: 20 %).
+            assert!(aft.y < nominal.y && nominal.y < fwd.y, "general {general}: {aft:?} {nominal:?} {fwd:?}");
+            assert!(((aft.y - nominal.y) / nominal.y - 0.2).abs() < 1e-6 && ((fwd.y - nominal.y) / nominal.y + 0.2).abs() < 1e-6, "general {general}");
+            // The draw flies as a table whose centre of pressure is moved by hand.
+            for (flown, by_hand) in [(aft, angular_acceleration(&t_aft, &motor, None, 0.0)), (fwd, angular_acceleration(&t_fwd, &motor, None, 0.0))] {
+                assert!((flown - by_hand).norm() < 1e-9 * nominal.norm(), "general {general}: {flown:?} vs {by_hand:?}");
+            }
+        }
     }
 }

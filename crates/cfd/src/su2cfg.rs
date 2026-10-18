@@ -37,12 +37,11 @@
 //! A cold case runs in two stages in the same directory ([`Stage`]):
 //!
 //! * [`Stage::Startup`]: first-order Roe from the freestream (`scheme = "jst"`: JST), at most [`RANS_STARTUP_MAX_ITER`]
-//!   iterations or until
-//!   the density residual is [`RANS_STARTUP_DROP`] orders below its peak (`REL_RMS_DENSITY`; checked from
-//!   iteration [`RANS_STARTUP_MIN_ITER`] on), the SA equation at [`RANS_STARTUP_TURB_CFL`] of the flow CFL. History
-//!   `history_startup.csv`, restart [`STARTUP_RESTART`]. After a divergence the runner repeats it once with the
-//!   conservative settings ([`CaseFiles::conservative`]: CFL limited to [`RANS_CONSERVATIVE_CFL_FACTOR`] `cfl`, SA
-//!   equation at [`RANS_CONSERVATIVE_TURB_CFL`] of it), which the second-order stage then keeps.
+//!   iterations or until the density residual is [`RANS_STARTUP_DROP`] orders below its peak (`REL_RMS_DENSITY`;
+//!   checked from iteration [`RANS_STARTUP_MIN_ITER`] on), the SA equation at [`RANS_STARTUP_TURB_CFL`] of the flow
+//!   CFL. History `history_startup.csv`, restart [`STARTUP_RESTART`]. After a divergence the runner repeats it once
+//!   with the conservative settings ([`CaseFiles::conservative`]: CFL limited to [`RANS_CONSERVATIVE_CFL_FACTOR`]
+//!   `cfl`, SA equation at [`RANS_CONSERVATIVE_TURB_CFL`] of it), which the second-order stage then keeps.
 //! * [`Stage::Final`]: second-order (MUSCL) Roe, or HLLC for `scheme = "hllc"`, with the limiter of `aero.cfd.limiter`
 //!   (Venkatakrishnan by default, never frozen), restarted from the startup result [`STARTUP_RESTART`]; history
 //!   `history.csv`, restart `restart.dat`. A warm start runs this stage only, from the neighbour's `restart.dat`. After
@@ -65,12 +64,11 @@
 //! reconstruction (weighted-least-squares gradients) and the Venkatakrishnan limiter (`VENKAT_LIMITER_COEFF = 0.05`),
 //! frozen at `min_iterations` (`LIMITER_ITER`; unfrozen, the limiter switching keeps the residual near 1e-4).
 //! `aero.cfd.limiter` does not change the Euler file (`"van_albada_edge"` is refused for Euler). `scheme = "jst"` writes
-//! the Jameson-Schmidt-Turkel scheme
-//! (`JST_SENSOR_COEFF = ( 0.5, 0.02 )`) without reconstruction. Time integration is implicit Euler (pseudo time) with
-//! FGMRES + ILU (tolerance 1e-6, 10 iterations); the adaptive CFL starts at `cfl` (default 5), grows by 1.2 while the
-//! residual falls, shrinks by 0.5 when it worsens, between `0.2 cfl` and `50 cfl`. `iterations` is `ITER`; the
-//! convergence field is the density RMS residual. `multigrid` (0..4) writes `MGLEVEL` and `MGCYCLE`; on the sample
-//! meshes SU2 builds no coarse grid and the setting has no effect.
+//! the Jameson-Schmidt-Turkel scheme (`JST_SENSOR_COEFF = ( 0.5, 0.02 )`) without reconstruction. Time integration is
+//! implicit Euler (pseudo time) with FGMRES + ILU (tolerance 1e-6, 10 iterations); the adaptive CFL starts at `cfl`
+//! (default 5), grows by 1.2 while the residual falls, shrinks by 0.5 when it worsens, between `0.2 cfl` and `50 cfl`.
+//! `iterations` is `ITER`; the convergence field is the density RMS residual. `multigrid` (0..4) writes `MGLEVEL` and
+//! `MGCYCLE`; on the sample meshes SU2 builds no coarse grid and the setting has no effect.
 //!
 //! RANS (`scheme = "roe"` or `"hllc"`): the second-order stage uses MUSCL with the limiter of `aero.cfd.limiter`, never
 //! frozen (no `LIMITER_ITER`; the Venkatakrishnan limiter frozen at iteration 100 or 400 diverged at the sharp fin
@@ -81,10 +79,10 @@
 //! limited by the difference between its own two nodes only, which does not bound the reconstruction by the other
 //! neighbours. The first-order startup stage has no limiter. Roe writes `USE_ACCURATE_FLUX_JACOBIANS= YES`; SU2 8.3
 //! reads that flag in the AUSM+up(2) and SLAU(2) fluxes only, so it does not change the Roe flux, and HLLC does not get
-//! it. HLLC has no entropy-fix parameter either (`ENTROPY_FIX_COEFF` is read by the Roe fluxes only). Green-Gauss
+//! it. HLLC takes no entropy-fix parameter either (`ENTROPY_FIX_COEFF` is read by the Roe flux, not by HLLC). Green-Gauss
 //! gradients for the viscous and turbulence terms, weighted-least-squares reconstruction gradients (also for HLLC),
-//! first-order upwind SA (`SCALAR_UPWIND`), FGMRES + ILU(0) at a relative tolerance of 0.05 with
-//! at most 25 iterations (the loose solve is what lets the CFL reach its cap), CFL between `0.2 cfl` and `40 cfl`.
+//! first-order upwind SA (`SCALAR_UPWIND`), FGMRES + ILU(0) at a relative tolerance of 0.05 with at most 25 iterations
+//! (the loose solve is what lets the CFL reach its cap), CFL between `0.2 cfl` and `40 cfl`.
 //! The convergence fields are the density and SA residuals at 1e-14; the history carries the residuals,
 //! `rms[nu]`, the relative residual, the force coefficients, the per-marker coefficients (`AERO_COEFF_SURF`:
 //! `CFx(wall)`, `CFx(base)`, ...), the linear solver iterations and the CFL number. The flow field and wall

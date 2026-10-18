@@ -8,86 +8,12 @@ copyright = "2024-2026, 西濱大将 (NISHIHAMA Daisuke)"
 release = "0.4.0"
 language = "ja"
 
-extensions = ["sphinx.ext.mathjax", "sphinxcontrib.bibtex", "sphinxext.opengraph", "sphinx_reredirects"]
+extensions = ["sphinx.ext.mathjax", "sphinxcontrib.bibtex", "sphinxext.opengraph"]
 bibtex_bibfiles = ["references.bib"]
 bibtex_default_style = "plain"
 bibtex_reference_style = "author_year"
 templates_path = ["_templates"]
-# Old page names redirect to the page that now holds the topic (sphinx-reredirects).
-redirects = {
-    "overview": "intro.html",
-    "aero_coefficients": "aerodynamics.html",
-    "cfd_internals": "cfd.html",
-    "verification_aero": "verification.html",
-    "file_formats": "usage.html",
-    "errors": "errors/index.html",
-    "safety": "workflows.html",
-    "about": "intro.html",
-    "tutorial/index": "../quickstart.html",
-    "howto/index": "../workflows.html",
-    "howto/install": "../install.html",
-    "howto/own_rocket": "../workflows.html",
-    "howto/motor": "../workflows.html",
-    "howto/launcher_parachute": "../workflows.html",
-    "howto/environment": "../workflows.html",
-    "howto/external_table": "../workflows.html",
-    "howto/sweeps": "../workflows.html",
-    "howto/dispersion_run": "../workflows.html",
-    "howto/keepout_zone": "../workflows.html",
-    "howto/cfd_setup": "../cfd_usage.html",
-    "howto/cfd_table": "../cfd_usage.html",
-    "howto/cad_step": "../cfd_usage.html",
-    "howto/read_results": "../usage.html",
-    "howto/plots_kml": "../usage.html",
-    "howto/warnings_errors": "../usage.html",
-    "reference/index": "../usage.html",
-    "reference/cli": "../usage.html",
-    "reference/output_files": "../usage.html",
-    "reference/exit_codes": "../usage.html",
-    "reference/error_codes": "../usage.html",
-    "reference/installer": "../install.html",
-    "reference/symbols": "../intro.html",
-    "reference/aero_table_format": "../cfd_usage.html",
-    "reference/cfd_output_files": "../cfd_usage.html",
-    "reference/config/index": "../../config.html",
-    "reference/config/general": "../../config.html",
-    "reference/config/sim": "../../config.html",
-    "reference/config/aero": "../../config.html",
-    "reference/config/cfd": "../../config.html",
-    "reference/config/dispersion": "../../config.html",
-    "reference/config/environment": "../../config.html",
-    "theory/index": "../intro.html",
-    "theory/overview": "../intro.html",
-    "theory/aero_choose": "../aerodynamics.html",
-    "theory/aero_coefficients": "../aerodynamics.html",
-    "theory/aero_tables": "../aerodynamics.html",
-    "theory/barrowman": "../barrowman.html",
-    "theory/panel": "../panel.html",
-    "theory/cfd_choose": "../cfd.html",
-    "theory/cfd_equations": "../cfd.html",
-    "theory/cfd_coefficients": "../cfd_methods.html",
-    "theory/atmosphere_gravity": "../environment.html",
-    "theory/wind": "../environment.html",
-    "theory/coordinates": "../coordinates.html",
-    "theory/geometry": "../geometry.html",
-    "theory/propulsion": "../propulsion.html",
-    "theory/dynamics": "../dynamics.html",
-    "theory/descent": "../descent.html",
-    "theory/dispersion": "../dispersion.html",
-    "theory/limitations": "../limitations.html",
-    "theory/integrators": "../dynamics.html",
-    "vv/index": "../verification.html",
-    "vv/verification": "../verification.html",
-    "vv/aero_verification": "../verification.html",
-    "vv/cfd_verification": "../verification.html",
-    "vv/rans_verification": "../verification.html",
-    "vv/cross_comparison": "../validation.html",
-    "vv/validation_basic_finner": "../validation.html",
-    "vv/performance": "../validation.html",
-    "dev/index": "../development.html",
-    "dev/architecture": "../development.html",
-    "dev/build_release": "../development.html",
-}
+# The website (web/) redirects the old page names to this manual (web/src/redirects.json).
 
 numfig = True
 numfig_format = {"figure": "図 %s", "table": "表 %s", "code-block": "リスト %s", "section": "%s 節"}
@@ -111,6 +37,18 @@ html_logo = "../IgnisYeet-logo.svg"
 html_favicon = "_static/logo-mark.svg"
 html_static_path = ["_static"]
 html_css_files = ["custom.css"]
+# Furo's default sidebar plus a link back to the top page of the website under the product name.
+html_sidebars = {
+    "**": [
+        "sidebar/scroll-start.html",
+        "sidebar/brand.html",
+        "sidebar/home.html",
+        "sidebar/search.html",
+        "sidebar/navigation.html",
+        "sidebar/ethical-ads.html",
+        "sidebar/scroll-end.html",
+    ]
+}
 html_theme_options = {
     "source_repository": "https://github.com/ddd3h/ignisyeet",
     "source_branch": "main",
@@ -124,7 +62,7 @@ html_theme_options = {
 }
 
 # Open Graph / Twitter card metadata for link previews (image: scripts/make_ogp.py)
-ogp_site_url = "https://www.ddd3h.com/ignisyeet/"
+ogp_site_url = "https://www.ddd3h.com/ignisyeet/docs/"
 ogp_site_name = "IgnisYeet ドキュメント"
 ogp_image = "_static/ogp.png"
 ogp_image_alt = "IgnisYeet: CAD データからの空力推算と 6 自由度飛翔・落下分散解析"

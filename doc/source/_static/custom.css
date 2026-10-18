@@ -20,3 +20,4 @@ kbd.kbd {
 @media (prefers-color-scheme: dark) {
   body:not([data-theme="light"]) kbd.kbd { background: #3a3a3a; border-color: #666; color: #eee; }
 }
+.iy-home { margin: 0; padding: 0 var(--sidebar-item-spacing-horizontal) 0.5rem; font-size: var(--sidebar-item-font-size); text-align: center; }

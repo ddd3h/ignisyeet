@@ -7,10 +7,6 @@
 IgnisYeet ドキュメント
 ======================
 
-.. only:: html
-
-   `IgnisYeet のトップページ <https://www.ddd3h.com/ignisyeet/>`__ に戻る。
-
 .. only:: latex
 
    .. image:: _generated/logo/IgnisYeet-logo.*

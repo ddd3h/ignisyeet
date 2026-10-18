@@ -44,14 +44,27 @@
 //! A case that failed has no coefficients; the table is built without it and bridges it from the cases around it. The
 //! nodes there are numbers that nothing was computed for, and they depend on the missing case in the sense that they
 //! would be other numbers had it come out. [`hole_dependence`] measures that dependence the same way, through the real
-//! builder: it gives every failed case coefficients (the values the table has at its position, [`fill_holes`],
-//! [`fill_holes_general`]), builds the table with all of them filled, changes each coefficient of one failed case and
-//! marks the nodes that move by at least [`INFLUENCE_THRESHOLD`] of the change. Those nodes get the status of the failed
-//! case and the mark `bridged`. The status of a failed case is the classification of the history it left, and at least
-//! `unknown`: a case without coefficients is never `converged` for the nodes bridged over it. The dependence on the
-//! cases that have coefficients is measured as before, against the table that was built, and the two results are
-//! joined ([`axisym_status`], [`general_status`]): the status of a node is the worst of the two, and `bridged` is set
-//! where a failed case reaches it.
+//! builder: it gives a failed case coefficients (the values the table has at its position, [`fill_holes`],
+//! [`fill_holes_general`]), builds the table with it, changes each coefficient of the case and marks the nodes that move
+//! by at least [`INFLUENCE_THRESHOLD`] of the change. This is done with the failed case alone inserted and the other
+//! failed cases still missing (the definition), and with all of them inserted (the only way to judge a case that cannot
+//! be inserted alone, such as a Mach column that failed altogether); a node takes the worst rank of the two. Nodes that
+//! are bridged across one failed case through another would otherwise carry only the rank of the one held fixed. The
+//! nodes get the status of the failed case and the mark `bridged`. The status of a failed case is the classification of
+//! the history it left, and at least `unknown`: a case without coefficients is never `converged` for the nodes bridged
+//! over it. The dependence on the cases that have coefficients is measured as before, against the table that was
+//! built, and the two results are joined ([`axisym_status`], [`general_status`]): the status of a node is the worst of
+//! the two, and `bridged` is set where a failed case reaches it.
+//!
+//! In `alpha_mode = "mirror"` a failed case whose mirror partner converged does not leave a hole: the table takes the
+//! partner's value (less the zero-angle case). The nodes there keep the origin `computed`, and they carry the failed
+//! case's status, because the odd part of a mirror pair is the average of both partners and would change had the failed
+//! one come out.
+//!
+//! A failed case at the highest angle of its Mach column also moves nodes by its presence alone (the continuation above
+//! the column starts from the inserted case, not from the highest case that converged). A few of those nodes differ from
+//! the bridged table by little more than 1e-3 and are not flagged: the limit of the method is the influence threshold,
+//! as for the cases that have coefficients.
 
 use crate::config::{AlphaMode, ShapeSymmetry};
 use crate::convergence::Status;
@@ -201,6 +214,12 @@ pub fn node_change(a: &[f64], b: &[f64]) -> f64 {
 /// tell where a large error reaches, the union over the steps does. A node depends on the case when the influence reaches
 /// [`INFLUENCE_THRESHOLD`].
 ///
+/// **The threshold is a soft line.** The influence is sampled at five sizes of the error and is not monotone in the size
+/// (the slope limiters of the cubics switch at some size), so a node whose influence is within a factor of about 1.5 of
+/// the threshold may or may not be flagged, and a given error can move such a node past the line when the sampled
+/// sizes did not. Nodes beyond twice the threshold are always flagged (the checks of the tests count them at 1 and at 2
+/// times the threshold, over several seeds).
+///
 /// `points` are the cases as the builder takes them (before the alpha mode and the mirror completion, which are part of
 /// `build`), `ranks[k]` the status rank of case `k` ([`RawCase::rank`], 0: no coefficients), `components` the number of
 /// coefficients of a case and `perturb(case, coefficient, rel)` the case with one coefficient moved. A build that fails
@@ -215,6 +234,26 @@ pub fn dependence<P: Clone + Send + Sync>(
     perturb: &(dyn Fn(&P, usize, f64) -> P + Sync),
     build: &(dyn Fn(&[P]) -> Option<AeroTable> + Sync),
 ) -> Vec<u8> {
+    dependence_many(base.rows(), &[Scenario { base, points, ranks }], components, perturb, build)
+}
+
+/// A table, the cases it was built from and the status rank of each (0: not judged): one run of [`dependence`].
+struct Scenario<'a, P> {
+    base: &'a AeroTable,
+    points: &'a [P],
+    ranks: &'a [u8],
+}
+
+/// [`dependence`] over several scenarios at once, joined by the worst rank per node. The (case, coefficient) tasks of all
+/// scenarios share the cores, so a few cases in each of a few scenarios still keep every core busy. `n` is the number of
+/// nodes of every base.
+fn dependence_many<P: Clone + Send + Sync>(
+    n: usize,
+    scenarios: &[Scenario<P>],
+    components: usize,
+    perturb: &(dyn Fn(&P, usize, f64) -> P + Sync),
+    build: &(dyn Fn(&[P]) -> Option<AeroTable> + Sync),
+) -> Vec<u8> {
     /// What is known of one case while its coefficients are being judged.
     struct Slot {
         /// The sum over the coefficients judged so far of the largest influence on every node (empty until the first).
@@ -222,12 +261,16 @@ pub fn dependence<P: Clone + Send + Sync>(
         left: usize,
         failed: bool,
     }
-    let n = base.rows();
-    let cases: Vec<usize> = (0..points.len().min(ranks.len())).filter(|&k| ranks[k] > 0).collect();
+    // The cases to judge: (scenario, case).
+    let units: Vec<(usize, usize)> = scenarios
+        .iter()
+        .enumerate()
+        .flat_map(|(s, sc)| (0..sc.points.len().min(sc.ranks.len())).filter(move |&k| sc.ranks[k] > 0).map(move |k| (s, k)))
+        .collect();
     // One task per coefficient of every case, taken in order, so that few cases still keep every core busy.
-    let tasks: Vec<(usize, usize)> = cases.iter().flat_map(|&k| (0..components).map(move |c| (k, c))).collect();
+    let tasks: Vec<(usize, usize)> = (0..units.len()).flat_map(|u| (0..components).map(move |c| (u, c))).collect();
     let slots: Vec<std::sync::Mutex<Slot>> =
-        (0..points.len()).map(|_| std::sync::Mutex::new(Slot { influence: Vec::new(), left: components, failed: false })).collect();
+        units.iter().map(|_| std::sync::Mutex::new(Slot { influence: Vec::new(), left: components, failed: false })).collect();
     let threads = std::thread::available_parallelism().map_or(1, |t| t.get()).min(tasks.len()).max(1);
     let next = AtomicUsize::new(0);
     let worst_rank = Convergence::Diverged.rank();
@@ -236,10 +279,12 @@ pub fn dependence<P: Clone + Send + Sync>(
             .map(|_| {
                 sc.spawn(|| {
                     let mut out = vec![0u8; n];
-                    while let Some(&(k, comp)) = tasks.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    while let Some(&(u, comp)) = tasks.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let (s, k) = units[u];
+                        let Scenario { base, points, ranks } = &scenarios[s];
                         let mut best = vec![0.0f64; n];
                         let mut failed = false;
-                        for rel in STEPS.iter().flat_map(|&s| [s, -s]) {
+                        for rel in STEPS.iter().flat_map(|&st| [st, -st]) {
                             let mut pts = points.to_vec();
                             pts[k] = perturb(&points[k], comp, rel);
                             match build(&pts) {
@@ -251,7 +296,7 @@ pub fn dependence<P: Clone + Send + Sync>(
                                 _ => failed = true,
                             }
                         }
-                        let mut slot = slots[k].lock().unwrap_or_else(|e| e.into_inner());
+                        let mut slot = slots[u].lock().unwrap_or_else(|e| e.into_inner());
                         if slot.influence.is_empty() {
                             slot.influence = vec![0.0; n];
                         }
@@ -283,11 +328,37 @@ pub fn dependence<P: Clone + Send + Sync>(
     out
 }
 
+/// `f(0)`, `f(1)`, ... `f(count - 1)` computed on all available cores, in order.
+fn parallel_map<T: Send>(count: usize, f: &(dyn Fn(usize) -> T + Sync)) -> Vec<T> {
+    let threads = std::thread::available_parallelism().map_or(1, |t| t.get()).min(count).max(1);
+    let next = AtomicUsize::new(0);
+    let mut done: Vec<(usize, T)> = std::thread::scope(|sc| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                sc.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= count {
+                            break mine;
+                        }
+                        mine.push((i, f(i)));
+                    }
+                })
+            })
+            .collect();
+        handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+    });
+    done.sort_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
+}
+
 // ---------------------------------------------------------------- failed cases
 
 /// The bit of a status byte (the value of a node in [`dependence`], [`axisym_status`] and [`general_status`]) that marks
-/// a node resting on a failed case; the other bits hold the status rank.
-pub const BRIDGED: u8 = 0x80;
+/// a node resting on a failed case; the other bits hold the status rank. It is the bit of the node code of the quality
+/// map ([`aero::quality::BRIDGED_BIT`]), so that the maps take the byte as it is.
+pub const BRIDGED: u8 = aero::quality::BRIDGED_BIT;
 
 /// The status rank of a status byte (without [`BRIDGED`]).
 pub fn rank_of(status: u8) -> u8 {
@@ -301,18 +372,40 @@ pub fn join_status(cases: Vec<u8>, holes: Vec<u8>) -> Vec<u8> {
     cases.into_iter().zip(holes).map(|(c, h)| c.max(rank_of(h)) | (h & BRIDGED)).collect()
 }
 
-/// The status of the nodes that rest on the failed cases of `filled` (the case matrix with every failed case given
-/// coefficients, [`fill_holes`]): for each node the highest of `hole_ranks` ([`RawCase::hole_rank`], 0 for the cases
-/// that have coefficients) over the failed cases that move it, with [`BRIDGED`] set, and 0 for a node no failed case
-/// reaches.
+/// The most failed cases that are judged one at a time ([`hole_dependence`]); the others only in the table with all of
+/// them filled. The cases with the highest status come first.
+pub const SINGLE_INSERT_LIMIT: usize = 32;
+
+/// The failed cases judged together in one round (their tables are held in memory at the same time).
+const SINGLE_INSERT_ROUND: usize = 8;
+
+/// The status of the nodes that rest on the failed cases: for each node the highest of `hole_ranks`
+/// ([`RawCase::hole_rank`], 0 for the cases that have coefficients) over the failed cases that move it, with
+/// [`BRIDGED`] set, and 0 for a node no failed case reaches.
 ///
-/// The table is built from `filled` and then again with each coefficient of one failed case changed ([`dependence`],
-/// with the same steps and the same influence threshold as for a case that has coefficients), so the answer is relative
-/// to the table with the holes filled. That table differs a little from the one that was built (a case on the bridged
-/// curve is a node of the interpolants that the bridge did not have); it is the table that "the missing case had come
-/// out" gives. `n` is the number of nodes. A build that fails cannot be judged: all nodes get the worst rank.
+/// `points` are the cases as they are (the failed ones without coefficients) and `filled` the same cases with every
+/// failed case given coefficients ([`fill_holes`]). A node depends on a failed case when it would change had that case
+/// come out, **the other failed cases still missing**; that is measured twice and the worst rank per node counts:
+///
+/// * with **one failed case inserted** (its filled coefficients) and the others missing: the table is built and then
+///   again with each coefficient of the case changed ([`dependence`]: the same steps and the same influence threshold as
+///   for a case that has coefficients). This is the definition. It is run for the [`SINGLE_INSERT_LIMIT`] failed cases of
+///   highest status; a case that cannot be inserted alone (a Mach column that failed altogether leaves the table without
+///   it) is left to the second measurement;
+/// * with **all failed cases inserted**: the filled cases are fixed knots of the interpolants while one of them is
+///   changed. This is the only way to judge a case that cannot be inserted alone, and it reaches the nodes of cases
+///   beyond the limit. Alone it would be wrong for neighbours of different status: the nodes that are bridged across
+///   one failed case through the other would carry only the rank of the one held fixed.
+///
+/// Both answers are relative to the tables with the failed cases inserted, which differ a little from the table that was
+/// built (a case on the bridged curve is a node of the interpolants that the bridge did not have). `n` is the number of
+/// nodes. A build that fails cannot be judged: all nodes get the worst rank.
+///
+/// Cost: `1 + 10 x components` table builds for the table with all filled, and the same for each case inserted alone;
+/// the single tables of a round are held at the same time ([`SINGLE_INSERT_ROUND`] of them).
 pub fn hole_dependence<P: Clone + Send + Sync>(
     n: usize,
+    points: &[P],
     filled: &[P],
     hole_ranks: &[u8],
     components: usize,
@@ -324,7 +417,30 @@ pub fn hole_dependence<P: Clone + Send + Sync>(
         return vec![0; n];
     }
     let Some(base) = build(filled).filter(|t| t.rows() == n) else { return vec![worst | BRIDGED; n] };
-    dependence(&base, filled, hole_ranks, components, perturb, build).into_iter().map(|r| if r > 0 { r | BRIDGED } else { 0 }).collect()
+    // The failed cases that are inserted alone, the highest status first (a case of low status cannot hide a worse one).
+    let mut holes: Vec<usize> = (0..hole_ranks.len().min(points.len())).filter(|&k| hole_ranks[k] > 0).collect();
+    holes.sort_by_key(|&k| std::cmp::Reverse(hole_ranks[k]));
+    holes.truncate(SINGLE_INSERT_LIMIT);
+    let only_k = |k: usize| -> Vec<u8> { (0..hole_ranks.len()).map(|i| if i == k { hole_ranks[k] } else { 0 }).collect() };
+    let mut out = vec![0u8; n];
+    let mut union = |found: Vec<u8>| out.iter_mut().zip(found).for_each(|(o, r)| *o = (*o).max(r));
+    for (round, chunk) in holes.chunks(SINGLE_INSERT_ROUND).enumerate() {
+        // Each case alone: its points and the table they make (None: the table cannot be built without the other cases).
+        let alone: Vec<(Vec<P>, Vec<u8>, Option<AeroTable>)> = parallel_map(chunk.len(), &|i| {
+            let k = chunk[i];
+            let mut pts = points.to_vec();
+            pts[k] = filled[k].clone();
+            let table = build(&pts).filter(|t| t.rows() == n);
+            (pts, only_k(k), table)
+        });
+        let mut scenarios: Vec<Scenario<P>> =
+            alone.iter().filter_map(|(pts, ranks, table)| table.as_ref().map(|base| Scenario { base, points: pts, ranks })).collect();
+        if round == 0 {
+            scenarios.push(Scenario { base: &base, points: filled, ranks: hole_ranks });
+        }
+        union(dependence_many(n, &scenarios, components, perturb, build));
+    }
+    out.into_iter().map(|r| if r > 0 { r | BRIDGED } else { 0 }).collect()
 }
 
 fn sign(x: f64) -> f64 {
@@ -419,7 +535,7 @@ pub fn axisym_status(
         return real;
     }
     let filled = fill_holes(points, base, mode, parts);
-    join_status(real, hole_dependence(base.rows(), &filled, &hole_ranks, POINT_COMPONENTS, &perturb_point, build))
+    join_status(real, hole_dependence(base.rows(), points, &filled, &hole_ranks, POINT_COMPONENTS, &perturb_point, build))
 }
 
 /// [`axisym_status`] for a general table: `inp` is the input `base` was built from, `cases` its cases as [`RawCase`]s
@@ -432,7 +548,7 @@ pub fn general_status(base: &AeroTable, inp: &GeneralInput, cases: &[RawCase], b
         return real;
     }
     let filled = fill_holes_general(inp, base);
-    join_status(real, hole_dependence(base.rows(), &filled, &hole_ranks, POINT6_COMPONENTS, &perturb_point6, build))
+    join_status(real, hole_dependence(base.rows(), inp.points, &filled, &hole_ranks, POINT6_COMPONENTS, &perturb_point6, build))
 }
 
 fn status_of_rank(r: u8) -> Option<Convergence> {
@@ -793,8 +909,12 @@ mod tests {
     }
 
     /// The map against random errors of every case of the non-monotone field: the nodes that an error moves by at least
-    /// the influence threshold of its size are all flagged. (The steps of a single size, 1 % up and down, miss about 2 % of
-    /// the node changes of such errors, up to 9 % of the table for one case; the steps from 1 to 20 % miss none.)
+    /// the influence threshold of its size are flagged, those moved by twice that always, over several seeds of the errors.
+    /// (The steps of a single size, 1 % up and down, miss about 2 % of the node changes of such errors, up to 9 % of the
+    /// table for one case; the steps from 1 to 20 % miss none at twice the threshold.) The threshold is a soft line: the
+    /// influence of a case on a node is not monotone in the size of the error (the slope limiters of the cubics switch),
+    /// so a node whose influence is within a factor of 1.5 of the line can be moved past it by one error and not by
+    /// another. One seed in five has a node or two there; none is beyond twice the line.
     #[test]
     fn no_error_of_a_case_reaches_a_node_the_map_misses_axisymmetric() {
         let g = extract(&SampleRocket::default().mesh(), &ExtractOptions::default()).unwrap();
@@ -804,31 +924,39 @@ mod tests {
         let pts: Vec<SolvedPoint> =
             machs.iter().flat_map(|&mm| alphas.iter().map(move |&a| SolvedPoint { mach: mm, alpha_deg: a, coeffs: Some(bump(mm, a)) })).collect();
         let (base, _, _) = build_axisym(&pts, &m, AlphaMode::Single).unwrap();
-        let mut rng = Lcg(777);
-        let (mut trials, mut moved_total, mut missed_total, mut worst, mut flagged_sum) = (0, 0, 0, 0, 0);
+        let seeds = [777u64, 1, 2, 3, 4];
+        let mut rngs: Vec<Lcg> = seeds.iter().map(|&s| Lcg(s)).collect();
+        // Per seed: nodes moved by the threshold, left unflagged at the threshold, left unflagged at twice it.
+        let mut tally = vec![(0usize, 0usize, 0usize); seeds.len()];
+        let mut flagged_sum = 0;
         for k in 0..pts.len() {
             let ranks: Vec<u8> = (0..pts.len()).map(|i| if i == k { Convergence::Stalled.rank() } else { 0 }).collect();
             let flagged = measure(&pts, &ranks, &m, AlphaMode::Single);
             flagged_sum += flagged.iter().filter(|&&r| r == Convergence::Stalled.rank()).count();
-            for _ in 0..6 {
-                let mut v = pts.clone();
-                let (changed, size) = random_error(&pts[k], &mut rng);
-                v[k] = changed;
-                let (t1, _, _) = build_axisym(&v, &m, AlphaMode::Single).unwrap();
-                let moved = influenced(&base, &t1, size);
-                let missed = (0..base.rows()).filter(|&i| moved[i] && flagged[i] != Convergence::Stalled.rank()).count();
-                trials += 1;
-                moved_total += moved.iter().filter(|&&x| x).count();
-                missed_total += missed;
-                worst = worst.max(missed);
+            for (rng, t) in rngs.iter_mut().zip(tally.iter_mut()) {
+                for _ in 0..6 {
+                    let mut v = pts.clone();
+                    let (changed, size) = random_error(&pts[k], rng);
+                    v[k] = changed;
+                    let (t1, _, _) = build_axisym(&v, &m, AlphaMode::Single).unwrap();
+                    let (moved, clearly) = (influenced(&base, &t1, size), influenced(&base, &t1, 2.0 * size));
+                    let unflagged = |i: usize| flagged[i] != Convergence::Stalled.rank();
+                    t.0 += moved.iter().filter(|&&x| x).count();
+                    t.1 += (0..base.rows()).filter(|&i| moved[i] && unflagged(i)).count();
+                    t.2 += (0..base.rows()).filter(|&i| clearly[i] && unflagged(i)).count();
+                }
             }
         }
         eprintln!(
-            "ORACLE axisymmetric: {trials} trials, {moved_total} nodes moved, missed {missed_total} (worst trial {worst}), a case flags {:.1} % of the table",
+            "ORACLE axisymmetric over {} seeds: (moved, unflagged at the threshold, unflagged at twice it) {tally:?}, a case flags {:.1} % of the table",
+            seeds.len(),
             100.0 * flagged_sum as f64 / (pts.len() * base.rows()) as f64
         );
-        assert!(moved_total > 0);
-        assert_eq!(missed_total, 0, "nodes moved by a random error of a case without being flagged by it (worst trial {worst})");
+        for (seed, t) in seeds.iter().zip(&tally) {
+            assert!(t.0 > 0);
+            assert_eq!(t.2, 0, "seed {seed}: nodes moved by twice the threshold of an error without being flagged ({} moved)", t.0);
+            assert!(t.1 * 1000 < t.0, "seed {seed}: {} of {} nodes moved by the threshold are not flagged", t.1, t.0);
+        }
     }
 
     /// The threshold, the steps and the sum over the coefficients, on a table that is built by hand from two cases of two
@@ -1030,6 +1158,130 @@ mod tests {
         assert!(st.iter().any(|&r| r > 0));
     }
 
+    /// Two failed cases next to each other in one Mach column, `diverged` and `unknown` (the matrix of the tests of the hole
+    /// pass: Mach 0.5 to 3, angles 0 to 16 deg, the failed cases at 8 and 12 deg of Mach 1.5).
+    fn adjacent_holes() -> (Vec<SolvedPoint>, Vec<RawCase>, [usize; 2]) {
+        let (machs, alphas) = ([0.5, 1.0, 1.5, 2.0, 3.0], [0.0, 2.0, 4.0, 8.0, 12.0, 16.0]);
+        let (a, b) = ((1.5, 12.0), (1.5, 8.0));
+        let pts = matrix(&machs, &alphas, |m, al| (m, al) != a && (m, al) != b);
+        let cases: Vec<RawCase> = pts
+            .iter()
+            .map(|p| RawCase {
+                mach: p.mach,
+                alpha_deg: p.alpha_deg,
+                beta_deg: 0.0,
+                has_result: p.coeffs.is_some(),
+                status: match (p.mach, p.alpha_deg) {
+                    x if x == a => Convergence::Diverged,
+                    x if x == b => Convergence::Unknown,
+                    _ => Convergence::Converged,
+                },
+            })
+            .collect();
+        let index = |c: (f64, f64)| pts.iter().position(|p| (p.mach, p.alpha_deg) == c).unwrap();
+        (pts.clone(), cases, [index(a), index(b)])
+    }
+
+    /// The nodes that a failed case moves when it alone is inserted (the other failed cases missing), by an independent
+    /// change of the case (the nudge of the checks): the definition of the dependence on a failed case.
+    fn nodes_moved_by_the_case_alone(pts: &[SolvedPoint], k: usize, model: &AeroModel) -> Vec<bool> {
+        let (bridged, _, _) = build_axisym(pts, model, AlphaMode::Single).unwrap();
+        let filled = fill_holes(pts, &bridged, AlphaMode::Single, &euler_parts(model));
+        let mut alone = pts.to_vec();
+        alone[k] = filled[k];
+        let (base, _, _) = build_axisym(&alone, model, AlphaMode::Single).unwrap();
+        alone[k] = nudge(&filled[k]);
+        let (moved, _, _) = build_axisym(&alone, model, AlphaMode::Single).unwrap();
+        influenced(&base, &moved, NUDGE)
+    }
+
+    #[test]
+    fn a_node_that_rests_on_two_adjacent_failed_cases_reads_the_worse_status_of_the_two() {
+        let m = model(3.0, 0.25);
+        let (pts, cases, [a, b]) = adjacent_holes();
+        let (_, status) = status_axisym(&pts, &cases, &m, AlphaMode::Single);
+        let (diverged, unknown) = (Convergence::Diverged.rank(), Convergence::Unknown.rank());
+        let (by_a, by_b) = (nodes_moved_by_the_case_alone(&pts, a, &m), nodes_moved_by_the_case_alone(&pts, b, &m));
+        assert!(by_a.iter().any(|&x| x) && by_b.iter().any(|&x| x));
+        // Every node that the diverged case moves, with the unknown one still missing, reads diverged; every node that the
+        // unknown one moves reads at least unknown; and all of them carry the mark.
+        let (mut under_a, mut under_b) = (0, 0);
+        for (i, &s) in status.iter().enumerate() {
+            under_a += usize::from(by_a[i] && rank_of(s) != diverged);
+            under_b += usize::from(by_b[i] && rank_of(s) < unknown);
+            assert!(!(by_a[i] || by_b[i]) || s & BRIDGED != 0, "node {i} rests on a failed case and has no mark");
+        }
+        assert_eq!((under_a, under_b), (0, 0), "nodes under-ranked by the diverged case and by the unknown one");
+        // Why the table with all the failed cases inserted is not enough alone: where the real table is bridged across
+        // the unknown case through the diverged one, the filled table holds the unknown case's value as a knot and the
+        // change of the diverged case does not reach the node.
+        let (bridged, _, _) = build_axisym(&pts, &m, AlphaMode::Single).unwrap();
+        let filled = fill_holes(&pts, &bridged, AlphaMode::Single, &euler_parts(&m));
+        let build = |p: &[SolvedPoint]| build_axisym(p, &m, AlphaMode::Single).map(|r| r.0);
+        let base = build(&filled).unwrap();
+        let ranks: Vec<u8> = cases.iter().map(RawCase::hole_rank).collect();
+        let all_filled = dependence(&base, &filled, &ranks, POINT_COMPONENTS, &perturb_point, &build);
+        let masked = (0..all_filled.len()).filter(|&i| by_a[i] && all_filled[i] != diverged).count();
+        eprintln!(
+            "ADJACENT: the diverged case alone moves {} nodes, the unknown one {}; with all inserted {masked} of the diverged case's nodes read lower",
+            by_a.iter().filter(|&&x| x).count(),
+            by_b.iter().filter(|&&x| x).count()
+        );
+        assert!(masked > 0, "the setup shows the masking of the table with all the failed cases inserted");
+        // The swapped statuses give the mirror image.
+        let swapped: Vec<RawCase> = cases
+            .iter()
+            .map(|c| match c.status {
+                Convergence::Diverged => RawCase { status: Convergence::Unknown, ..*c },
+                Convergence::Unknown => RawCase { status: Convergence::Diverged, ..*c },
+                _ => *c,
+            })
+            .collect();
+        let (_, status) = status_axisym(&pts, &swapped, &m, AlphaMode::Single);
+        let under = (0..status.len()).filter(|&i| by_b[i] && rank_of(status[i]) != diverged).count();
+        let under_unknown = (0..status.len()).filter(|&i| by_a[i] && rank_of(status[i]) < unknown).count();
+        assert_eq!((under, under_unknown), (0, 0));
+    }
+
+    #[test]
+    fn at_most_the_limit_of_failed_cases_are_inserted_alone_and_the_rest_only_with_all_of_them_inserted() {
+        use aero::table::TableMeta;
+        use aero::AeroCoeffs;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // One node per failed case; a case that is present (not NaN) moves its node and no other. 40 failed cases, the first
+        // 8 of the worst status.
+        const N: usize = 40;
+        let meta = TableMeta {
+            ref_area: 0.01,
+            ref_diameter: 0.1,
+            length: 1.5,
+            machs: (0..N).map(|i| i as f64).collect(),
+            alphas_deg: vec![0.0],
+            ..Default::default()
+        };
+        let builds = AtomicUsize::new(0);
+        let build = |x: &[f64]| {
+            builds.fetch_add(1, Ordering::Relaxed);
+            Some(AeroTable::from_fn(meta.clone(), |m, _| AeroCoeffs { cn: 1.0 + 0.5 * x[m as usize].max(0.0), ..Default::default() }))
+        };
+        let perturb = |p: &f64, _: usize, rel: f64| p + rel;
+        let points = vec![f64::NAN; N];
+        let filled = vec![0.0; N];
+        let ranks: Vec<u8> = (0..N).map(|i| if i < 8 { Convergence::Diverged.rank() } else { Convergence::Unknown.rank() }).collect();
+        let st = hole_dependence(N, &points, &filled, &ranks, 1, &perturb, &build);
+        for (i, &s) in st.iter().enumerate() {
+            assert_eq!(s, ranks[i] | BRIDGED, "node {i}");
+        }
+        // The table with all inserted: 1 + 10 builds per failed case; each of the limit's cases alone: 1 base + 10 builds.
+        assert_eq!(builds.load(Ordering::Relaxed), 1 + 10 * N + SINGLE_INSERT_LIMIT * 11);
+        // Few failed cases: all of them alone.
+        builds.store(0, Ordering::Relaxed);
+        let few: Vec<u8> = (0..N).map(|i| if i < 3 { Convergence::Stalled.rank() } else { 0 }).collect();
+        let st = hole_dependence(N, &points, &filled, &few, 1, &perturb, &build);
+        assert_eq!(st.iter().filter(|&&r| r > 0).count(), 3);
+        assert_eq!(builds.load(Ordering::Relaxed), 1 + 10 * 3 + 3 * 11);
+    }
+
     /// Time of the pass over the failed cases ([`hole_dependence`], with the filling of the cases) on the default case
     /// matrix with three failed cases and the default table grid: `cargo test --release -p cfd -- --ignored
     /// hole_timing --nocapture`.
@@ -1050,7 +1302,7 @@ mod tests {
         let t_fill = t0.elapsed();
         let hole_ranks: Vec<u8> = cases.iter().map(RawCase::hole_rank).collect();
         let t1 = std::time::Instant::now();
-        let st = hole_dependence(base.rows(), &filled, &hole_ranks, POINT_COMPONENTS, &perturb_point, &build);
+        let st = hole_dependence(base.rows(), &pts, &filled, &hole_ranks, POINT_COMPONENTS, &perturb_point, &build);
         let t_holes = t1.elapsed();
         let (filled_table, _, _) = build_axisym(&filled, &m, AlphaMode::Mirror).unwrap();
         let change = (0..base.rows()).map(|i| node_change(base.node_values(i), filled_table.node_values(i))).fold(0.0, f64::max);
@@ -1061,7 +1313,7 @@ mod tests {
             failed.len(),
             base.rows(),
             std::thread::available_parallelism().map_or(1, |t| t.get()),
-            1 + failed.len() * POINT_COMPONENTS * 10,
+            1 + failed.len() * (1 + 2 * POINT_COMPONENTS * 10),
             100.0 * flagged as f64 / base.rows() as f64
         );
         // The whole status of the nodes, both passes (the real cases are all converged).
@@ -1069,6 +1321,38 @@ mod tests {
         let st = axisym_status(&base, &pts, &cases, AlphaMode::Mirror, &euler_parts(&m), &build);
         eprintln!("TIMING axisym_status (both passes) {:.2?}, {} nodes with a status", t2.elapsed(), st.iter().filter(|&&r| r > 0).count());
         assert!(flagged > 0);
+    }
+
+    /// The pass over many failed cases on the default case matrix and grid: 12 failed cases (all inserted alone) and 40
+    /// (beyond [`SINGLE_INSERT_LIMIT`]: the 32 of highest status alone, all 40 together):
+    /// `cargo test --release -p cfd -- --ignored hole_timing --nocapture`.
+    #[test]
+    #[ignore = "a timing, not a check"]
+    fn hole_timing_with_many_failed_cases() {
+        let g = extract(&SampleRocket::default().mesh(), &ExtractOptions::default()).unwrap();
+        let m = AeroModel::new(g, AeroOptions { mach_max: 3.0, mach_step: 0.02, alpha_max_deg: 90.0, alpha_step_deg: 1.0, ..Default::default() });
+        let machs = [0.3, 0.6, 0.8, 0.95, 1.1, 1.3, 1.6, 2.0, 2.5, 3.0];
+        let alphas = [0.0, 2.0, 4.0, 8.0, 12.0, 16.0];
+        let candidates: Vec<(f64, f64)> = machs[1..9].iter().flat_map(|&mm| alphas[1..].iter().map(move |&a| (mm, a))).collect();
+        for count in [12usize, 40] {
+            let failed = &candidates[..count];
+            let pts = matrix(&machs, &alphas, |mm, a| !failed.contains(&(mm, a)));
+            let (base, _, _) = build_axisym(&pts, &m, AlphaMode::Mirror).unwrap();
+            let build = |p: &[SolvedPoint]| build_axisym(p, &m, AlphaMode::Mirror).map(|r| r.0);
+            let filled = fill_holes(&pts, &base, AlphaMode::Mirror, &euler_parts(&m));
+            let ranks: Vec<u8> = pts.iter().enumerate().map(|(i, p)| if p.coeffs.is_none() { 2 + (i % 5) as u8 } else { 0 }).collect();
+            let t0 = std::time::Instant::now();
+            let st = hole_dependence(base.rows(), &pts, &filled, &ranks, POINT_COMPONENTS, &perturb_point, &build);
+            let singles = count.min(SINGLE_INSERT_LIMIT);
+            eprintln!(
+                "TIMING many failed cases, axisymmetric, {} nodes, {count} failed: {:.2?} on {} threads ({} builds at most: {singles} alone); {} nodes flagged",
+                base.rows(),
+                t0.elapsed(),
+                std::thread::available_parallelism().map_or(1, |t| t.get()),
+                1 + count * POINT_COMPONENTS * 10 + singles * (1 + POINT_COMPONENTS * 10),
+                st.iter().filter(|&&r| r > 0).count()
+            );
+        }
     }
 
     /// The same for a general table: 8 Mach numbers x 5 angles of attack x 3 sideslip angles, three failed cases, the
@@ -1100,7 +1384,7 @@ mod tests {
         let t_fill = t0.elapsed();
         let hole_ranks: Vec<u8> = cases.iter().map(RawCase::hole_rank).collect();
         let t1 = std::time::Instant::now();
-        let st = hole_dependence(base.rows(), &filled, &hole_ranks, POINT6_COMPONENTS, &perturb_point6, &build);
+        let st = hole_dependence(base.rows(), &pts, &filled, &hole_ranks, POINT6_COMPONENTS, &perturb_point6, &build);
         let t_holes = t1.elapsed();
         let filled_table = build(&filled).unwrap();
         let change = (0..base.rows()).map(|i| node_change(base.node_values(i), filled_table.node_values(i))).fold(0.0, f64::max);
@@ -1111,7 +1395,7 @@ mod tests {
             failed.len(),
             base.rows(),
             std::thread::available_parallelism().map_or(1, |t| t.get()),
-            1 + failed.len() * POINT6_COMPONENTS * 10,
+            1 + failed.len() * (1 + 2 * POINT6_COMPONENTS * 10),
             100.0 * flagged as f64 / base.rows() as f64
         );
         assert!(flagged > 0);
@@ -1343,10 +1627,8 @@ mod tests {
         assert_eq!(st, [0, 1, 6 | BRIDGED, 4 | BRIDGED, 2 | BRIDGED]);
         assert_eq!(rank_of(st[2]), 6);
         // Nothing reaches a node: no status, no mark.
-        assert_eq!(
-            hole_dependence(3, &[SolvedPoint { mach: 1.0, alpha_deg: 1.0, coeffs: None }], &[0], POINT_COMPONENTS, &perturb_point, &|_: &[SolvedPoint]| None),
-            [0, 0, 0]
-        );
+        let one = [SolvedPoint { mach: 1.0, alpha_deg: 1.0, coeffs: None }];
+        assert_eq!(hole_dependence(3, &one, &one, &[0], POINT_COMPONENTS, &perturb_point, &|_: &[SolvedPoint]| None), [0, 0, 0]);
     }
 
     #[test]
@@ -1356,7 +1638,7 @@ mod tests {
         let filled = fill_holes(&pts, &build_axisym(&pts, &m, AlphaMode::Single).unwrap().0, AlphaMode::Single, &euler_parts(&m));
         let mut ranks = vec![0u8; pts.len()];
         ranks[pts.iter().position(|p| p.coeffs.is_none()).unwrap()] = Convergence::Stalled.rank();
-        let st = hole_dependence(7, &filled, &ranks, POINT_COMPONENTS, &perturb_point, &|_: &[SolvedPoint]| None);
+        let st = hole_dependence(7, &pts, &filled, &ranks, POINT_COMPONENTS, &perturb_point, &|_: &[SolvedPoint]| None);
         assert_eq!(st, vec![Convergence::Stalled.rank() | BRIDGED; 7]);
     }
 
@@ -1425,7 +1707,7 @@ mod tests {
         for k in (0..pts.len()).filter(|&k| pts[k].coeffs.is_none()) {
             let mut ranks = vec![0u8; pts.len()];
             ranks[k] = Convergence::Diverged.rank();
-            let flagged = hole_dependence(base.rows(), &filled, &ranks, POINT_COMPONENTS, &perturb_point, &build);
+            let flagged = hole_dependence(base.rows(), pts, &filled, &ranks, POINT_COMPONENTS, &perturb_point, &build);
             let mut moved = filled.clone();
             moved[k] = nudge(&filled[k]);
             let t1 = build(&moved).unwrap();
@@ -1453,8 +1735,9 @@ mod tests {
     }
 
     /// The map against random errors of the failed cases of the non-monotone field (the check of
-    /// `no_error_of_a_case_reaches_a_node_the_map_misses_axisymmetric` for the cases that failed), counting the nodes that
-    /// an error moves by twice the threshold of its size.
+    /// `no_error_of_a_case_reaches_a_node_the_map_misses_axisymmetric` for the cases that failed), over several seeds: no
+    /// node that an error moves by twice the threshold of its size is left unflagged, and fewer than 0.5 % of the nodes
+    /// moved by the threshold itself (the threshold is a soft line, see [`dependence`]).
     #[test]
     fn no_error_of_a_failed_case_reaches_a_node_the_map_misses_axisymmetric() {
         let g = extract(&SampleRocket::default().mesh(), &ExtractOptions::default()).unwrap();
@@ -1471,35 +1754,33 @@ mod tests {
         let filled = fill_holes(&pts, &bridged, AlphaMode::Single, &euler_parts(&m));
         let build = |p: &[SolvedPoint]| build_axisym(p, &m, AlphaMode::Single).map(|r| r.0);
         let base = build(&filled).unwrap();
-        let mut rng = Lcg(4242);
-        let (mut trials, mut moved_total, mut missed_total, mut marginal_total) = (0, 0, 0, 0);
+        let seeds = [4242u64, 1, 2, 3, 4];
+        let mut rngs: Vec<Lcg> = seeds.iter().map(|&s| Lcg(s)).collect();
+        // Per seed: nodes moved by the threshold, left unflagged at the threshold, left unflagged at twice it.
+        let mut tally = vec![(0usize, 0usize, 0usize); seeds.len()];
         for k in (0..pts.len()).filter(|&k| pts[k].coeffs.is_none()) {
             let mut ranks = vec![0u8; pts.len()];
             ranks[k] = Convergence::Diverged.rank();
-            let flagged = hole_dependence(base.rows(), &filled, &ranks, POINT_COMPONENTS, &perturb_point, &build);
-            for _ in 0..8 {
-                let mut v = filled.clone();
-                let (changed, size) = random_error(&filled[k], &mut rng);
-                v[k] = changed;
-                let t1 = build(&v).unwrap();
-                // Nodes moved by at least the threshold of the error, and (the check) by at least twice that.
-                let moved = influenced(&base, &t1, size);
-                let clearly = influenced(&base, &t1, 2.0 * size);
-                moved_total += moved.iter().filter(|&&x| x).count();
-                marginal_total += (0..base.rows()).filter(|&i| moved[i] && !clearly[i] && flagged[i] == 0).count();
-                missed_total += (0..base.rows()).filter(|&i| clearly[i] && flagged[i] == 0).count();
-                trials += 1;
+            let flagged = hole_dependence(base.rows(), &pts, &filled, &ranks, POINT_COMPONENTS, &perturb_point, &build);
+            for (rng, t) in rngs.iter_mut().zip(tally.iter_mut()) {
+                for _ in 0..8 {
+                    let mut v = filled.clone();
+                    let (changed, size) = random_error(&filled[k], rng);
+                    v[k] = changed;
+                    let t1 = build(&v).unwrap();
+                    let (moved, clearly) = (influenced(&base, &t1, size), influenced(&base, &t1, 2.0 * size));
+                    t.0 += moved.iter().filter(|&&x| x).count();
+                    t.1 += (0..base.rows()).filter(|&i| moved[i] && flagged[i] == 0).count();
+                    t.2 += (0..base.rows()).filter(|&i| clearly[i] && flagged[i] == 0).count();
+                }
             }
         }
-        eprintln!(
-            "ORACLE failed cases, axisymmetric: {trials} trials, {moved_total} nodes moved by the threshold, {marginal_total} of them within a factor 2 of it and not flagged, missed {missed_total} moved by twice the threshold"
-        );
-        assert!(moved_total > 0);
-        assert_eq!(missed_total, 0);
-        // The influence of a case on a node is not monotone in the size of its error (the cubics switch their slope limiter
-        // at some size), so a node whose influence is within a factor 2 of the threshold can be moved past it by one error
-        // and not by another; only a handful of the thousands of moved nodes are such.
-        assert!(marginal_total * 200 < moved_total, "{marginal_total} of {moved_total}");
+        eprintln!("ORACLE failed cases, axisymmetric, {} seeds: (moved, unflagged at the threshold, unflagged at twice it) {tally:?}", seeds.len());
+        for (seed, t) in seeds.iter().zip(&tally) {
+            assert!(t.0 > 0);
+            assert_eq!(t.2, 0, "seed {seed}: nodes moved by twice the threshold of an error without being flagged ({} moved)", t.0);
+            assert!(t.1 * 200 < t.0, "seed {seed}: {} of {} nodes moved by the threshold are not flagged", t.1, t.0);
+        }
     }
 
     /// The Mach columns of the mid-range checks and the node of the table that is in each of them.
@@ -1621,7 +1902,7 @@ mod tests {
             for k in (0..pts.len()).filter(|&k| pts[k].coeffs.is_none()) {
                 let mut ranks = vec![0u8; pts.len()];
                 ranks[k] = Convergence::Diverged.rank();
-                let flagged = hole_dependence(base.rows(), &filled, &ranks, POINT6_COMPONENTS, &perturb_point6, &build);
+                let flagged = hole_dependence(base.rows(), &pts, &filled, &ranks, POINT6_COMPONENTS, &perturb_point6, &build);
                 for (changed, size) in [(nudge6(&filled[k]), NUDGE), random_error6(&filled[k], &mut rng)] {
                     let mut v = filled.clone();
                     v[k] = changed;

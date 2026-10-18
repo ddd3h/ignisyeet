@@ -108,7 +108,7 @@ mathjax3_config = {
 html_theme = "furo"
 html_title = "IgnisYeet ドキュメント"
 html_logo = "../IgnisYeet-logo.svg"
-html_favicon = "_static/landing/logo-mark.svg"
+html_favicon = "_static/logo-mark.svg"
 html_static_path = ["_static"]
 # Files served as they are, e.g. the figures and PDF of the R&D reports (research/<id>/).
 html_extra_path = ["../extra"]

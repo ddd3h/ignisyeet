@@ -1,8 +1,8 @@
-{# Landing page and the R&D pages (research/): their own top bar and landing.css (no footer). All other pages use Furo's page.html unchanged. #}
+{# The R&D pages (research/): their own top bar and landing.css (no footer). All other pages use Furo's page.html unchanged. #}
 {% extends "!page.html" %}
 {% block extrahead %}
 {{ super() }}
-{%- if (pagename == master_doc or pagename.startswith("research/")) %}
+{%- if pagename.startswith("research/") %}
 {#- A page published in several languages names each version with a field :hreflang-<lang>: <URL> at its top. #}
 {%- for key, value in (meta or {}).items() if key.startswith("hreflang-") %}
 <link rel="alternate" hreflang="{{ key[9:] }}" href="{{ value|striptags|e }}" />
@@ -10,16 +10,14 @@
 {%- endif %}
 {% endblock %}
 {% block htmltitle %}
-{%- if pagename == master_doc %}
-<title>IgnisYeet - CAD データから飛ばすロケット飛翔シミュレータ</title>
-{%- elif pagename.startswith("research/") %}
+{%- if pagename.startswith("research/") %}
 <title>{{ title|striptags|e }} - IgnisYeet</title>
 {%- else %}
 {{ super() }}
 {%- endif %}
 {% endblock %}
 {% block content %}
-{%- if (pagename == master_doc or pagename.startswith("research/")) %}
+{%- if pagename.startswith("research/") %}
 <div class="iy iy-nav-wrap">{% include "iy-nav.html" %}</div>
 {{ body }}
 {%- else %}

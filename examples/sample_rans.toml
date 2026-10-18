@@ -85,6 +85,7 @@ yplus = 1.0                # target y+ of the first prism layer: <= 5 resolved w
 cfl = 5.0
 # scheme = "roe"           # "roe" | "hllc" | "jst"
 # limiter = "van_albada_edge"  # slope limiter of the second-order stage of roe and hllc: "van_albada_edge" (default) | "venkatakrishnan"
+# nondimensional = false   # true: solve in non-dimensional variables (freestream p = rho = T = 1), so the Venkatakrishnan threshold refers to the freestream values; not with scheme = "jst"
 ranks_per_case = 4         # MPI ranks per case, 0 = automatic
 parallel_cases = 0         # concurrent cases, 0 = automatic (threads / ranks, then reduced to fit the memory budget)
 timeout_minutes = 0        # per-case limit, 0 = none

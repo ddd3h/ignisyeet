@@ -265,6 +265,11 @@ pub enum RansBase {
     Cfd,
 }
 
+/// `REF_DIMENSIONALIZATION` of the SI formulation: SU2 solves in the units of the input.
+pub const REF_DIMENSIONAL: &str = "DIMENSIONAL";
+/// `REF_DIMENSIONALIZATION` of the non-dimensional formulation: the freestream pressure, density and temperature are 1.
+pub const REF_NONDIMENSIONAL: &str = "FREESTREAM_PRESS_EQ_ONE";
+
 /// Default early-stop minimum iteration count (also the iteration at which the Euler slope limiter is frozen).
 pub const DEFAULT_MIN_ITERATIONS: usize = 100;
 /// Default length of the coefficient-stability window of the early stop.
@@ -446,6 +451,13 @@ pub struct CfdOptions {
     /// (no reconstruction). It acts on the second-order stage only. See [`CfdOptions::effective_limiter`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limiter: Option<Limiter>,
+    /// RANS: solve in the non-dimensional formulation of SU2 (`REF_DIMENSIONALIZATION= FREESTREAM_PRESS_EQ_ONE`, pressure,
+    /// density and temperature of the freestream are 1) instead of SI units, in every stage of every case. The converged
+    /// flow and the coefficients are the same; the thresholds of the solver that carry a unit (the Venkatakrishnan limiter)
+    /// then refer to the freestream values. Restart files of the two formulations are never mixed. Euler and
+    /// `scheme = "jst"`: an error. `false` writes the file of the SI formulation; it is not part of the cache key.
+    #[serde(skip_serializing_if = "is_default")]
+    pub nondimensional: bool,
     /// Installation prefix of the CFD tools (`<prefix>/bin/SU2_CFD`, `mpirun`, `python` with gmsh).
     /// Empty: use the `IGNISYEET_CFD_PREFIX` environment variable, else look in `PATH`.
     /// A leading `~` is expanded.
@@ -504,6 +516,7 @@ impl Default for CfdOptions {
             rans_base: RansBase::Model,
             scheme: Scheme::Roe,
             limiter: None,
+            nondimensional: false,
             prefix: String::new(),
             su2: crate::tools::DEFAULT_SU2.into(),
             mpi: "mpirun".into(),
@@ -650,6 +663,21 @@ impl CfdOptions {
             return None;
         }
         self.effective_limiter().filter(|&l| l != Limiter::RANS_DEFAULT).map(Limiter::name)
+    }
+
+    /// Whether the cases are solved in the non-dimensional formulation (`nondimensional = true` of a RANS run). It is the one
+    /// place that decides it: the SU2 text, the restart records, the cache stamp and the provenance read it here.
+    pub fn is_nondimensional(&self) -> bool {
+        self.model == FlowModel::Rans && self.nondimensional
+    }
+
+    /// The `REF_DIMENSIONALIZATION` of the SU2 file of every stage of every case.
+    pub fn ref_dimensionalization(&self) -> &'static str {
+        if self.is_nondimensional() {
+            REF_NONDIMENSIONAL
+        } else {
+            REF_DIMENSIONAL
+        }
     }
 
     /// RANS with `rans_base = "cfd"`: the base drag is the force integrated on the base cap.
@@ -802,6 +830,20 @@ impl CfdOptions {
                 bail!(
                     "[IY-C140] aero.cfd.limiter = \"van_albada_edge\" needs model = \"rans\": the Euler model uses the Venkatakrishnan limiter, frozen at \
                      min_iterations (leave the key out or write \"venkatakrishnan\")"
+                );
+            }
+        }
+        if self.nondimensional {
+            if self.model == FlowModel::Euler {
+                bail!(
+                    "[IY-C142] aero.cfd.nondimensional = true needs model = \"rans\": the Euler model is solved in SI units (leave the key out or \
+                     write false)"
+                );
+            }
+            if self.scheme == Scheme::Jst {
+                bail!(
+                    "[IY-C143] aero.cfd.nondimensional = true is not available with scheme = \"jst\" (a central scheme without reconstruction \
+                     or limiter, which has no threshold that carries a unit): leave the key out"
                 );
             }
         }
@@ -1304,6 +1346,41 @@ mod tests {
         assert_eq!(stamp(CfdOptions::default()), None);
         assert_eq!(stamp(CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..Default::default() }), None);
         assert_eq!(stamp(CfdOptions { scheme: Scheme::Hllc, ..Default::default() }), None);
+    }
+
+    #[test]
+    fn nondimensional_key_parses_validates_and_names_the_units() {
+        // Parsing: a bool, false when unset, written only when true (an unset key and `false` are one configuration).
+        let parse = |t: &str| serde_json::from_str::<CfdOptions>(t).unwrap();
+        assert!(!parse(r#"{"model":"rans"}"#).nondimensional && !CfdOptions::default().nondimensional && !CfdOptions::rans().nondimensional);
+        let on = parse(r#"{"model":"rans","nondimensional":true}"#);
+        assert!(on.nondimensional && serde_json::to_string(&on).unwrap().contains("\"nondimensional\":true"));
+        for o in [parse(r#"{"model":"rans","nondimensional":false}"#), parse(r#"{"model":"rans"}"#), CfdOptions::rans(), CfdOptions::default()] {
+            assert!(!serde_json::to_string(&o).unwrap().contains("nondimensional"));
+        }
+        assert!(serde_json::from_str::<CfdOptions>(r#"{"nondimensional":"yes"}"#).is_err());
+        // RANS: allowed with either limiter and either flux; the units line follows.
+        for scheme in [Scheme::Roe, Scheme::Hllc] {
+            for limiter in [None, Some(Limiter::Venkatakrishnan), Some(Limiter::VanAlbadaEdge)] {
+                let o = CfdOptions { scheme, limiter, nondimensional: true, ..CfdOptions::rans() };
+                o.validate().unwrap();
+                assert!(o.is_nondimensional());
+                assert_eq!(o.ref_dimensionalization(), "FREESTREAM_PRESS_EQ_ONE");
+                assert_eq!(CfdOptions { nondimensional: false, ..o }.ref_dimensionalization(), "DIMENSIONAL");
+            }
+        }
+        assert_eq!(CfdOptions::rans().ref_dimensionalization(), "DIMENSIONAL");
+        // Euler: an error, and the Euler units are SI whatever reached the accessor.
+        let e = CfdOptions { nondimensional: true, ..Default::default() }.validate().unwrap_err().to_string();
+        assert!(e.starts_with("[IY-C142] ") && e.contains("model = \"rans\""), "{e}");
+        CfdOptions { nondimensional: false, ..Default::default() }.validate().unwrap();
+        assert!(!CfdOptions { nondimensional: true, ..Default::default() }.is_nondimensional());
+        // JST: an error as the limiter key is (IY-C141); Euler is named first.
+        let j = CfdOptions { scheme: Scheme::Jst, nondimensional: true, ..CfdOptions::rans() }.validate().unwrap_err().to_string();
+        assert!(j.starts_with("[IY-C143] ") && j.contains("scheme = \"jst\""), "{j}");
+        let ej = CfdOptions { scheme: Scheme::Jst, nondimensional: true, ..Default::default() }.validate().unwrap_err().to_string();
+        assert!(ej.starts_with("[IY-C142] "), "{ej}");
+        CfdOptions { scheme: Scheme::Jst, nondimensional: false, ..CfdOptions::rans() }.validate().unwrap();
     }
 
     #[test]

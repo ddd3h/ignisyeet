@@ -1,0 +1,15 @@
+{
+  "name": "ignisyeet-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "astro build",
+    "check": "astro check"
+  },
+  "dependencies": {
+    "astro": "7.4.0"
+  },
+  "devDependencies": {
+    "pagefind": "1.5.2"
+  }
+}

@@ -11,3 +11,6 @@ __pycache__/
 .serena/
 /dist/
 /examples/basic_finner/out*/
+
+# Merged website (scripts/build_site.sh)
+/site/

@@ -2669,15 +2669,39 @@ IY-F545
 メッセージ::
 
     warning[IY-F545]: the reported GCI is <g> % of |f1|: the discretisation uncertainty exceeds the value itself, so this family does not establish even the sign of the quantity; refine further or treat the quantity as unresolved
+    warning[IY-F545]: the least-squares uncertainty is <u> % of |f1|: the discretisation uncertainty exceeds the value itself, so this family does not establish even the sign of the quantity; refine further or treat the quantity as unresolved
 
 意味
-    報告する GCI が最も細かい段の値の 100 % を超える。離散化の不確かさが値そのものより大きく、この段の組では値の符号も定まらない。この量は求まっていないものとして扱う。結果は ``computed`` のまま残り、``result`` の欄に ``GCI above 100 % of f1: not resolved`` が付く。終了ステータスは変わらない。
+    報告する GCI（1 つ目の形）か、4 段以上での最小二乗の不確かさ（2 つ目の形、:ref:`sec-cfd-gci-ls`）が、最も細かい段の値の 100 % を超える。離散化の不確かさが値そのものより大きく、この段の組では値の符号も定まらない。この量は求まっていないものとして扱う。結果は ``computed`` のまま残り、GCI では ``result`` の欄に ``GCI above 100 % of f1: not resolved``、最小二乗では ``ls_flags`` の欄に ``U above 100 % of f1: not resolved`` が付く。終了ステータスは変わらない。
 
 主な原因
     値が段の間の変化に比べて小さい量（0 に近い量）。次数が小さく、安全係数 3 と合わせて GCI が大きくなる。
 
 対処
-    さらに細かい段を加える。値が 0 に近い量は、絶対値の GCI（``gci_fine_abs``）で扱う。
+    さらに細かい段を加える。値が 0 に近い量は、絶対値の GCI（``gci_fine_abs``）か、量の単位の最小二乗の不確かさ（``ls_u_abs``）で扱う。
 
 関連
     :ref:`sec-cfd-gci`
+
+.. _IY-F546:
+
+IY-F546
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F546]: the least-squares fit is poor (sigma = <s> is not below the data range parameter Delta = <d>): the values scatter as much as they change between the levels, so the uncertainty is <k> (3 sigma/Delta) times the error estimate, sigma and the scatter; check the similarity of the meshes and the iterative error
+
+意味
+    4 段以上での最小二乗の不確かさ（:ref:`sec-cfd-gci-ls`）で、選んだ当てはめの標準偏差 :math:`\sigma` が、段の間の平均の変化 :math:`\Delta_\phi` を下回らない。値のばらつきが段の間の変化と同じくらいあり、当てはめは列を表していない。不確かさは、安全係数の代わりに :math:`3\sigma/\Delta_\phi` を誤差の推定、:math:`\sigma`、最も細かい段のずれの和に掛けた値で、大きくなる。結果は ``computed`` のまま残り、``ls_flags`` の欄に ``poor fit: sigma >= Delta`` が付く。終了ステータスは変わらない。
+
+主な原因
+    段のメッシュが相似でない。反復の誤差が残っている。段が粗く、流れの特徴をとらえきれていない。
+
+対処
+    ``cfd-check --mesh`` で段のメッシュの相似を確かめ、反復を増やす。段を加えると、ばらつきと変化の比が確かめやすくなる。
+
+関連
+    :ref:`sec-cfd-gci-ls`

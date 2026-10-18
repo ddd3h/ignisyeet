@@ -815,9 +815,10 @@ IY-O048
 メッセージ::
 
     ignisyeet: INCOMPLETE RESULTS: [IY-O048] cfd-gci: the GCI of <n> of <N> quantities was not computed (<k> computed); the gate that failed is in the result column, the numbers are in the CSV and JSON (exit status 3)
+    ignisyeet: INCOMPLETE RESULTS: [IY-O048] cfd-gci: <n> of <N> quantities have neither a GCI nor a least-squares uncertainty (<k> GCI computed, <m> least-squares computed); the gate that failed is in the result columns, the numbers are in the CSV and JSON (exit status 3)
 
 意味
-    格子収束指標を求められない量がある（終了コード 3）。適用条件（G1 から G7）のどれかが満たされなかったか、確かめるための情報が出力先になかった。表の ``result`` の欄に、量ごとに、満たされなかった条件が出る。段が 3 つに満たないときは ``no GCI was computed: …`` の形で、その理由が出る。
+    不確かさを求められない量がある（終了コード 3）。3 段のときは、最も細かい 3 段の格子収束指標を求められない量があり、1 つ目の形で出る。4 段以上のときは、格子収束指標も最小二乗の不確かさ（:ref:`sec-cfd-gci-ls`）も求められない量があり、2 つ目の形で出る。適用条件（格子収束指標は G1 から G7、最小二乗の不確かさは G1 から G4）のどれかが満たされなかったか、確かめるための情報が出力先になかった。表の ``result`` の欄に、量ごとに、満たされなかった条件が出る。段が 3 つに満たないときは ``no GCI was computed: …`` の形で、その理由が出る。
 
 主な原因
     ケースが収束していない。反復の不確かさが差に比べて大きい。差が単調に小さくならない。観測された次数が 0.25 未満か 10 を超える。メッシュが相似でない。

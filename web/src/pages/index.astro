@@ -155,12 +155,21 @@ const docs = base + "docs/";
 <section class="iy-section iy-showcase" aria-label="サンプル機体">
   <div class="iy-wrap">
     <figure class="iy-rocket">
-      <picture>
-        <source srcset={base + "landing/rocket.webp"} type="image/webp">
-        <img src={base + "landing/rocket.gif"} width="1120" height="448" alt="サンプル機体が軸のまわりを回りながら、ゆっくり左右に向きを変える。ノーズとフィンはオレンジ、胴体は白で、黒い帯が2本ある" loading="lazy" decoding="async">
-      </picture>
-      <figcaption>サンプル機体（<code>examples/sample_rocket.stl</code>。長さ 1.5 m、直径 0.1 m、フィン 4 枚）。</figcaption>
+      <video width="1120" height="448" poster={base + "landing/rocket-poster.webp"} muted loop playsinline preload="none" aria-label="サンプル機体が軸のまわりを回りながら、ゆっくり左右に向きを変える。ノーズとフィンはオレンジ、胴体は白で、黒い帯が2本ある。機体のまわりを、速さで色分けした気流の線が流れ、機体の後ろで渦を巻く">
+        <source src={base + "landing/rocket.webm"} type="video/webm">
+        <source src={base + "landing/rocket.mp4"} type="video/mp4">
+      </video>
     </figure>
+    <script is:inline>
+      // The loop plays while the band is on the screen, and stays still for visitors who ask for less motion.
+      (function () {
+        var v = document.querySelector(".iy-rocket video");
+        if (!v || !("IntersectionObserver" in window) || matchMedia("(prefers-reduced-motion: reduce)").matches) { return; }
+        new IntersectionObserver(function (entries) {
+          entries.forEach(function (e) { if (e.isIntersecting) { v.play().catch(function () {}); } else { v.pause(); } });
+        }, { threshold: 0.25 }).observe(v);
+      })();
+    </script>
   </div>
 </section>
 

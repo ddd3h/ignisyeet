@@ -133,8 +133,7 @@ a.iy-badge:hover { border-color: var(--iy-accent); color: var(--iy-accent) !impo
 /* showcase: the sample rocket turning, on the dark of the terminal window (the same in light and dark themes) */
 .iy-showcase { padding: 0 0 72px; }
 .iy-rocket { margin: 0; }
-.iy-rocket img { width: 100%; padding: 0; border: 1px solid #3a3c42; border-radius: var(--iy-radius); background: #1b1c1f; box-shadow: var(--iy-shadow); }
-.iy-rocket figcaption { margin-top: 0.9rem; font-size: 0.82rem; line-height: 1.6; color: var(--color-foreground-secondary); }
+.iy-rocket video { display: block; width: 100%; height: auto; border: 1px solid #3a3c42; border-radius: var(--iy-radius); background: #1b1c1f; box-shadow: var(--iy-shadow); }
 
 /* ---- feature cards ---- */
 .iy-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-top: 2rem; }

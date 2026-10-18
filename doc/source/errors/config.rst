@@ -2521,10 +2521,10 @@ IY-C143
 
 メッセージ::
 
-    error[IY-C143]: aero.cfd.nondimensional = true is not available with scheme = "jst" (a central scheme without reconstruction or limiter, which has no threshold that carries a unit): leave the key out
+    error[IY-C143]: aero.cfd.nondimensional = true is not available with scheme = "jst" (a central scheme without reconstruction and limiter; the option puts the limiter threshold on the freestream values): leave the key out
 
 意味
-    ``scheme = "jst"`` で ``nondimensional = true`` を指定した。無次元の定式化は、単位を持つ閾値を、自由流の値を基準にするためのもので、再構成も制限関数も使わない JST には、その閾値がない。``"roe"`` と ``"hllc"`` で選べる。
+    ``scheme = "jst"`` で ``nondimensional = true`` を指定した。無次元の定式化は、制限関数の閾値を自由流の値を基準にするために選ぶもので、再構成も制限関数も使わない JST では使わない。``"roe"`` と ``"hllc"`` で選べる。
 
 主な原因
     ``scheme`` を ``"jst"`` に切り替えたときに、``nondimensional`` を消し忘れた。

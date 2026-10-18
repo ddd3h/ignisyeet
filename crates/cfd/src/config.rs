@@ -843,7 +843,7 @@ impl CfdOptions {
             if self.scheme == Scheme::Jst {
                 bail!(
                     "[IY-C143] aero.cfd.nondimensional = true is not available with scheme = \"jst\" (a central scheme without reconstruction \
-                     or limiter, which has no threshold that carries a unit): leave the key out"
+                     and limiter; the option puts the limiter threshold on the freestream values): leave the key out"
                 );
             }
         }

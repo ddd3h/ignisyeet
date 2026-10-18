@@ -56,7 +56,7 @@ const ogImage = new URL(base + "ogp.png", Astro.site).href;
         </div>
       </div>
       <article role="main" data-pagefind-body>
-        <div class="iy iy-nav-wrap"><Nav current={navCurrent} /></div>
+        <div class="iy iy-nav-wrap" data-pagefind-ignore><Nav current={navCurrent} /></div>
         <slot />
       </article>
     </div></div></div></div>

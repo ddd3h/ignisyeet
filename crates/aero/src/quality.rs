@@ -416,6 +416,13 @@ pub struct CfdProvenance {
     /// `euler` or `rans`.
     pub model: String,
     pub turbulence_model: Option<String>,
+    /// The convective flux scheme: `roe`, `hllc` or `jst`. `None` when the record does not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheme: Option<String>,
+    /// The slope limiter of the second-order stage: `venkatakrishnan` or `van_albada_edge`. `None` for `jst`, which has no
+    /// limiter, and when the record does not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limiter: Option<String>,
     /// `panel_mesh` (rebuilt from the CAD geometry), `stl` or `step`.
     pub surface: String,
     pub mesh: MeshProvenance,
@@ -454,6 +461,18 @@ pub struct ComputedHull {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cfd_record_without_scheme_and_limiter_loads_and_an_unset_one_is_not_written() {
+        let old = serde_json::json!({"solver": "SU2", "model": "rans", "surface": "step", "mesh": {}, "cases": {}});
+        let p: CfdProvenance = serde_json::from_value(old).unwrap();
+        assert_eq!((p.scheme, p.limiter), (None, None));
+        let written = serde_json::to_value(CfdProvenance::default()).unwrap();
+        assert!(written.get("scheme").is_none() && written.get("limiter").is_none(), "{written}");
+        let set = CfdProvenance { scheme: Some("hllc".into()), limiter: Some("venkatakrishnan".into()), ..Default::default() };
+        let back: CfdProvenance = serde_json::from_value(serde_json::to_value(&set).unwrap()).unwrap();
+        assert_eq!(back, set);
+    }
 
     #[test]
     fn node_codes_round_trip() {

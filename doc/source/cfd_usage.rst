@@ -965,7 +965,7 @@ Mach 数の刻みは、作り方で異なる。部品積み上げ法は ``aero.g
    * - ``provenance``
      - 任意
      - 表の出所。手法 ``method``、``ignisyeet_version``、``ignisyeet_commit``、表の識別子 ``config_hash``\ （``source_hash`` と同じ値）、CFD の表では ``cfd`` を持つ。
-       ``cfd`` は、解法 ``solver`` とそのバージョン ``solver_version``、流れのモデル ``model``、乱流モデル ``turbulence_model``、壁面 ``surface``、
+       ``cfd`` は、解法 ``solver`` とそのバージョン ``solver_version``、流れのモデル ``model``、乱流モデル ``turbulence_model``、対流フラックス ``scheme``、2 次精度の制限関数 ``limiter``\ （``scheme`` が ``"jst"`` のときは制限関数がないので書かない）、壁面 ``surface``、
        メッシュ ``mesh``\ （``size_factor`` ``wall_size`` ``cells`` ``nodes``。RANS は Mach 数ごとにメッシュが違うので、``cells`` と ``nodes`` は最大の Mach 数のもので、全 Mach 数のメッシュを ``per_mach`` に ``mach``、``mesh_hash``、``cells``、``nodes`` の並びで持つ）、ケース数 ``cases``\ （全数 ``total``、結果のないケース ``failed``、収束の状態ごとの件数）を持つ。
        外部の表は書かなくてよく、書かなければ出所不明として扱う（:ref:`sec-aero-quality`）
    * - ``computed_hull``

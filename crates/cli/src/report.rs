@@ -736,6 +736,10 @@ fn provenance_rows(a: &Value) -> Vec<(&'static str, String)> {
         rows.push(("CFD solver", t(solver.trim())));
         let turb = get_str(c, "turbulence_model").map_or(String::new(), |m| format!(", {m}"));
         rows.push(("CFD flow model", t(format!("{}{turb}, surface {}", get_str(c, "model").unwrap_or("?"), get_str(c, "surface").unwrap_or("?")))));
+        if let Some(scheme) = get_str(c, "scheme") {
+            let limiter = get_str(c, "limiter").map_or(String::new(), |l| format!(", {l} limiter"));
+            rows.push(("CFD convective scheme", t(format!("{scheme}{limiter}"))));
+        }
         if let Some(m) = c.get("mesh") {
             let mut parts = Vec::new();
             if let Some(n) = get(m, "cells") {
@@ -1819,7 +1823,7 @@ mod tests {
         r#"{"format_version":5,"kind":"axisymmetric","machs":[0,1,2],"alphas_deg":[0,5,10],"ref_area":0.00785,"ref_diameter":0.1,"length":1.5,"moment_ref":"nose_tip",
         "source_hash":"0123456789abcdef",
         "provenance":{"method":"cfd","ignisyeet_version":"0.5.0","ignisyeet_commit":"abc1234","config_hash":"0123456789abcdef",
-          "cfd":{"solver":"SU2","solver_version":"SU2 v8.3.0","model":"euler","turbulence_model":null,"surface":"panel_mesh",
+          "cfd":{"solver":"SU2","solver_version":"SU2 v8.3.0","model":"euler","turbulence_model":null,"scheme":"hllc","limiter":"venkatakrishnan","surface":"panel_mesh",
                  "mesh":{"size_factor":0.8,"wall_size":0.002,"cells":1415504,"nodes":302867,"per_mach":[{"mach":1,"mesh_hash":"a1","cells":1265515,"nodes":533985},{"mach":2,"mesh_hash":"b2","cells":1349315,"nodes":562900}]},
                  "cases":{"total":9,"failed":1,"converged":6,"unfinished":1,"stalled":1,"limit_cycle":0,"diverged":0,"unknown":1}}},
         "computed_hull":{"mach":[0.5,1.5],"alpha_deg":[0,10]},
@@ -1864,6 +1868,8 @@ mod tests {
             "cfd method, IgnisYeet 0.5.0, commit abc1234",
             "SU2 v8.3.0",
             "euler, surface panel_mesh",
+            "CFD convective scheme",
+            "hllc, venkatakrishnan limiter",
             "1415504 cells, 302867 nodes, wall_size 0.002 m, size_factor 0.8",
             "9 cases: 6 converged, 1 unfinished, 1 stalled, 0 limit_cycle, 0 diverged, 1 unknown (1 without a result)",
             "CFD meshes by Mach number",

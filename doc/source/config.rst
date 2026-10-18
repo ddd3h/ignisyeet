@@ -771,7 +771,7 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 
        ``aero.cfd.min_iterations``
           整数、``100``\ （RANS は ``400``）
-     - 早期終了の最小反復数。これより前にはケースを止めない。Euler の Roe の制限関数もこの反復で固定する（RANS の制限関数は固定しない）。``stable_window`` 以上（:ref:`sec-cfd-int-convergence`）。
+     - 早期終了の最小反復数。これより前にはケースを止めない。Euler の制限関数もこの反復で固定する（RANS の制限関数は固定しない）。``stable_window`` 以上（:ref:`sec-cfd-int-convergence`）。
    * - .. _cfg-aero-cfd-stable_window:
 
        ``aero.cfd.stable_window``
@@ -801,7 +801,12 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 
        ``aero.cfd.scheme``
           文字列、``"roe"``
-     - 対流フラックスの離散化。選べる値は ``"roe"``、``"jst"``\ （:ref:`sec-cfd-int-discretization`）。
+     - 対流フラックスの離散化。選べる値は ``"roe"``、``"hllc"``、``"jst"``\ （:ref:`sec-cfd-int-discretization`）。
+   * - .. _cfg-aero-cfd-limiter:
+
+       ``aero.cfd.limiter``
+          文字列、なし（RANS は ``"van_albada_edge"``、Euler は常に Venkatakrishnan）
+     - 2 次精度の再構成の制限関数。選べる値は ``"van_albada_edge"``、``"venkatakrishnan"``。RANS では、2 次精度の段の制限関数をこの値にし、書かなければ ``"van_albada_edge"`` である。``"van_albada_edge"`` は RANS だけで指定できる。Euler は常に Venkatakrishnan を使い、書かないときも ``"venkatakrishnan"`` と書くときも結果は変わらず、``"van_albada_edge"`` はエラーである。``scheme = "jst"`` は再構成を使わないので、このキーを書くとエラーである。RANS の 1 次精度の起動の段には働かない（:ref:`sec-cfd-int-discretization`）。
    * - .. _cfg-aero-cfd-prefix:
 
        ``aero.cfd.prefix``

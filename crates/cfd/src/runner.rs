@@ -1416,6 +1416,7 @@ pub fn write_cases_csv(path: &Path, outcomes: &[CaseOutcome], corrected: &[Solve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{Limiter, Scheme};
     use crate::test_tmp::TempDir;
     use crate::tools::ToolInfo;
     use aero::atmosphere::AtmosphereModel;
@@ -1948,6 +1949,34 @@ exit 0
         let changed = run_all(&setup(["h05 remade", "h20"]), &|_| {}).unwrap();
         assert_eq!(changed.iter().map(|o| o.cached).collect::<Vec<_>>(), vec![false, false, false, true, true, true]);
         assert_eq!(e.calls().len(), n0 + 4, "one cold case (startup and final stage) and two warm ones");
+    }
+
+    /// The input hash of a case holds the SU2 text of the final stage: the limiter and the flux of a RANS case re-run it, the
+    /// key `limiter` of an Euler case (always Venkatakrishnan) does not.
+    #[test]
+    fn the_limiter_and_the_flux_rerun_the_cases_of_rans_and_the_limiter_key_does_not_rerun_euler() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let solve = |e: &Env, opt: &CfdOptions| run_all(&RunSetup { opt, ..e.setup() }, &|_| {}).unwrap();
+        let all = |out: &[CaseOutcome], cached: bool| out.len() == 6 && out.iter().all(|o| o.result.is_some() && o.cached == cached);
+        let e = env_rans("rans_limiter_cache", "ok");
+        let default = e.opt.clone();
+        let spelled = CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), ..default.clone() };
+        let venkat = CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..default.clone() };
+        let hllc = CfdOptions { scheme: Scheme::Hllc, ..default.clone() };
+        assert!(all(&solve(&e, &default), false));
+        assert!(all(&solve(&e, &default), true));
+        assert!(all(&solve(&e, &spelled), true), "an unset key and \"van_albada_edge\" are one setting");
+        assert!(all(&solve(&e, &venkat), false), "another limiter re-solves every case");
+        assert!(all(&solve(&e, &venkat), true));
+        assert!(all(&solve(&e, &hllc), false), "another flux re-solves every case");
+        assert!(all(&solve(&e, &hllc), true));
+        assert!(all(&solve(&e, &default), false), "and back");
+        // Euler: the key changes nothing, another flux re-solves.
+        let e = env("euler_limiter_cache", "ok");
+        let default = e.opt.clone();
+        assert!(all(&solve(&e, &default), false));
+        assert!(all(&solve(&e, &CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..default.clone() }), true));
+        assert!(all(&solve(&e, &CfdOptions { scheme: Scheme::Hllc, ..default }), false));
     }
 
     #[test]

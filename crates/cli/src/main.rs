@@ -3566,6 +3566,25 @@ mod tests {
         };
         assert!(line(&report).starts_with("Aero table: CFD, 3 cases (1 failed, 1 unconverged),"), "{}", line(&report));
         assert_eq!(report.convergence.counts.line(), "1 converged, 0 unfinished, 1 stalled, 0 limit_cycle, 1 diverged, 0 unknown");
+        // A case that failed with a history classified `stalled` (its output file was cut, say) is failed and not counted as unconverged
+        // as well: only the name in `failed_cases` keeps it out, the classification alone would count it. The kept `limit_cycle` and
+        // `unfinished` cases are the unconverged ones.
+        let (lc, unfinished, stalled_failed) = (class(Status::LimitCycle), class(Status::Unfinished), class(Status::Stalled));
+        let report = cfd::CfdReport {
+            cases: 4,
+            failed: vec![(2.35, 8.0)],
+            failed_cases: vec!["m2.350_a08.00".into()],
+            convergence: ConvergenceSummary::from_cases([
+                ("m2.350_a00.00".to_string(), &ok),
+                ("m2.350_a02.00".to_string(), &lc),
+                ("m2.350_a04.00".to_string(), &unfinished),
+                ("m2.350_a08.00".to_string(), &stalled_failed),
+            ]),
+            ..Default::default()
+        };
+        assert!(line(&report).starts_with("Aero table: CFD, 4 cases (1 failed, 2 unconverged),"), "{}", line(&report));
+        let without_name = cfd::CfdReport { failed_cases: vec![], ..report.clone() };
+        assert!(line(&without_name).contains("(1 failed, 3 unconverged)"), "the failed-case name is what excludes it: {}", line(&without_name));
     }
 
     #[test]

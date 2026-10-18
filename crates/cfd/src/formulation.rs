@@ -10,15 +10,19 @@
 //!
 //! * the record is written before the SU2 stage that writes the restart file starts (SU2 writes a restart file every
 //!   `OUTPUT_WRT_FREQ` iterations, so a run that is interrupted has a restart file with its record);
-//! * the records are removed with their restart files and when a case starts, so a restart file and a record of different runs
-//!   never meet;
+//! * a record is removed with its restart file whenever the runner removes one ([`remove_restart`]), and the records of an
+//!   earlier run are removed when a case starts ([`clear`]: the restart files of that run are removed there as well). A record
+//!   of an earlier run is thus gone before the case writes its own, whichever stage ends the case first;
 //! * a restart file seeds a case only when [`check`] accepts it. A restart file without a record is read as `DIMENSIONAL`: a
 //!   default (SI) run reads a work directory without records as it reads one with them, a non-dimensional run rejects the
 //!   file.
 //!
 //! The input hash of a case holds the SU2 text, which names the formulation, so a `done.json` of the other formulation is not
-//! accepted on resume either. The records protect the restart files, which the hash does not see: a work directory that was
-//! copied or put together from runs of both formulations.
+//! accepted on resume either. The records protect the restart files, which the hash does not see. What they catch: a case
+//! directory that was copied or put together from runs of both formulations with the records beside the restart files, and,
+//! in a non-dimensional run, a restart file with no record. What they do not catch: a restart file that was replaced while its
+//! old record stayed, and a restart file with no record placed in a directory of a default (SI) run, which is read as SI
+//! units. The record names the formulation of the run that wrote the file; it does not look into the file.
 
 use crate::config::{CfdOptions, REF_DIMENSIONAL};
 use crate::su2cfg::STARTUP_RESTART;

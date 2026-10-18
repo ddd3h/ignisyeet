@@ -2924,6 +2924,40 @@ exec "$d/su2_mock_rans.sh" "$@"
     }
 
     #[test]
+    fn a_record_of_an_earlier_run_does_not_outlive_the_start_of_the_case() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // The startup always diverges, so the case fails before the second-order stage would have written its own record: a
+        // record that was in the directory when the case started is still there at the end unless the start removed it.
+        let e = env_rans("formulation_clear", "sdiverge2");
+        let spec = CaseSpec::new(0.5, 0.0);
+        let dir = spec.dir(&e.dir.join("work"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = dir.join("restart.dat.formulation");
+        std::fs::write(&stale, "FREESTREAM_PRESS_EQ_ONE\n").unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let out = run_case(&e.setup(), 0, spec, "h", None, &tx).unwrap();
+        assert!(out.result.is_none() && out.error.as_deref().is_some_and(|m| m.contains("startup diverged twice")), "{out:?}");
+        assert!(!stale.exists() && !dir.join("restart.dat").exists());
+    }
+
+    #[test]
+    fn a_diverged_second_order_stage_leaves_neither_a_restart_file_nor_its_record() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // Both attempts diverge: the runner removes the restart file of each, and its record with it (the retry writes a new
+        // record before it starts, so a record left by the first removal would still be there at the end).
+        let e = env_rans("formulation_diverged", "diverge2");
+        let spec = CaseSpec::new(0.5, 0.0);
+        let dir = spec.dir(&e.dir.join("work"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let out = run_rans_case(&e.setup(), 0, spec, "h", None, &tx).unwrap();
+        assert!(out.result.is_none() && out.error.as_deref().is_some_and(|m| m.contains("diverged twice")), "{out:?}");
+        for f in ["restart.dat", "restart.dat.formulation"] {
+            assert!(!dir.join(f).exists(), "{f}");
+        }
+    }
+
+    #[test]
     fn a_done_json_of_the_other_formulation_is_not_accepted_on_resume() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         // The input hash holds the SU2 text, which names the formulation.

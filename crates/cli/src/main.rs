@@ -1596,13 +1596,7 @@ fn cfd_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std::t
             // The cases were solved but the table cannot be built (every case at an edge Mach number failed): the run leaves the
             // record of its cases all the same (`cfd_cases.csv` was written by the run), then ends with the error.
             if let Some(failure) = e.downcast_ref::<cfd::TableFailure>() {
-                let mut report = (*failure.report).clone();
-                report.family_hash = family_hash(cfg).ok();
-                outfile::write(&out_path(cfg, "cfd_report.json")?, serde_json::to_string_pretty(&report)?)?;
-                ui().record(&out_dir.join("cfd_cases.csv"));
-                u.info_line("CFD convergence", &report.convergence.counts.line());
-                print_warnings(&cfd::stalled_warning(&report.stalled_cases).into_iter().collect::<Vec<_>>());
-                print_warnings(&cfd::convergence::not_converged_warning(&report.convergence).into_iter().collect::<Vec<_>>());
+                record_failed_table(cfg, failure, &out_dir)?;
             }
             return Err(e);
         }
@@ -1629,8 +1623,25 @@ fn cfd_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std::t
     u.info_line("CFD convergence", &report.convergence.counts.line());
     print_warnings(&cfd::stalled_warning(&report.stalled_cases).into_iter().collect::<Vec<_>>());
     print_warnings(&cfd::convergence::not_converged_warning(&report.convergence).into_iter().collect::<Vec<_>>());
+    // IY-F530: the count of the cases that ran past their stop decision (the first of its lines in the report)
+    print_warnings(&report.warnings.iter().find(|w| w.starts_with("[IY-F530]")).cloned().into_iter().collect::<Vec<_>>());
     show_table(&table, Some(start.elapsed()), sub);
     Ok(table)
+}
+
+/// The record of a CFD run whose table could not be built: `cfd_report.json` from the report the library returned in its error,
+/// with the family hash (`cfd_cases.csv` was written by the run itself), and the convergence line and warnings the run would have
+/// ended with.
+fn record_failed_table(cfg: &Config, failure: &cfd::TableFailure, out_dir: &Path) -> Result<()> {
+    let mut report = (*failure.report).clone();
+    report.family_hash = family_hash(cfg).ok();
+    outfile::write(&out_path(cfg, "cfd_report.json")?, serde_json::to_string_pretty(&report)?)?;
+    ui().record(&out_dir.join("cfd_cases.csv"));
+    ui().info_line("CFD convergence", &report.convergence.counts.line());
+    print_warnings(&cfd::stalled_warning(&report.stalled_cases).into_iter().collect::<Vec<_>>());
+    print_warnings(&cfd::convergence::not_converged_warning(&report.convergence).into_iter().collect::<Vec<_>>());
+    print_warnings(&report.warnings.iter().find(|w| w.starts_with("[IY-F530]")).cloned().into_iter().collect::<Vec<_>>());
+    Ok(())
 }
 
 /// Writes `aero_drag_cfd.csv`: for every row the CFD axial coefficient and each empirical increment that makes the table's
@@ -3441,6 +3452,35 @@ mod tests {
         assert_ne!(base, plain);
         // The aero settings of the Barrowman method still matter.
         assert_ne!(base, source_hash(&load_sample(&text.replace("mach_step = 0.02", "mach_step = 0.04"))).unwrap());
+    }
+
+    #[test]
+    fn a_cfd_run_whose_table_cannot_be_built_still_writes_its_report_with_the_failed_cases_and_the_family_hash() {
+        let tmp = TempDir::new("failed_table");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let text = include_str!("../../../examples/sample.toml")
+            .replace("dir = \"out\"", &format!("dir = \"{}\"", tmp.join("out").display()))
+            .replace("method = \"barrowman\"", "method = \"cfd\"");
+        let cfg = load_sample(&format!("{text}\n[aero.cfd]\nmodel = \"euler\"\nmachs = [0.5, 2.0]\nalphas_deg = [0, 4]\n"));
+        let out_dir = cfg.out_dir();
+        // The report the library returns in the error of a table that cannot be built: two failed cases of the edge Mach number.
+        let report = cfd::CfdReport {
+            cases: 4,
+            failed: vec![(0.5, 0.0), (0.5, 4.0)],
+            failed_cases: vec!["m0.500_a00.00".into(), "m0.500_a04.00".into()],
+            table_kind: "axisymmetric".into(),
+            warnings: vec!["[IY-F530] 1 of 4 cases ran past their stop decision".into()],
+            ..Default::default()
+        };
+        let failure = cfd::TableFailure { message: "[IY-F004] all CFD cases at the lowest Mach number (0.5) failed".into(), report: Box::new(report) };
+        record_failed_table(&cfg, &failure, &out_dir).unwrap();
+        let written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(out_dir.join("cfd_report.json")).unwrap()).unwrap();
+        assert_eq!(written["failed_cases"], serde_json::json!(["m0.500_a00.00", "m0.500_a04.00"]));
+        assert_eq!(written["family_hash"].as_str().unwrap(), family_hash(&cfg).unwrap());
+        assert_eq!((written["cases"].as_u64(), written["table_kind"].as_str()), (Some(4), Some("axisymmetric")));
+        assert!(written["warnings"][0].as_str().unwrap().starts_with("[IY-F530]"));
+        // no table is written by this function
+        assert!(!out_dir.join("aero_table.csv").exists());
     }
 
     #[test]

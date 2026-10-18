@@ -17,6 +17,13 @@
 //!   found by the count of that section, a cut between two sections is not.
 //! * **Surface CSV** (`CCSVFileWriter`): a header and one row per surface point, as many as the VTK has, every row ending with a
 //!   newline and having as many fields as the header.
+//!
+//! **What the checks cannot see.** The restart is written collectively with MPI-IO: every rank writes its part at its own offset
+//! of the file. A write that was killed can leave a file of the full size with a part that was never written (zeros), and the size
+//! check passes it; likewise a VTK cut exactly between two sections. The protection against that is not the check but the way
+//! SU2 is stopped: the runner waits for SU2 to exit by itself and never kills it while it writes (`runner::solve`); a kill after the
+//! wait ran out is reported (IY-F531) and its files are to be trusted no more than the check can tell. A file that is missing is
+//! an error after a stop (`required`), because SU2's final write creates all three.
 
 use std::io::Read;
 use std::path::Path;
@@ -144,43 +151,46 @@ pub fn surface_csv_incomplete(text: &str, points: Option<usize>) -> Option<Strin
     }
 }
 
-/// The files of the case directory `dir` that SU2 writes at its output iterations and that exist, checked: the error text
-/// (with its code) of the first that is incomplete. A file that is not there is not an error here: a run that was stopped before
-/// its first output has none, and the callers that need one ask for it.
-pub fn check_case_outputs(dir: &Path) -> Result<(), String> {
-    check_outputs(dir, "restart.dat")
+/// The files of the case directory `dir` that SU2 writes at its output iterations, checked: the error text (with its code) of the
+/// first that is incomplete. With `required` a file that is not there is an error as well: a run that was stopped (SU2 asked to
+/// finish, or killed) writes all three in its final write, so one that is missing was lost between the deletion of the old file
+/// and the creation of the new one. Without it a file that is not there passes (a run that ended by itself before its first
+/// output has none; the callers that need one ask for it).
+pub fn check_case_outputs(dir: &Path, required: bool) -> Result<(), String> {
+    check_outputs(dir, "restart.dat", required)
 }
 
 /// [`check_case_outputs`] for the restart file `restart` (`restart.dat`, or `restart_startup.dat` of a RANS startup stage).
-pub fn check_outputs(dir: &Path, restart: &str) -> Result<(), String> {
+pub fn check_outputs(dir: &Path, restart: &str, required: bool) -> Result<(), String> {
+    const AFTER: &str = "SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run";
     let path = dir.join(restart);
     if path.exists() {
         if let Some(why) = restart_incomplete(&path) {
-            return Err(format!(
-                "[IY-F124] {restart} is incomplete: {why}; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run"
-            ));
+            return Err(format!("[IY-F124] {restart} is incomplete: {why}; {AFTER}"));
         }
+    } else if required {
+        return Err(format!("[IY-F124] {restart} is missing: SU2 writes it when it finishes; {AFTER}"));
     }
     let vtk = dir.join("surface_flow.vtk");
     let mut points = None;
     if let Ok(text) = std::fs::read_to_string(&vtk) {
         match surface_vtk_points(&text) {
             Ok(n) => points = Some(n),
-            Err(why) => {
-                return Err(format!(
-                    "[IY-F125] surface_flow.vtk is incomplete: {why}; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run"
-                ))
-            }
+            Err(why) => return Err(format!("[IY-F125] surface_flow.vtk is incomplete: {why}; {AFTER}")),
         }
     } else if vtk.exists() {
         return Err("[IY-F125] surface_flow.vtk cannot be read as text".into());
+    } else if required {
+        return Err(format!("[IY-F125] surface_flow.vtk is missing: SU2 writes it when it finishes; {AFTER}"));
     }
-    if let Ok(text) = std::fs::read_to_string(dir.join("surface_flow.csv")) {
-        if let Some(why) = surface_csv_incomplete(&text, points) {
-            return Err(format!(
-                "[IY-F125] surface_flow.csv is incomplete: {why}; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run"
-            ));
+    match std::fs::read_to_string(dir.join("surface_flow.csv")) {
+        Ok(text) => {
+            if let Some(why) = surface_csv_incomplete(&text, points) {
+                return Err(format!("[IY-F125] surface_flow.csv is incomplete: {why}; {AFTER}"));
+            }
         }
+        Err(_) if required => return Err(format!("[IY-F125] surface_flow.csv is missing: SU2 writes it when it finishes; {AFTER}")),
+        Err(_) => {}
     }
     Ok(())
 }
@@ -283,25 +293,35 @@ mod tests {
     fn the_files_of_a_case_directory_are_checked_together_and_a_missing_file_is_not_an_error() {
         let dir = TempDir::new("outputs_case");
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(check_case_outputs(&dir), Ok(()));
+        assert_eq!(check_case_outputs(&dir, false), Ok(()));
         std::fs::write(dir.join("restart.dat"), restart_bytes(2, 3)).unwrap();
         std::fs::write(dir.join("surface_flow.vtk"), vtk_text()).unwrap();
         std::fs::write(dir.join("surface_flow.csv"), "\"PointID\",\"x\"\n0, 0.0\n1, 0.5\n2, 1.0\n").unwrap();
-        assert_eq!(check_case_outputs(&dir), Ok(()));
+        assert_eq!(check_case_outputs(&dir, false), Ok(()));
         // each of them, cut, is an error with its own code
         let whole = restart_bytes(2, 3);
         std::fs::write(dir.join("restart.dat"), &whole[..whole.len() - 3]).unwrap();
-        assert!(check_case_outputs(&dir).unwrap_err().starts_with("[IY-F124] restart.dat is incomplete"));
+        assert!(check_case_outputs(&dir, false).unwrap_err().starts_with("[IY-F124] restart.dat is incomplete"));
         std::fs::write(dir.join("restart.dat"), &whole).unwrap();
         std::fs::write(dir.join("surface_flow.vtk"), &vtk_text()[..60]).unwrap();
-        assert!(check_case_outputs(&dir).unwrap_err().starts_with("[IY-F125] surface_flow.vtk is incomplete"));
+        assert!(check_case_outputs(&dir, false).unwrap_err().starts_with("[IY-F125] surface_flow.vtk is incomplete"));
         std::fs::write(dir.join("surface_flow.vtk"), vtk_text()).unwrap();
         std::fs::write(dir.join("surface_flow.csv"), "\"PointID\",\"x\"\n0, 0.0\n1, 0.5\n").unwrap();
-        assert!(check_case_outputs(&dir).unwrap_err().starts_with("[IY-F125] surface_flow.csv is incomplete"));
+        assert!(check_case_outputs(&dir, false).unwrap_err().starts_with("[IY-F125] surface_flow.csv is incomplete"));
         // the startup restart of a RANS case is checked by its name
         std::fs::write(dir.join("surface_flow.csv"), "\"PointID\",\"x\"\n0, 0.0\n1, 0.5\n2, 1.0\n").unwrap();
         std::fs::write(dir.join("restart_startup.dat"), &whole[..30]).unwrap();
-        assert_eq!(check_outputs(&dir, "restart.dat"), Ok(()));
-        assert!(check_outputs(&dir, "restart_startup.dat").unwrap_err().contains("restart_startup.dat is incomplete"));
+        // after a stop all three files have to be there: each missing one is an error of its own
+        assert_eq!(check_case_outputs(&dir, true), Ok(()));
+        for (file, code) in [("surface_flow.csv", "IY-F125"), ("surface_flow.vtk", "IY-F125"), ("restart.dat", "IY-F124")] {
+            let keep = std::fs::read(dir.join(file)).unwrap();
+            std::fs::remove_file(dir.join(file)).unwrap();
+            assert_eq!(check_case_outputs(&dir, false), Ok(()), "{file}: not required");
+            let why = check_case_outputs(&dir, true).unwrap_err();
+            assert!(why.starts_with(&format!("[{code}] {file} is missing")), "{file}: {why}");
+            std::fs::write(dir.join(file), keep).unwrap();
+        }
+        assert_eq!(check_outputs(&dir, "restart.dat", false), Ok(()));
+        assert!(check_outputs(&dir, "restart_startup.dat", false).unwrap_err().contains("restart_startup.dat is incomplete"));
     }
 }

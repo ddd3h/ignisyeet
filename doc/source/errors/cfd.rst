@@ -1880,12 +1880,14 @@ IY-F119
 メッセージ::
 
     error[IY-F119]: not converged (<timeout|iteration limit|SU2 convergence stop>): classified <diverged|unknown>: <reason>
+    error[IY-F119]: not converged (<timeout|iteration limit|SU2 convergence stop|early stop>): <reason of the verdict>; classified <diverged|unknown>: <reason>
+    error[IY-F119]: not converged (timeout during the first-order startup)
 
 意味
-    反復上限、時間切れ、または SU2 自身の停止までに、履歴が発散と分類された（残差や係数が有限でない、残差が上がり戻った、力が桁違いに大きい）か、判断できなかった（履歴が短すぎる）。係数が使えないので、ケースは失敗扱いで、テーブルの穴は周囲から補われる。残差が下がりきらないだけのケースは、失敗にならず、分類（``unfinished`` など）を持って受け入れられる（:ref:`IY-F529 <IY-F529>`）。
+    上の 2 行は Euler と RANS のケースで、履歴が発散と分類された（残差や係数が有限でない、残差が上がり戻った、力が桁違いに大きい）か、判断できなかった（履歴が短すぎる）。RANS では、収束、停滞、振動のどの判定で終わったケースも、分類が発散か判断不能ならこのエラーになり、RANS の判定の理由が前に付く。暖機起動のケースは、一様流から解き直してからこの判断を受ける。係数が使えないので、ケースは失敗扱いで、テーブルの穴は周囲から補われる。残差が下がりきらないだけのケースは、失敗にならず、分類（``unfinished`` など）を持って受け入れられる（:ref:`IY-F529 <IY-F529>`）。3 行目は、RANS の第 1 段（一次精度の起動）が時間の上限に達したケースである。
 
 主な原因
-    解が発散した。履歴が 20 行に満たない。
+    解が発散した。履歴が 20 行に満たない。RANS の第 1 段が ``timeout_minutes`` に達した。
 
 対処
     メッシュを見直し、``cfl`` を下げる。短い ``iterations`` で試しているときは、20 以上にする。
@@ -1997,10 +1999,11 @@ IY-F124
 
 メッセージ::
 
-    error[IY-F124]: restart.dat is incomplete: <reason>; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run
+    error[IY-F124]: <restart.dat|restart_startup.dat> is incomplete: <reason>; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run
+    error[IY-F124]: <restart.dat|restart_startup.dat> is missing: SU2 writes it when it finishes; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run
 
 意味
-    ケースの最後に SU2 が残したリスタートファイル（``restart.dat``、RANS の初期段階では ``restart_startup.dat``）が途中で切れている。ファイルは、変数の数と点の数が先頭に書かれ、それから決まる大きさと一致しなければならない。切れたファイルは、次のケースの初期値にも、再開にも使わない。ケースは失敗扱いで、結果の表は周囲のケースで補われる。前の実行が残した結果のリスタートファイルが切れていたときは、そのケースを解き直す。
+    ケースの最後に SU2 が残したリスタートファイル（``restart.dat``、RANS の初期段階では ``restart_startup.dat``）が途中で切れている。ファイルは、変数の数と点の数が先頭に書かれ、それから決まる大きさと一致しなければならない。2 行目は、終わるよう頼んだ（または止めた）SU2 が、最後の書き込みでこのファイルを残さなかったときである。切れたファイルも欠けたファイルも、次のケースの初期値にも、再開にも使わない。ケースは失敗扱いで、結果の表は周囲のケースで補われる。大きさの確認は、書き込みの途中で止められたファイルが、大きさだけ満たして中に書かれなかった部分を持つ場合は見つけられない（SU2 は各プロセスが自分の位置に書く）。そのため SU2 は、書き込みの途中で止めずに、終わるのを待つ。
 
 主な原因
     SU2 が書き込みの途中で止められた。ディスクの空きがなくなった。
@@ -2021,9 +2024,10 @@ IY-F125
 メッセージ::
 
     error[IY-F125]: <surface_flow.vtk|surface_flow.csv> is incomplete: <reason>; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run
+    error[IY-F125]: <surface_flow.vtk|surface_flow.csv> is missing: SU2 writes it when it finishes; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run
 
 意味
-    ケースの最後に SU2 が残した壁面の出力（``surface_flow.vtk`` または ``surface_flow.csv``）が途中で切れている。VTK は点、セル、各量の値の数が先頭に書かれ、それと実際の数が一致しなければならない。CSV は VTK の点の数だけの行を持ち、最後が改行で終わらなければならない。切れたファイルは壁面の :math:`y^+` の確認にも、:math:`C_p` の読み取りにも使わない。ケースは失敗扱いで、結果の表は周囲のケースで補われる。
+    ケースの最後に SU2 が残した壁面の出力（``surface_flow.vtk`` または ``surface_flow.csv``）が途中で切れている。2 行目は、終わるよう頼んだ（または止めた）SU2 が、最後の書き込みでこのファイルを残さなかったときである。VTK は点、セル、各量の値の数が先頭に書かれ、それと実際の数が一致しなければならない。CSV は VTK の点の数だけの行を持ち、最後が改行で終わらなければならない。切れたファイルは壁面の :math:`y^+` の確認にも、:math:`C_p` の読み取りにも使わない。ケースは失敗扱いで、結果の表は周囲のケースで補われる。
 
 主な原因
     SU2 が書き込みの途中で止められた。ディスクの空きがなくなった。
@@ -2602,7 +2606,7 @@ IY-F529
     warning[IY-F529]: not converged at the end of the run (<iteration limit|timeout|SU2 convergence stop>): classified <unfinished|stalled|limit_cycle|converged>: <reason>; coefficients averaged over the last <n> iterations
 
 意味
-    反復の上限、時間の上限、または SU2 自身の停止まで、早期終了の条件を満たさなかったが、履歴の分類が ``converged``、``unfinished``、``stalled``、``limit_cycle`` のいずれかだったので、ケースを受け入れた。係数は最後の反復の平均で、``done.json`` の ``convergence`` に分類の根拠が残る。係数表の該当するノードは、その分類を持つ。
+    反復の上限、時間の上限、または SU2 自身の停止まで、早期終了の条件を満たさなかったが、履歴の分類が ``converged``、``unfinished``、``stalled``、``limit_cycle`` のいずれかだったので、ケースを受け入れた。係数は最後の反復の平均で（Euler は反復数の 1/4、2 以上 100 以下。RANS は ``stable_window`` 反復）、``done.json`` の ``convergence`` に分類の根拠が残る。係数表の該当するノードは、その分類を持つ。
 
 主な原因
     反復が足りない。残差が下がりきらないまま止まった。係数が周期的に振動している。収束と分類されても、残差の目標に達していない、または係数がまだ動いている。
@@ -2622,16 +2626,42 @@ IY-F530
 
 メッセージ::
 
+    warning[IY-F530]: the stop rule is met at iteration <n>, but the SU2 processes cannot be found among the children of the MPI launcher; SU2 runs on to its end
     warning[IY-F530]: stopped at iteration <n> by the stop rule, but the SU2 processes could not be found among the children of the MPI launcher to ask them to finish; SU2 ran on to iteration <m>. The case is judged at iteration <n>; its restart and surface files are those of the end of the run
+    warning[IY-F530]: <k> of <total> cases ran past their stop decision because the SU2 processes could not be found among the children of the MPI launcher: <x> iterations more than decided in all
 
 意味
-    早期終了の条件を満たしたが、SU2 に終了を頼めなかった。SU2 に終わりを頼むときは、MPI の起動プログラム（``mpirun``）ではなく、SU2 のプロセスだけに知らせる。起動プログラムに知らせると、ジョブ全体が中断され、SU2 が出力ファイルを書いている途中で止められるからである。SU2 のプロセスが起動プログラムの下に見つからなかったので、SU2 は反復の上限まで走った。ケースは判断した反復の係数で扱い、リスタートファイルと壁面の出力ファイルは走りきったときのものになる。
+    早期終了の条件を満たしたが、SU2 に終了を頼めなかった。SU2 に終わりを頼むときは、MPI の起動プログラム（``mpirun``）ではなく、SU2 のプロセスだけに知らせる。起動プログラムに知らせると、ジョブ全体が中断され、SU2 が出力ファイルを書いている途中で止められるからである。SU2 のプロセスが起動プログラムの下に見つからなかったので、SU2 は反復の上限まで走った。ケースは判断した反復の係数で扱い、リスタートファイルと壁面の出力ファイルは走りきったときのものになる。1 行目は判断した時点にすぐ出る。2 行目はケースが終わったときに出て、``done.json`` に残る。3 行目は実行の最後に出て、ケースごとの行（``case <名前>: decided at iteration <n>, ran to iteration <m>``）とともに ``cfd_report.json`` の ``warnings`` に入る。余分な反復の数が、余分な計算時間の目安である。
 
 主な原因
     SU2 の実行ファイルの名前が、設定した ``aero.cfd.su2`` のファイル名と違う（起動用のスクリプトを挟んでいる）。プロセスの一覧を読めない環境である。
 
 対処
     ``aero.cfd.su2`` に SU2_CFD の実行ファイルそのものを指定する。
+
+関連
+    :ref:`sec-cfd-int-convergence`
+
+.. _IY-F531:
+
+IY-F531
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F531]: SU2 exited with <status> after it was asked to finish; its output files passed the checks
+    warning[IY-F531]: SU2 was killed: it did not exit within <s> s of the request to finish (or the time limit was reached without a process to ask); its output files passed the checks, which cannot see a part of a restart file that was never written
+
+意味
+    終わるよう頼んだ SU2 が、正常に（終了ステータス 0 で）終わらなかった。出力ファイルは確認を通っているので、ケースは受け入れられる。1 行目は SU2 が 0 以外の終了ステータスで終わった場合、2 行目は待っても終わらず、強制的に止めた場合である。強制的に止めたときの出力ファイルは、大きさの確認では見つからない欠けを持つことがある。
+
+主な原因
+    SU2 が最後の書き込みの後でエラーになった。MPI の終了処理が失敗した。ファイルの書き込みが遅く、待つ時間（300 秒）に収まらなかった。
+
+対処
+    ``su2.log`` の終わりを読む。強制的に止めたケースは、``restart.dat`` を後続のケースの初期値に使うので、そのケースを解き直す（``done.json`` を削除して再実行する）。
 
 関連
     :ref:`sec-cfd-int-convergence`

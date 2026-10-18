@@ -225,6 +225,30 @@ impl std::fmt::Display for TableFailure {
 
 impl std::error::Error for TableFailure {}
 
+/// The warnings of the run for the cases that ran past their stop decision (IY-F530: the SU2 processes could not be asked to
+/// finish): first a count with the iterations beyond the decisions in all, then a line per case. They add up the extra
+/// core-hours that would otherwise show only in the log of each case. Empty when there is none.
+pub fn ran_on_warnings(results: &[runner::CaseOutcome]) -> Vec<String> {
+    let cases: Vec<(String, usize, usize)> = results
+        .iter()
+        .filter_map(|o| {
+            let r = o.result.as_ref()?;
+            r.warnings.iter().any(|w| w.starts_with("[IY-F530]")).then(|| (o.spec.dir_name(), r.convergence.rows_judged, r.iterations))
+        })
+        .collect();
+    if cases.is_empty() {
+        return Vec::new();
+    }
+    let extra: usize = cases.iter().map(|c| c.2.saturating_sub(c.1)).sum();
+    let mut out = vec![format!(
+        "[IY-F530] {} of {} cases ran past their stop decision because the SU2 processes could not be found among the children of the MPI launcher: {extra} iterations more than decided in all",
+        cases.len(),
+        results.len()
+    )];
+    out.extend(cases.iter().map(|(case, decided, ended)| format!("[IY-F530] case {case}: decided at iteration {decided}, ran to iteration {ended}")));
+    out
+}
+
 /// `error` as a [`TableFailure`] carrying `report` with the warnings the run would have ended with.
 fn table_failure(error: anyhow::Error, report: &CfdReport) -> anyhow::Error {
     let mut report = report.clone();
@@ -836,6 +860,7 @@ pub fn build_table_with_progress(
         ..Default::default()
     };
     report.warnings.extend(quality);
+    report.warnings.extend(ran_on_warnings(&results));
     if let Some(info) = &mesh.stl {
         report.base_treatment = Some(info.base_treatment.clone());
         report.warnings.extend(info.warnings.clone());

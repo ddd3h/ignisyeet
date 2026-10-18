@@ -36,9 +36,10 @@
 //!   level of an equation as the largest residual of the last 20 rows, so a residual that has just crossed the target does
 //!   not satisfy it yet; the case runs on until it does, or to the iteration limit. SU2 is then asked to finish (see
 //!   "Stopping SU2" below): it writes its restart and surface files and exits, and the case is judged on the history and the
-//!   verdict of that decision (the rows SU2 writes until it exits cannot overturn it). Target reached: `converged`,
-//!   coefficients of the last row; practically converged: accepted, `converged = false`, coefficients averaged over the last
-//!   `n / 4` rows (2 to 100).
+//!   verdict of that decision (the rows SU2 writes until it exits cannot overturn it). The decision row is the first row, since
+//!   the last look at the history (once a second), at which the rule holds ([`first_row`]). Target reached: `converged`,
+//!   coefficients of the decision row; practically converged: accepted, `converged = false`, coefficients averaged over the
+//!   last `n / 4` rows (2 to 100).
 //! * No early stop (the iteration limit, a timeout, SU2's own stop at its residual floor): the history is classified and
 //!   [`limit_outcome`] decides. A case whose status is `converged`, `unfinished`, `stalled` or `limit_cycle` is *kept*,
 //!   with that status in `done.json`: `converged = true`, coefficients of the last row, when the target was reached, the
@@ -81,13 +82,19 @@
 //! * [`RansVerdict::LimitCycle`]: density residual 2 orders below the reference and the forces oscillating within
 //!   1 % of the force scale ([`History::limit_cycle`]): accepted with the window average, `converged = false`.
 //! * [`RansVerdict::Rejected`]: a warm start is solved again cold first; then [`limit_outcome`] decides as for Euler: kept
-//!   (accepted, `converged = false`, the window average, `rans_verdict = not_converged`) or failed. A `Converged` verdict
-//!   at the end of the run (no stop decision) is kept the same way when the classification is not `converged`.
+//!   (accepted, `converged = false`, the average over the last `stable_window` rows as for a limit cycle,
+//!   `rans_verdict = not_converged`) or failed. A `Converged` verdict at the end of the run (no stop decision) is kept the same
+//!   way when the classification is not `converged`.
+//!
+//! Every end but a `Converged` one the classification confirms goes through [`limit_outcome`] ([`rans_end`]): a case classified
+//! `diverged` or `unknown` fails (IY-F119) whichever verdict ended it, a `Stalled` or `LimitCycle` one and one that a stall stop
+//! ended included, and a warm start is solved again cold first.
 //!
 //! The runner checks the verdict once a second after `min_iterations` and stops SU2 at `Stalled`, and at `Converged` once
 //! the classification of the history so far is `converged` as well ([`rans_stop`]; it stops at a stall as it is, the case
-//! ends as not converged); SU2 is asked to finish, and the case is judged on the history and verdict of that decision.
-//! Without a stop the verdict is taken at the end. Stalled and limit-cycle cases are listed as unconverged (`status = unconverged` in
+//! ends as not converged); SU2 is asked to finish, and the case is judged on the history and verdict of that decision: the
+//! first row since the last look at which the rule holds ([`first_row`]), so that the judged row does not depend on where the
+//! look fell. Without a stop the verdict is taken at the end. Stalled and limit-cycle cases are listed as unconverged (`status = unconverged` in
 //! `cfd_cases.csv`). After acceptance the wall y+ of `surface_flow.vtk` is checked: a 95th percentile above 3
 //! (resolved wall) is recorded as a warning in `done.json`.
 //!
@@ -129,11 +136,15 @@
 //! `Iterate`, `Monitor` (the history row, flushed: `CFluidIteration.cpp:412`, `COutput.cpp:211`, `:1127`), `Output` (the
 //! periodic files for `Iter > 0` and `Iter % OUTPUT_WRT_FREQ == 0`, `COutput.cpp:2056`) and the next iteration, so a history row
 //! N + 1 exists only after the files of iteration N are closed. If the SU2 processes cannot be found by name below the launcher
-//! the case is not stopped: SU2 runs to its end and the case is judged where the decision was taken (warning `IY-F530`).
-//! Whatever ended SU2, the files it left are checked before anything reads them ([`crate::outputs`]): a restart whose size is not
-//! the one its header gives, a VTK whose counts do not hold, or a CSV with too few rows is an error of the case (`IY-F124`,
-//! `IY-F125`), and a result found on disk with a cut restart file is solved again. The runner terminates a diverged solution with
-//! SIGTERM to the whole group instead (its files are not used).
+//! the case is not stopped: SU2 runs to its end and the case is judged where the decision was taken (warning `IY-F530`, said
+//! at once, kept in `done.json` and counted in `cfd_report.json`). Whatever ended SU2, the files it left are checked before
+//! anything reads them ([`crate::outputs`]): a restart whose size is not the one its header gives, a VTK whose counts do not hold,
+//! or a CSV with too few rows is an error of the case (`IY-F124`, `IY-F125`); after a stop (SU2 asked to finish, or ended by the
+//! runner) all three files have to be there, since SU2's final write creates them. A non-zero exit status after the request, or
+//! a kill after the wait ran out, is a warning (`IY-F531`). The size check cannot see a part of a restart file that was never
+//! written (MPI-IO writes every rank's part at its own offset); that is why SU2 is let to finish and not killed. A result found
+//! on disk with a cut restart file is solved again. The runner terminates a diverged solution with SIGTERM to the whole group
+//! instead (its files are not used).
 //!
 //! # Verification record
 //!
@@ -456,9 +467,11 @@ const FINISH_GRACE: Duration = Duration::from_secs(300);
 
 /// One SU2 process of a case.
 struct Solve {
-    /// `None`: the runner asked SU2 to finish (an early stop, the deadline); whether it exited cleanly does not matter, its
-    /// files are checked ([`crate::outputs`]).
+    /// `None`: the runner asked SU2 to finish (an early stop, the deadline) or ended it; then all the output files have to be
+    /// there and whole ([`crate::outputs`]) and `exit` says how SU2 ended.
     status: Option<std::process::ExitStatus>,
+    /// How SU2 ended whoever asked: `None` when the runner killed it (the wait after the request ran out, a diverged solution).
+    exit: Option<std::process::ExitStatus>,
     timed_out: bool,
     /// An early stop was asked for but the SU2 processes could not be told apart from their MPI launcher, so SU2 was left to run
     /// to its own end (the decision of the runner stands: the case is judged where it was taken).
@@ -572,7 +585,7 @@ fn solve(
             bail!("[IY-F111] interrupted");
         }
         if let Some(st) = child.0.try_wait()? {
-            return Ok(Ok(Solve { status: finishing.is_none().then_some(st), timed_out, ran_on }));
+            return Ok(Ok(Solve { status: finishing.is_none().then_some(st), exit: Some(st), timed_out, ran_on }));
         }
         if deadline.is_some_and(|d| Instant::now() > d) && finishing.is_none() {
             timed_out = true;
@@ -583,7 +596,7 @@ fn solve(
                 std::thread::sleep(Duration::from_millis(500));
                 child.kill(sys::SIGKILL);
                 let _ = child.0.wait();
-                return Ok(Ok(Solve { status: None, timed_out, ran_on }));
+                return Ok(Ok(Solve { status: None, exit: None, timed_out, ran_on }));
             }
         }
         if finishing.is_some_and(|t| t.elapsed() > FINISH_GRACE) {
@@ -592,7 +605,7 @@ fn solve(
             std::thread::sleep(Duration::from_millis(500));
             child.kill(sys::SIGKILL);
             let _ = child.0.wait();
-            return Ok(Ok(Solve { status: None, timed_out, ran_on }));
+            return Ok(Ok(Solve { status: None, exit: None, timed_out, ran_on }));
         }
         if last_poll.elapsed() >= Duration::from_secs(1) {
             last_poll = Instant::now();
@@ -609,7 +622,7 @@ fn solve(
                             while t.elapsed() < Duration::from_secs(30) && child.0.try_wait()?.is_none() {
                                 std::thread::sleep(Duration::from_millis(100));
                             }
-                            return Ok(Ok(Solve { status: None, timed_out, ran_on }));
+                            return Ok(Ok(Solve { status: None, exit: child.0.try_wait()?, timed_out, ran_on }));
                         }
                         // After the decision the rule is asked again only for a divergence; `ran_on` keeps it from asking SU2
                         // to finish a second time.
@@ -618,6 +631,19 @@ fn solve(
                                 finishing = Some(Instant::now());
                             } else {
                                 ran_on = true;
+                                // Said at once: the case now runs to its iteration limit, which can be hours.
+                                let case = dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                                eprintln!(
+                                    "{}",
+                                    crate::coded_line(
+                                        "warning",
+                                        &format!("aero.cfd: case {case}:"),
+                                        &format!(
+                                            "[IY-F530] the stop rule is met at iteration {}, but the SU2 processes cannot be found among the children of the MPI launcher; SU2 runs on to its end",
+                                            h.rows.len()
+                                        )
+                                    )
+                                );
                             }
                         }
                         StopAction::Finish => {}
@@ -914,6 +940,15 @@ pub fn euler_stop(h: &History, r: &EulerStopRule) -> Option<bool> {
     classified_converged(h, r.run).then_some(reached)
 }
 
+/// The first number of rows `n >= from` (and at least 1) of `h` for which the stop rule `rule` holds on the first `n` rows, with
+/// its result. The runner looks at the history once a second and sees the rule hold at some row count `N`; with `from` one more
+/// than the row count of the look before, in which it did not hold, this is the first row since then at which it does, so that a
+/// case is judged where the rule was first met and not where the poll happened to fall. `None` when it holds at no row of the
+/// range (it held at `N`, so this does not happen for the rules of the runner).
+pub fn first_row<T>(h: &History, from: usize, rule: impl Fn(&History) -> Option<T>) -> Option<(usize, T)> {
+    (from.max(1)..=h.rows.len()).find_map(|n| rule(&h.prefix(n)).map(|v| (n, v)))
+}
+
 /// What becomes of a case that ended without an early stop (the iteration limit, a timeout, SU2's own stop at its residual
 /// floor), from the classification of its history: `Ok` keeps it with that status (a `converged`, `stalled`, `limit_cycle`
 /// or `unfinished` case has coefficients that the table can use and the quality map flags), `Err(reason)` fails it (a
@@ -924,6 +959,63 @@ pub fn limit_outcome(c: &Classification) -> std::result::Result<(), String> {
         Status::Converged | Status::Unfinished | Status::Stalled | Status::LimitCycle => Ok(()),
         Status::Diverged => Err(format!("classified diverged: {}", c.reason)),
         Status::Unknown => Err(format!("classified unknown, the history cannot be judged: {}", c.reason)),
+    }
+}
+
+/// How a RANS case ends, from its verdict and the classification of the history it is judged on.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RansEnd {
+    /// The verdict is `Converged` and the classification agrees (a stop on that verdict is made only when it does).
+    Converged,
+    /// The verdict is `LimitCycle`: accepted with the window average, listed as unconverged.
+    LimitCycle,
+    /// The verdict is `Stalled` (the text says how): accepted with the average of both windows, listed as unconverged.
+    Stalled(String),
+    /// Kept without meeting the acceptance rule: the verdict is `Rejected`, or `Converged` without the classification agreeing
+    /// ([`limit_outcome`] keeps it). The text says why.
+    Kept(String),
+    /// Whatever the verdict says, the classification is `diverged` or `unknown` ([`limit_outcome`]): the coefficients are not
+    /// usable and the case fails. The text gives the verdict and the classification.
+    Unusable(String),
+}
+
+/// What the `verdict` of a RANS case and the classification `class` of the history make of it. `stopped`: the runner stopped the
+/// case on a decision (a stop on a `Converged` verdict is made only when the classification is `converged`; a stall stop keeps its
+/// rule). Every outcome but a confirmed `Converged` goes through [`limit_outcome`], so a case classified `diverged` is never kept,
+/// whichever verdict ended it.
+pub fn rans_end(verdict: RansVerdict, stopped: bool, class: &Classification) -> RansEnd {
+    if matches!(verdict, RansVerdict::Converged) && (stopped || class.status == Status::Converged) {
+        return RansEnd::Converged;
+    }
+    let why = match &verdict {
+        RansVerdict::Rejected(why) | RansVerdict::Stalled(why) => why.clone(),
+        RansVerdict::LimitCycle => "the forces oscillate within the limit-cycle tolerance".to_string(),
+        RansVerdict::Converged => "the acceptance rule says converged, the classification does not".to_string(),
+    };
+    if let Err(c) = limit_outcome(class) {
+        return RansEnd::Unusable(format!("{why}; {c}"));
+    }
+    match verdict {
+        RansVerdict::Converged | RansVerdict::Rejected(_) => RansEnd::Kept(why),
+        RansVerdict::LimitCycle => RansEnd::LimitCycle,
+        RansVerdict::Stalled(why) => RansEnd::Stalled(why),
+    }
+}
+
+/// Warning of a run that the runner asked to finish (or ended) when SU2 did not exit cleanly after it: its output files are
+/// checked and whole, but a non-zero status or a kill says something went wrong at the end. `None` for a run that ended by itself.
+fn finish_warning(run: &Solve) -> Option<String> {
+    if run.status.is_some() {
+        return None;
+    }
+    match run.exit {
+        Some(st) if st.success() => None,
+        Some(st) => Some(format!("[IY-F531] SU2 exited with {st} after it was asked to finish; its output files passed the checks")),
+        None => Some(format!(
+            "[IY-F531] SU2 was killed: it did not exit within {} s of the request to finish (or the time limit was reached without a process to ask); \
+             its output files passed the checks, which cannot see a part of a restart file that was never written",
+            FINISH_GRACE.as_secs()
+        )),
     }
 }
 
@@ -1145,15 +1237,25 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
     let decision: std::cell::Cell<Option<(usize, bool)>> = std::cell::Cell::new(None);
     let rule =
         EulerStopRule { window: setup.opt.stable_window, min_iterations: setup.opt.min_iterations, minval, kind, length_ratio: ratio, budget, run: &run_of };
-    let stop = |h: &History| match euler_stop(h, &rule) {
-        Some(reached) => {
-            // The first decision stands, also when SU2 cannot be asked to finish and runs on.
-            if decision.get().is_none() {
-                decision.set(Some((h.rows.len(), reached)));
-            }
-            StopAction::Finish
+    // Row count of the last look at the history, in which the rule did not hold.
+    let looked = std::cell::Cell::new(0usize);
+    let stop = |h: &History| {
+        // The first decision stands, also when SU2 cannot be asked to finish and runs on.
+        if decision.get().is_some() {
+            return StopAction::Finish;
         }
-        None => StopAction::Continue,
+        match euler_stop(h, &rule) {
+            Some(reached) => {
+                // judged at the first row since the last look at which the rule holds, not at the row of this look
+                let (rows, reached) = first_row(h, looked.get() + 1, |p| euler_stop(p, &rule)).unwrap_or((h.rows.len(), reached));
+                decision.set(Some((rows, reached)));
+                StopAction::Finish
+            }
+            None => {
+                looked.set(h.rows.len());
+                StopAction::Continue
+            }
+        }
     };
     let cfg = su2_config_case(setup.opt, &spec, &setup.dims, &setup.atm, &files);
     let run = match solve(setup, i, &dir, ("case.cfg", "su2.log", "history.csv"), &cfg, deadline, &stop, tx)? {
@@ -1169,7 +1271,7 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
     }
     note_multigrid(setup.opt, &log);
     // The files SU2 left are those of a write that was finished: a stop that cut one is an error of the case, not data.
-    if let Err(e) = crate::outputs::check_case_outputs(&dir) {
+    if let Err(e) = crate::outputs::check_case_outputs(&dir, run.status.is_none()) {
         return Ok(fail(e));
     }
     let h = match History::read(&dir.join("history.csv")) {
@@ -1206,6 +1308,7 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
     // is kept is accepted with its coefficients averaged over the last rows.
     let converged = reached && settled && class.status == Status::Converged;
     let mut warnings = Vec::new();
+    warnings.extend(finish_warning(&run));
     if run.ran_on {
         warnings.push(ran_on_warning(n, full.rows.len()));
     }
@@ -1334,7 +1437,7 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
                     return Ok(fail(format!("[IY-F116] the first-order startup wrote no {STARTUP_RESTART}")));
                 }
                 // The second-order stage starts from it: a restart that was cut is an error, not a start.
-                if let Err(e) = crate::outputs::check_outputs(&dir, STARTUP_RESTART) {
+                if let Err(e) = crate::outputs::check_outputs(&dir, STARTUP_RESTART, false) {
                     return Ok(fail(e));
                 }
                 startup = Some(r);
@@ -1366,17 +1469,27 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             cold: &cold,
             run: &run_of,
         };
+        // Row count of the last look at the history, in which the rule did not hold.
+        let looked = std::cell::Cell::new(0usize);
         let stop = |h: &History| {
             if h.rans_divergence().is_some() {
                 return StopAction::Now;
             }
+            // The first decision stands, also when SU2 cannot be asked to finish and runs on.
+            if decision.borrow().is_some() {
+                return StopAction::Finish;
+            }
             match rans_stop(h, &rule) {
                 Some(v) => {
-                    // The first decision stands, also when SU2 cannot be asked to finish and runs on.
-                    decision.borrow_mut().get_or_insert((h.rows.len(), v));
+                    // judged at the first row since the last look at which the rule holds, not at the row of this look
+                    let first = first_row(h, looked.get() + 1, |p| rans_stop(p, &rule)).unwrap_or((h.rows.len(), v));
+                    *decision.borrow_mut() = Some(first);
                     StopAction::Finish
                 }
-                None => StopAction::Continue,
+                None => {
+                    looked.set(h.rows.len());
+                    StopAction::Continue
+                }
             }
         };
         let run = match solve(setup, i, &dir, ("case.cfg", "su2.log", "history.csv"), &cfg, deadline, &stop, tx)? {
@@ -1421,7 +1534,7 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
         }
         note_multigrid(opt, &log);
         // The files SU2 left are those of a write that was finished: a stop that cut one is an error of the case, not data.
-        if let Err(e) = crate::outputs::check_case_outputs(&dir) {
+        if let Err(e) = crate::outputs::check_case_outputs(&dir, run.status.is_none()) {
             return Ok(fail(e));
         }
         let full = match History::read(&dir.join("history.csv")) {
@@ -1437,41 +1550,29 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
         let class = classify(&h, h.rows.len(), &Run { reference: rans_levels(&cold, reference, &h), ..run_of.clone() }, &Criteria::default());
         let ended = if run.timed_out {
             "timeout"
+        } else if stopped {
+            "early stop"
         } else if h.rows.len() >= opt.iterations {
             "iteration limit"
         } else {
             "SU2 convergence stop"
         };
-        let mut stalled: Option<String> = None;
-        // Kept without meeting the acceptance rule: the end of the run, and the classification of the history decides
-        // ([`limit_outcome`]) where the verdict is `Rejected`, or `Converged` without the classification agreeing.
-        let mut kept: Option<String> = None;
-        let limit_cycle = match verdict {
-            RansVerdict::Converged if stopped || class.status == Status::Converged => false,
-            RansVerdict::Converged => {
-                kept = Some("the acceptance rule says converged, the classification does not".into());
-                false
-            }
-            RansVerdict::LimitCycle => true,
-            RansVerdict::Stalled(why) => {
-                stalled = Some(why);
-                true
-            }
-            RansVerdict::Rejected(why) => {
-                if is_warm && !run.timed_out {
-                    retry(why, &mut notes);
-                    continue;
-                }
-                kept = Some(why);
-                false
-            }
-        };
-        if let Some(why) = &kept {
-            if let Err(c) = limit_outcome(&class) {
-                return Ok(fail(format!("[IY-F119] not converged ({ended}): {why}; {c}")));
-            }
+        // What the verdict and the classification make of the case ([`rans_end`]): a classification of `diverged` or `unknown`
+        // fails it whatever the verdict (a warm start is solved again cold first, as when its verdict is `Rejected`).
+        let rejected = matches!(verdict, RansVerdict::Rejected(_));
+        let end = rans_end(verdict, stopped, &class);
+        if is_warm && !run.timed_out && (rejected || matches!(end, RansEnd::Unusable(_))) {
+            let (RansEnd::Kept(why) | RansEnd::Unusable(why)) = end else { unreachable!("a rejected verdict is kept or unusable") };
+            retry(why, &mut notes);
+            continue;
         }
-        let kept = kept.is_some();
+        let (limit_cycle, stalled, kept) = match end {
+            RansEnd::Converged => (false, None, false),
+            RansEnd::LimitCycle => (true, None, false),
+            RansEnd::Stalled(why) => (true, Some(why), false),
+            RansEnd::Kept(_) => (false, None, true),
+            RansEnd::Unusable(why) => return Ok(fail(format!("[IY-F119] not converged ({ended}): {why}"))),
+        };
         // Stalled: averaged over both windows of the check.
         let avg = if stalled.is_some() { (2 * window).min(h.rows.len()) } else { window };
         let (s, coeffs, coeffs6, axial) = match coefficients_from_history(setup, &spec, &h, if limit_cycle || kept { avg } else { 1 }) {
@@ -1479,6 +1580,7 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             Err(e) => return Ok(fail(e)),
         };
         let mut warnings = notes.clone();
+        warnings.extend(finish_warning(&run));
         if run.ran_on {
             warnings.push(ran_on_warning(h.rows.len(), full.rows.len()));
         }
@@ -1821,7 +1923,7 @@ write_files() {
   sleep $2
   printf '1\t1\t1\t' >> surface_flow.vtk
   [ -n "$3" ] && printf '\nSCALARS Y_Plus double 1\nLOOKUP_TABLE default\n%s\t%s\t0.1\t' $3 $3 >> surface_flow.vtk
-  case "$mode" in cutrestart) head -c 40 $rf > cut.part; mv cut.part $rf;; cutvtk) head -c 150 surface_flow.vtk > cut.part; mv cut.part surface_flow.vtk;; cutcsv) head -c 30 surface_flow.csv > cut.part; mv cut.part surface_flow.csv;; esac
+  case "$mode" in cutrestart) head -c 40 $rf > cut.part; mv cut.part $rf;; cutvtk) head -c 150 surface_flow.vtk > cut.part; mv cut.part surface_flow.vtk;; cutcsv) head -c 30 surface_flow.csv > cut.part; mv cut.part surface_flow.csv;; lostcsv) rm -f surface_flow.csv;; esac
 }
 "#;
 
@@ -1847,10 +1949,11 @@ echo "$mach $aoa $restart" >> "$(dirname "$0")/calls"
 echo "mock su2 $mode"
 [ "$mode" = fail ] && { echo "boom" >&2; exit 1; }
 #FILES#
-case "$mode" in slow|trend|trendlimit|writeslow) live=1;; *) live=0;; esac
+case "$mode" in slow|trend|trendlimit|writeslow|lostcsv|badexit) live=1;; *) live=0;; esac
 if [ $live = 1 ]; then
   stop=0; trap 'stop=1' TERM
   pause=0; [ "$mode" = writeslow ] && pause=1
+  ec=0; [ "$mode" = badexit ] && ec=3
   sol=$(grep '^SOLUTION_FILENAME' $cfg | cut -d' ' -f2)
   [ -n "$sol" ] && { [ -f "$sol" ] && echo "$mach $aoa $sol $(cat $(dirname $sol)/restart.iter)" || echo "$mach $aoa $sol missing"; } >> "$(dirname "$0")/solutions"
   freq=$(grep '^OUTPUT_WRT_FREQ' $cfg | cut -d' ' -f2)
@@ -1861,7 +1964,7 @@ if [ $live = 1 ]; then
   iters=$(grep '^ITER' $cfg | cut -d' ' -f2); [ $iters -gt 1000 ] && iters=1000
   i=0
   while [ $i -lt $iters ]; do
-    if [ "$mode" = slow ]; then
+    if [ "$mode" = slow ] || [ "$mode" = lostcsv ] || [ "$mode" = badexit ]; then
       r=$((100 + 2 * i))
       printf '%d,-%d.%02d,0.3,%s,%s\n' $i $((r / 100)) $((r % 100)) $fz $my >> history.csv
     else
@@ -1873,7 +1976,7 @@ if [ $live = 1 ]; then
       printf '%d,-%d.%02d,0.3,%d.%09d,-0.32\n' $i $((r / 100)) $((r % 100)) $((c / 1000000000)) $((c % 1000000000)) >> history.csv
     fi
     [ $i -gt 0 ] && [ $(( i % freq )) -eq 0 ] && write_files 1 0 "" $i
-    [ $stop = 1 ] && { write_files 1 $pause "" $i; exit 0; }
+    [ $stop = 1 ] && { write_files 1 $pause "" $i; exit $ec; }
     sleep 0.005
     i=$((i+1))
   done
@@ -2281,7 +2384,9 @@ exit 0
     }
     /// Mock SU2 for RANS: startup stage (`CONV_FILENAME= history_startup`) with peaks rho -1, nu -4; final stage
     /// cold from -2 / -5 (or a limit cycle, or weak: falling 0.03 orders per row, short of the 2 orders), warm from -4.5 /
-    /// -6.5. Modes: ok | cycle | weak | warmfail | thick (y+ 4) |
+    /// -6.5. Modes: ok | cycle | weak | cycle_div (a limit cycle of the forces whose SA residual climbs back over the cold peak: the
+    /// classification is diverged) | stall_div (the same with a stalled density) | warmdiv (the warm stages only) |
+    /// warmfail | thick (y+ 4) |
     /// sdiverge / sabort (the startup diverges unless conservative; sabort ends like SU2's own "Residual > 10^20"
     /// abort) | sdiverge2 (the startup always diverges) |
     /// diverge (the cold second-order stage diverges unless conservative) | diverge2 (always) | kill9 (SIGKILL in
@@ -2314,9 +2419,14 @@ case "$mode" in markers*) mk=1;; *) mk=0;; esac
 # never judges a part of it: the outcome does not depend on the timing (as with a real run, whose early stop the
 # slow mode tests).
 hf=$conv.csv.part; [ "$mode" = slow ] && [ "$conv" = history ] && hf=$conv.csv
-case "$mode" in cycle|markers_cycle) cyc=1;; *) cyc=0;; esac
+case "$mode" in cycle|markers_cycle|cycle_div) cyc=1;; *) cyc=0;; esac
+# cycle_div / stall_div (cold) and warmdiv (warm): the verdict is a limit cycle / a stall, and the classification is diverged
+divp=0; case "$mode$warm" in cycle_div0|stall_div0|warmdiv1) divp=1;; esac
 if [ $mk = 1 ]; then echo '"Inner_Iter","rms[Rho]","rms[nu]","CFx","CFz","CMy","CFx(wall)","CFx(base)"' > $hf
-else echo '"Inner_Iter","rms[Rho]","rms[nu]","CFx","CFz","CMy"' > $hf; fi
+else
+  xh=""; [ $divp = 1 ] && [ "$conv" = history ] && xh=',"rms[RhoE]"'
+  echo '"Inner_Iter","rms[Rho]","rms[nu]","CFx","CFz","CMy"'"$xh" > $hf
+fi
 n=40; [ "$mode" = slow ] && [ "$conv" = history ] && n=400
 i=0
 while [ $i -lt $n ]; do
@@ -2329,6 +2439,14 @@ while [ $i -lt $n ]; do
   if [ "$conv" = history ] && [ $warm = 0 ] && [ $i -ge 20 ] && { [ "$mode" = diverge2 ] || { [ "$mode" = diverge ] && [ $cons = 0 ]; }; }; then
     nu=$(echo "-9.0 + 0.5*($i - 20)" | bc -l)
   fi
+  # Classified diverged, which the runner's own divergence rule (the density and SA residuals, the forces) does not see: the energy
+  # residual falls to -6.5 at row 25 and climbs back to -0.9, far above the level it needs
+  xv=""
+  if [ "$conv" = history ] && [ $divp = 1 ]; then
+    if [ $i -lt 25 ]; then e=$(echo "-2.0 - 0.18*$i" | bc -l); else e=$(echo "-6.5 + 0.4*($i - 25)" | bc -l); fi
+    xv=",$e"
+    [ "$mode" = stall_div ] && r=-2.0
+  fi
   # startup divergence: the SA residual climbs (sample rocket at M 2 on the 8 mm mesh); "abort" ends like SU2 itself
   if [ "$conv" = history_startup ] && [ $i -ge 20 ] && { [ "$mode" = sdiverge2 ] || { [ "$mode" = sdiverge ] && [ $cons = 0 ]; } || { [ "$mode" = sabort ] && [ $cons = 0 ]; }; }; then
     nu=$(echo "-6.0 + 0.5*($i - 20)" | bc -l)
@@ -2337,7 +2455,7 @@ while [ $i -lt $n ]; do
     fi
   fi
   fx=0.3; fz=$(echo "$aoa * 0.05" | bc -l); my=$(echo "0 - $aoa * 0.08" | bc -l)
-  if [ "$mode" = cycle ] && [ "$conv" = history ] && [ $warm = 0 ]; then par=$((i % 2)); fx=$(echo "0.3 + $par * 0.002" | bc -l); fi
+  if [ "$conv" = history ] && { { [ "$mode" = cycle ] && [ $warm = 0 ]; } || [ "$mode" = cycle_div ] || [ "$mode$warm" = warmdiv1 ]; }; then par=$((i % 2)); fx=$(echo "0.3 + $par * 0.002" | bc -l); fi
   if [ $mk = 1 ]; then
     # wall 0.2 (drifting 1e-6 per row, 0.002 apart in the cycle), base 0.1 + 0.05 for the total
     wx=$(echo "0.2 + $i * 0.000001" | bc -l); bx=0.1
@@ -2345,7 +2463,7 @@ while [ $i -lt $n ]; do
     fx=$(echo "$wx + $bx" | bc -l)
     echo "$i,$r,$nu,$fx,$fz,$my,$wx,$bx" >> $hf
   else
-    echo "$i,$r,$nu,$fx,$fz,$my" >> $hf
+    echo "$i,$r,$nu,$fx,$fz,$my$xv" >> $hf
   fi
   if [ "$mode" = slow ] && [ "$conv" = history ]; then
     # periodic output (OUTPUT_WRT_FREQ) after the history row of the iteration, then the next iteration
@@ -2614,6 +2732,83 @@ exit 0
         assert_eq!((col(2, "status").as_str(), col(2, "rans_verdict").as_str()), ("converged", "converged"));
         // The quality map takes the status of the kept case.
         assert_eq!(crate::quality::raw_cases(&out)[0].status, aero::quality::Convergence::Unfinished);
+    }
+
+    #[test]
+    fn a_rans_case_classified_diverged_is_never_kept_whichever_verdict_ended_it() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // The forces of the cold cases oscillate (verdict `LimitCycle`) or the density stalls (`Stalled`) while the SA residual
+        // climbs back over the peak of the cold start, 2.4 orders above its minimum: short of the 3 orders that end a run as
+        // diverged, so the runner sees nothing, and the classification is `diverged`.
+        for (mode, verdict) in [("cycle_div", "limit cycle"), ("stall_div", "stall")] {
+            let mut e = env_rans(&format!("rans_{mode}"), mode);
+            e.opt.machs = vec![0.5];
+            e.opt.alphas_deg = vec![0.0, 4.0];
+            let out = run_all(&e.setup(), &|_| {}).unwrap();
+            assert!(out.iter().all(|o| o.result.is_none()), "{mode}: {:?}", out.iter().map(|o| o.result.is_some()).collect::<Vec<_>>());
+            for o in &out {
+                let msg = o.error.as_ref().unwrap();
+                assert!(msg.starts_with("[IY-F119] not converged (SU2 convergence stop)") && msg.contains("classified diverged"), "{mode}: {msg}");
+                assert!(!done_path(&e, o).exists(), "{mode}: a failed case has no done.json");
+                let rec = crate::case::read_failed(&o.spec.dir(&e.dir.join("work"))).unwrap();
+                assert_eq!(rec.convergence.status, Status::Diverged, "{mode}: {}", rec.convergence.reason);
+            }
+            // The verdict the runner reached on the history was what the mode says: the case would have been accepted before.
+            let dir = out[0].spec.dir(&e.dir.join("work"));
+            let h = History::read(&dir.join("history.csv")).unwrap();
+            let v = rans_verdict(&h, ResidualPeak { rho: -1.0, nu: -4.0 }, 10, StabilityKind::Pitch, length_ratio(&e.setup(), 0.5), 100);
+            assert!(
+                h.rans_divergence().is_none() && matches!((verdict, &v), ("limit cycle", RansVerdict::LimitCycle) | ("stall", RansVerdict::Stalled(_))),
+                "{mode}: {v:?}"
+            );
+            let raw = crate::quality::raw_cases(&out);
+            assert!(raw.iter().all(|c| !c.has_result && c.status == aero::quality::Convergence::Diverged), "{mode}: {raw:?}");
+        }
+    }
+
+    #[test]
+    fn a_warm_start_whose_history_is_classified_diverged_is_solved_again_cold() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut e = env_rans("rans_warmdiv", "warmdiv");
+        e.opt.machs = vec![0.5];
+        e.opt.alphas_deg = vec![0.0, 4.0];
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        // alpha = 0 is cold and converges; alpha = 4 starts from it, is classified diverged (a limit cycle by verdict), and is solved
+        // again from the freestream, where it converges.
+        let r = out[1].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[1].error));
+        assert!(r.converged && !out[1].warm, "{r:?}");
+        assert!(r.warnings.iter().any(|w| w.starts_with("[IY-F525]") && w.contains("classified diverged")), "{:?}", r.warnings);
+        assert_eq!(e.calls().len(), 2 + 1 + 2, "{:?}", e.calls());
+        assert_converged_means_classified(&out);
+    }
+
+    #[test]
+    fn the_end_of_a_rans_case_is_decided_by_the_classification_before_the_verdict_keeps_its_flags() {
+        let class = |status| Classification { status, reason: "why".into(), ..Default::default() };
+        let (conv, unfin, stalled, diverged, unknown) =
+            (class(Status::Converged), class(Status::Unfinished), class(Status::Stalled), class(Status::Diverged), class(Status::Unknown));
+        // confirmed, or stopped on it
+        assert_eq!(rans_end(RansVerdict::Converged, false, &conv), RansEnd::Converged);
+        assert_eq!(rans_end(RansVerdict::Converged, true, &conv), RansEnd::Converged);
+        // a `Converged` verdict at the end of a run that the classification does not confirm is kept, or failed
+        assert!(matches!(rans_end(RansVerdict::Converged, false, &stalled), RansEnd::Kept(_)));
+        assert!(matches!(rans_end(RansVerdict::Converged, false, &diverged), RansEnd::Unusable(_)));
+        // a limit cycle and a stall keep their flags unless the classification is diverged or unknown, after a stop as well
+        assert_eq!(rans_end(RansVerdict::LimitCycle, false, &unfin), RansEnd::LimitCycle);
+        assert_eq!(rans_end(RansVerdict::LimitCycle, false, &stalled), RansEnd::LimitCycle);
+        assert_eq!(rans_end(RansVerdict::Stalled("s".into()), true, &unfin), RansEnd::Stalled("s".into()));
+        for verdict in [RansVerdict::LimitCycle, RansVerdict::Stalled("s".into()), RansVerdict::Rejected("r".into()), RansVerdict::Converged] {
+            for (stopped, c) in [(false, &diverged), (true, &diverged), (false, &unknown), (true, &unknown)] {
+                // (a stop on a `Converged` verdict is made only when the classification is converged: it does not occur)
+                if stopped && verdict == RansVerdict::Converged {
+                    continue;
+                }
+                let end = rans_end(verdict.clone(), stopped, c);
+                assert!(matches!(&end, RansEnd::Unusable(w) if w.contains("classified")), "{verdict:?} stopped {stopped} {:?}: {end:?}", c.status);
+            }
+        }
+        // a rejected verdict is kept by any status the table can use
+        assert_eq!(rans_end(RansVerdict::Rejected("r".into()), false, &unfin), RansEnd::Kept("r".into()));
     }
 
     fn sample_model() -> aero::AeroModel {
@@ -2973,6 +3168,14 @@ exit 0
         let status = |n: usize| classify(&h, n, &run, &Criteria::default()).status;
         assert_eq!(status(now), Status::Converged);
         assert_ne!(status(now - 1), Status::Converged);
+        // The runner sees the rule hold at the row count of a look and judges the case at the first row since the look before: the
+        // same row, whether the look was one row or many rows after it.
+        for look in [now, now + 1, now + 30, h.rows.len()] {
+            let seen = h.prefix(look);
+            assert_eq!(first_row(&seen, 1, |p| euler_stop(p, &rule)), Some((now, true)), "look at {look}");
+            assert_eq!(first_row(&seen, now - 10, |p| euler_stop(p, &rule)), Some((now, true)), "look at {look}");
+        }
+        assert_eq!(first_row(&h.prefix(now - 1), 1, |p| euler_stop(p, &rule)), None);
         // An equation that never drops enough keeps the case running to the limit, whatever the density does.
         let stuck = levels_hist(300, |i| (-1.0 - 0.1 * i as f64).max(-12.0), |i| (-1.0 - 0.1 * i as f64).max(-2.5), None);
         assert!(first_rows(&stuck, 20, |p| euler_stop_candidate(p, &rule)).is_some());
@@ -3004,12 +3207,19 @@ exit 0
         let lagging = levels_hist(200, rho, |i| (-1.0 - 0.1 * i as f64).max(-2.0), Some(&nu));
         assert!(matches!(first_rows(&lagging, 40, |p| rans_stop_candidate(p, &rule)), Some((_, RansVerdict::Converged))));
         assert!(first_rows(&lagging, 40, |p| rans_stop(p, &rule)).is_none());
-        // The y-momentum drops the 2 orders at row 40 and the largest of its last 20 rows at row 60 or so: the stop comes then.
-        let good = levels_hist(200, rho, |i| (-1.0 - 0.1 * i as f64).max(-4.0), Some(&nu));
+        // The y-momentum falls 0.025 orders per row: it is 2 orders down at row 80, and the largest of its last 20 rows is 2 orders
+        // down at row 100. The verdict is `Converged` from the minimum number of iterations on; the stop comes 60 rows later.
+        let good = levels_hist(200, rho, |i| (-1.0 - 0.025 * i as f64).max(-4.0), Some(&nu));
         let (before, _) = first_rows(&good, 40, |p| rans_stop_candidate(p, &rule)).unwrap();
         let (now, v) = first_rows(&good, 40, |p| rans_stop(p, &rule)).unwrap();
         assert_eq!(v, RansVerdict::Converged);
-        assert!(now >= before, "candidate at {before}, stop at {now}");
+        assert!(before <= 60 && now >= 100 && now > before + 30, "candidate at {before}, stop at {now}");
+        // the row at which the stop comes is the first at which the classification is converged
+        let run_at = |p: &History| Run { reference: rans_levels(&cold, reference, p), ..run.clone() };
+        let status = |n: usize| classify(&good.prefix(n), n, &run_at(&good.prefix(n)), &Criteria::default()).status;
+        assert_eq!(status(now), Status::Converged);
+        assert_ne!(status(now - 1), Status::Converged);
+        assert_eq!(first_row(&good, before, |p| rans_stop(p, &rule)), Some((now, RansVerdict::Converged)));
         // A stalled residual stops the case as before, whatever the classification says.
         let stalled = {
             let mut t = String::from("\"Inner_Iter\",\"rms[Rho]\",\"rms[nu]\",\"CFx\",\"CFz\",\"CMy\"\n");
@@ -3038,8 +3248,11 @@ exit 0
         let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
         assert!(r.converged && r.warnings.is_empty(), "{r:?}");
         assert_converged_means_classified(&out);
+        // The mock writes its 80 converged rows at once, so the first look sees all of them; the case is judged at the first row at
+        // which the stop rule holds (60: `stable_window` rows, the target long reached, the classification converged), not at
+        // the 80 rows of the look and not at the 100 rows SU2 has written when it ends.
         assert!(
-            (r.coeffs.cn - 0.2).abs() < 1e-9 && r.iterations == 100 && r.residual_last == Some(-17.9),
+            (r.coeffs.cn - 0.2).abs() < 1e-9 && r.iterations == 100 && r.convergence.rows_judged == 60 && r.residual_last == Some(-15.9),
             "residual_last is the residual at the judged row, not of the rows written after the stop: {r:?}"
         );
     }
@@ -3126,7 +3339,7 @@ exit $?
             let r = o.result.as_ref().unwrap_or_else(|| panic!("{:?}", o.error));
             assert!(r.convergence.status == Status::Converged && !r.warnings.iter().any(|w| w.contains("IY-F530")), "{r:?}");
             let dir = o.spec.dir(&e.dir.join("work"));
-            assert_eq!(crate::outputs::check_case_outputs(&dir), Ok(()));
+            assert_eq!(crate::outputs::check_case_outputs(&dir, false), Ok(()));
             assert_eq!(written_iteration(&dir) + 1, History::read(&dir.join("history.csv")).unwrap().rows.len());
         }
         // (the log of the launcher has no abort)
@@ -3150,7 +3363,7 @@ exit $?
         assert_eq!(r.iterations, 1000, "SU2 ran to the end of its history: {r:?}");
         assert!(r.convergence.rows_judged < 1000 && r.convergence.status == Status::Converged, "{} rows judged", r.convergence.rows_judged);
         assert!(r.warnings.iter().any(|w| w.starts_with("[IY-F530]") && w.contains("ran on to iteration 1000")), "{:?}", r.warnings);
-        assert_eq!(crate::outputs::check_case_outputs(&out[0].spec.dir(&e.dir.join("work"))), Ok(()));
+        assert_eq!(crate::outputs::check_case_outputs(&out[0].spec.dir(&e.dir.join("work")), false), Ok(()));
     }
 
     #[test]
@@ -3171,6 +3384,33 @@ exit $?
         }
         // The same run with whole files: all converged.
         let e = env("cut_none", "ok");
+        assert!(run_all(&e.setup(), &|_| {}).unwrap().iter().all(|o| o.result.is_some()));
+    }
+
+    #[test]
+    fn after_a_stop_every_output_file_has_to_be_there_and_a_bad_exit_status_is_reported() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let early = |name: &str, mode: &str| {
+            let mut e = env(name, mode);
+            e.opt.machs = vec![0.5];
+            e.opt.alphas_deg = vec![0.0];
+            e.opt.iterations = 1000;
+            e.opt.convergence = 1e-30; // only the early stop ends the run
+            e
+        };
+        // SU2's final write loses the surface table (between the deletion of the old file and the creation of the new one): the
+        // run was stopped, so every file is required, and the case fails on the missing one.
+        let e = early("lostcsv", "lostcsv");
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let msg = out[0].error.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].result));
+        assert!(msg.starts_with("[IY-F125] surface_flow.csv is missing"), "{msg}");
+        // SU2 exits with 3 after it was asked to finish, its files whole: the case is kept, with the status in a warning.
+        let e = early("badexit", "badexit");
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
+        assert!(r.warnings.iter().any(|w| w.starts_with("[IY-F531] SU2 exited with") && w.contains("3") && w.contains("asked to finish")), "{:?}", r.warnings);
+        // A run that ended by itself, files missing or not, is not required to have them (the callers that need one ask for it).
+        let e = env("lostcsv_own", "ok");
         assert!(run_all(&e.setup(), &|_| {}).unwrap().iter().all(|o| o.result.is_some()));
     }
 
@@ -3223,7 +3463,7 @@ exit $?
         assert!(!r.converged && r.iterations < 1000, "{r:?}");
         assert!(r.warnings.iter().any(|w| w.starts_with("[IY-F529]") && w.contains("(timeout)")), "{:?}", r.warnings);
         let dir = out[0].spec.dir(&e.dir.join("work"));
-        assert_eq!(crate::outputs::check_case_outputs(&dir), Ok(()));
+        assert_eq!(crate::outputs::check_case_outputs(&dir, false), Ok(()));
         assert_eq!(written_iteration(&dir) + 1, History::read(&dir.join("history.csv")).unwrap().rows.len());
     }
 
@@ -3278,7 +3518,7 @@ exit $?
         let written = written_iteration(&dir);
         assert_eq!(written + 1, rows, "the surface file is of the last row");
         assert!(r.convergence.rows_judged > e.opt.min_iterations && r.convergence.rows_judged < rows, "{} judged of {rows}", r.convergence.rows_judged);
-        assert_eq!(crate::outputs::check_case_outputs(&dir), Ok(()));
+        assert_eq!(crate::outputs::check_case_outputs(&dir, false), Ok(()));
     }
 
     #[test]
@@ -3310,7 +3550,7 @@ exit $?
         for o in &out {
             let dir = o.spec.dir(&e.dir.join("work"));
             assert_eq!(written_iteration(&dir) + 1, History::read(&dir.join("history.csv")).unwrap().rows.len());
-            assert_eq!(crate::outputs::check_case_outputs(&dir), Ok(()));
+            assert_eq!(crate::outputs::check_case_outputs(&dir, false), Ok(()));
         }
     }
 

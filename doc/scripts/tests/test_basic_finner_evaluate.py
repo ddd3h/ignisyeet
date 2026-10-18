@@ -588,6 +588,17 @@ def test_rans_cx0_parts_come_from_the_axial_breakdown(tmp_path):
         assert got[(2.375, "CX0_cfd")].model == pytest.approx(cfd) and got[(2.375, "CX0_empirical")].model == pytest.approx(emp)
 
 
+def test_a_general_table_beside_the_cases_is_not_read_for_ca_off(tmp_path):
+    """A general table (cx_off, beta_deg) has no ca_off: the cases and the axial breakdown still give CX0."""
+    rows = [case_row(mach=2.375, alpha_deg=0, status="converged", cn_raw=0.0, ca_cfd=0.30, nose_moment_raw=0.0)]
+    cases = write_cases(tmp_path, rows, {"alpha_mode": "single", "axial_breakdown": [breakdown(2.375, False)]})
+    (tmp_path / "aero_table.csv").write_text("mach,alpha_deg,beta_deg,cx_on,cx_off,cy,cz,cl,cm,cn\n2.375,0,0,-0.4,-0.4,0,0,0,0,0\n")
+    src = ev.CfdCasesSource(cases, P)
+    assert src.table == {}
+    c = src.data(2.375).cx0
+    assert c.total == pytest.approx(0.30 + 0.19 + 0.04 + 0.004)
+
+
 def test_rans_base_from_cfd_without_a_base_marker_takes_the_monitored_total(tmp_path):
     # the runner writes wall + base (or, without the base column, the monitored total that holds the base) as ca_cfd
     rows = [case_row(mach=2.375, alpha_deg=0, status="converged", cn_raw=0.0, ca_cfd=0.85, nose_moment_raw=0.0)]

@@ -248,7 +248,8 @@ class CfdCasesSource(Source):
         if tab.exists():
             self.companions.append(tab)
             for r in read_csv(tab):
-                if float(r["alpha_deg"]) == 0 and self.relevant(float(r["mach"])):
+                # a general table (cx_off, beta) has no ca_off: CX0 then comes from the axial_breakdown of the report
+                if "ca_off" in r and float(r["alpha_deg"]) == 0 and self.relevant(float(r["mach"])):
                     self.table[float(r["mach"])] = float(r["ca_off"]) * self.k
         self.by_mach = {}
         for r in read_csv(self.path):

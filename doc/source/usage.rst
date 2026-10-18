@@ -935,7 +935,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - ``truncate_sigma``
      - 標準正規乱数を切る範囲（``dispersion.monte_carlo.truncate_sigma`` の値。切らないときは ``null``。:ref:`sec-mc`）
    * - ``aero_uncertainty``
-     - 空力のばらつきの出どころ。``mode`` は ``"scalar"``\ （``cn_scale`` と ``ca_scale`` の値を併せて書く）か ``"table"``。``"table"`` では、読んだファイル ``file``、その内容のハッシュ ``hash``、マッハ数ごとの標準偏差の行 ``sigma``\ （``mach``、``cn_rel``、``ca_rel``、``xcp_abs``、``source``）、マッハ数の間の誤差の相関 ``mach_correlation``\ （1）を書く（:ref:`sec-dispersion-aero-uncertainty`）
+     - 空力のばらつきの出どころ。``mode`` は ``"scalar"``\ （``cn_scale`` と ``ca_scale`` の値を併せて書く）か ``"table"``。``"table"`` では、読んだファイル ``file``、その内容のハッシュ ``hash``、そのとき飛ばした係数表の ``source_hash``\ （``aero_table_source_hash``）、マッハ数ごとの標準偏差の行 ``sigma``\ （``mach``、``cn_rel``、``ca_rel``、``xcp_abs``、``source``）、マッハ数の間の誤差の相関 ``mach_correlation``\ （1）を書く（:ref:`sec-dispersion-aero-uncertainty`）
    * - ``descents``
      - 降下モードごとの配列（下表）
    * - ``config_hash`` / ``flight_config_hash``

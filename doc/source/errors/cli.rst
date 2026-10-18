@@ -2039,3 +2039,72 @@ IY-O552
 
 関連
     :ref:`IY-F528`、:ref:`sec-aero-quality`
+
+.. _IY-O560:
+
+IY-O560
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O560]: dispersion.monte_carlo.cn_scale = <value> and dispersion.monte_carlo.ca_scale = <value> are not used with aero_uncertainty = "table": the spread of the normal-force and axial families comes from the sigmas of <path>
+
+意味
+    ``aero_uncertainty = "table"`` のモンテカルロ解析で、``cn_scale`` か ``ca_scale`` が既定値（0.10 と 0.15）と違う値になっている。この方式は二つのキーを使わず、法線力と軸力のばらつきを不確かさの表の標準偏差だけから決める。ワーニングが出る値は、既定値と違うものだけである。終了コードには影響しない。
+
+主な原因
+    ``"scalar"`` のときに設定した値を、``"table"`` に切り替えたあとも残している。
+
+対処
+    表の標準偏差が、見込みたいばらつきを表しているか確かめる。``cn_scale`` や ``ca_scale`` で見込んでいた手法どうしの差やモデルの誤差は、表の行に書き足す。使わない値は、設定から外してもよい。
+
+関連
+    :ref:`sec-dispersion-aero-uncertainty`
+
+.. _IY-O561:
+
+IY-O561
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O561]: the standard deviation of the centre of pressure in <path> reaches <value> m, more than 10 % of the body length <length> m: check the unit (metres) of xcp_abs; the centre of pressure is not kept inside the body
+
+意味
+    不確かさの表の ``xcp_abs`` の最大値が、機体の全長の 10 % を超えている。3 標準偏差では圧力中心が機体の外に出る大きさである。圧力中心は、動かしたあとも機体の内側に収めない。終了コードには影響しない。
+
+主な原因
+    単位の取り違え（メートルの列にセンチメートルを書いた）。
+
+対処
+    ``xcp_abs`` の単位がメートルか確かめる。値が正しいなら、そのまま使ってよい。
+
+関連
+    :ref:`sec-aero-uncertainty-file`
+
+.. _IY-O562:
+
+IY-O562
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O562] Mach <mach>: <column> = <value> from <quantity>, its reported GCI is <percent> % of the value <value>, so the relative uncertainty is not resolved there; the row keeps this value, edit it if it is not what you want
+
+意味
+    ``cfd-uncertainty`` が書く行の ``cn_rel`` か ``ca_rel`` が、相対では意味を持たない値の GCI から作られた。報告された GCI が値の 100 % を超えている（``cfd-gci`` が ``not resolved`` と記した量を含む）か、値そのものが 0 に近い（絶対値が 0.001 未満）。相対の標準偏差は値で割って求めるので、値が小さいと極端に大きくなる。値は書き換えず、そのまま行に書く。終了コードには影響しない。
+
+主な原因
+    軸力 ``ca_cfd`` が 0 に近い亜音速の Euler の解。離散化の誤差が値そのものより大きい量。
+
+対処
+    その行の値を、手で見直す。離散化の誤差の絶対値を軸力全体で割った値や、手法どうしの差を見込んだ値に書き換えてもよい。
+
+関連
+    :ref:`sec-cfd-uncertainty`

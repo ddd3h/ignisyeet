@@ -2764,6 +2764,9 @@ fn run_monte_carlo(
     }
     warnings.extend(wind_scale_warning(cfg, "Monte Carlo sample", r.rows.iter().filter_map(|row| row.result.as_ref().ok())));
     warnings.extend(aero_sigma_warnings(cfg, &p.table));
+    if let Some(l) = unc {
+        warnings.extend(aero_uncertainty::warnings(cfg, l, p.table.meta.length));
+    }
     warnings.extend(profile_top_warning(
         cfg,
         "Monte Carlo samples",
@@ -2802,7 +2805,7 @@ fn run_monte_carlo(
     json["warnings"] = stored_warnings(cfg, &warnings);
     json["aero_table_range"] = aero_range_json(&range);
     json["aero_quality"] = aero_quality::json(&quality, &p.table, &method_name(cfg));
-    json["aero_uncertainty"] = aero_uncertainty::json(cfg, unc);
+    json["aero_uncertainty"] = aero_uncertainty::json(cfg, unc, &p.table.meta.source_hash);
     json.as_object_mut().unwrap().extend(stability_json(nominal).as_object().unwrap().clone());
     json.as_object_mut().unwrap().extend(instability_json(&instab).as_object().unwrap().clone());
     json.as_object_mut().unwrap().extend(wind_json(&base.wind));

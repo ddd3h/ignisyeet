@@ -36,6 +36,16 @@ use std::path::{Path, PathBuf};
 /// The coverage factor that turns the reported GCI (an expanded uncertainty, about 95 %) into a standard deviation.
 pub const COVERAGE_FACTOR: f64 = 2.0;
 
+/// A reported GCI above this fraction of the value is not a resolved relative uncertainty.
+const UNRESOLVED_GCI: f64 = 1.0;
+
+/// A value of a relative family smaller than this (a coefficient) has no meaningful relative uncertainty.
+const NEAR_ZERO: f64 = 1e-3;
+
+/// A standard deviation of the centre of pressure above this fraction of the body length is implausible (a unit slip, a
+/// centimetre written for a metre): at three standard deviations the centre of pressure would leave the body.
+pub const XCP_PLAUSIBLE_FRACTION: f64 = 0.1;
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The table in a study
 
@@ -75,13 +85,45 @@ pub fn load(cfg: &Config) -> Result<Option<Loaded>> {
     Ok(Some(Loaded { table: AeroUncertainty::load(&path)?, path }))
 }
 
+/// Warnings of a study that uses the table: the scalar sigmas that are not used any more (when they differ from their
+/// defaults) and a standard deviation of the centre of pressure that is large against the body (`length` [m]).
+pub fn warnings(cfg: &Config, loaded: &Loaded, length: f64) -> Vec<String> {
+    let (mc, default) = (&cfg.dispersion.monte_carlo, sim::MonteCarloConfig::default());
+    let mut w = Vec::new();
+    let mut unused = Vec::new();
+    if mc.cn_scale != default.cn_scale {
+        unused.push(format!("cn_scale = {}", mc.cn_scale));
+    }
+    if mc.ca_scale != default.ca_scale {
+        unused.push(format!("ca_scale = {}", mc.ca_scale));
+    }
+    if !unused.is_empty() {
+        w.push(format!(
+            "[IY-O560] dispersion.monte_carlo.{} {} not used with aero_uncertainty = \"table\": the spread of the normal-force and axial families comes from the sigmas of {}",
+            unused.join(" and dispersion.monte_carlo."),
+            if unused.len() == 1 { "is" } else { "are" },
+            loaded.path.display()
+        ));
+    }
+    let largest = loaded.table.rows().iter().map(|r| r.xcp_abs).fold(0.0, f64::max);
+    if length.is_finite() && length > 0.0 && largest > XCP_PLAUSIBLE_FRACTION * length {
+        w.push(format!(
+            "[IY-O561] the standard deviation of the centre of pressure in {} reaches {largest} m, more than {:.0} % of the body length {length} m: check the unit (metres) of xcp_abs; the centre of pressure is not kept inside the body",
+            loaded.path.display(),
+            100.0 * XCP_PLAUSIBLE_FRACTION
+        ));
+    }
+    w
+}
+
 /// What `dispersion_meta.json` records: the wind grid flies the nominal aerodynamics, whatever `aero_uncertainty` says.
 pub fn json_wind_grid() -> Value {
     serde_json::json!({ "mode": "none", "note": "the wind grid flies the nominal aerodynamics" })
 }
 
-/// What `dispersion_summary.json` records of the source of the aerodynamic uncertainty.
-pub fn json(cfg: &Config, loaded: Option<&Loaded>) -> Value {
+/// What `dispersion_summary.json` records of the source of the aerodynamic uncertainty. `table_hash` is the `source_hash` of
+/// the aero table the study flew: the uncertainty table is kept in step with it by hand, so both are recorded.
+pub fn json(cfg: &Config, loaded: Option<&Loaded>, table_hash: &str) -> Value {
     let mc = &cfg.dispersion.monte_carlo;
     match loaded {
         None => serde_json::json!({ "mode": "scalar", "cn_scale": mc.cn_scale, "ca_scale": mc.ca_scale }),
@@ -89,6 +131,7 @@ pub fn json(cfg: &Config, loaded: Option<&Loaded>) -> Value {
             "mode": "table",
             "file": l.path.display().to_string(),
             "hash": l.table.hash_hex(),
+            "aero_table_source_hash": table_hash,
             "mach_correlation": 1.0,
             "sigma": l.table.rows(),
         }),
@@ -165,6 +208,8 @@ pub struct Missing {
 pub struct Conversion {
     pub rows: Vec<Row>,
     pub missing: Vec<Missing>,
+    /// Rows whose relative standard deviation rests on an unresolved relative GCI or on a value near zero (`IY-O562`).
+    pub warnings: Vec<String>,
     /// Mach numbers in the result with at least one quantity of the three families.
     pub machs: usize,
 }
@@ -202,6 +247,21 @@ fn row_sigma(r: &Value, family: Family) -> Option<(f64, Option<f64>)> {
     (sigma.is_finite() && sigma >= 0.0).then_some((sigma, fs))
 }
 
+/// Why the relative standard deviation of a used row is not a resolved relative uncertainty, if it is not: the reported GCI
+/// is above the value (or `cfd-gci` flagged it as not resolved), or the value is near zero.
+fn unresolved(r: &Value) -> Option<String> {
+    let f1 = r.get("values").and_then(Value::as_array).and_then(|v| v.first()).and_then(Value::as_f64)?;
+    let gci = f64_of(r, "gci_fine")?;
+    let flagged = r.get("flags").and_then(Value::as_array).is_some_and(|f| f.iter().filter_map(Value::as_str).any(|s| s.contains("not resolved")));
+    if flagged || gci > UNRESOLVED_GCI {
+        Some(format!("its reported GCI is {:.0} % of the value {f1:.4}", 100.0 * gci))
+    } else if f1.abs() < NEAR_ZERO {
+        Some(format!("the value {f1:e} is near zero"))
+    } else {
+        None
+    }
+}
+
 /// Reads the `--json` output of `cfd-gci` and builds the rows of the uncertainty table: one per Mach number at which all
 /// three families have a computed quantity.
 pub fn convert(gci: &Value) -> Result<Conversion> {
@@ -226,6 +286,7 @@ pub fn convert(gci: &Value) -> Result<Conversion> {
     }
     let mut rows = Vec::new();
     let mut missing = Vec::new();
+    let mut warnings = Vec::new();
     let machs_seen = machs.len();
     for (mach, families) in machs.into_values() {
         let mut got: Vec<(Family, FamilyValue)> = Vec::new();
@@ -238,13 +299,30 @@ pub fn convert(gci: &Value) -> Result<Conversion> {
                 .filter_map(|r| row_sigma(r, family).map(|(s, fs)| (s, fs, *r)))
                 .collect();
             match usable.iter().max_by(|a, b| a.0.total_cmp(&b.0)) {
-                Some(&(sigma, fs, r)) => got.push((
-                    family,
-                    FamilyValue { sigma, computed: usable.len(), fs, triplet: r.get("triplet").and_then(Value::as_str).unwrap_or("").to_string() },
-                )),
+                Some(&(sigma, fs, r)) => {
+                    if family != Family::Xcp {
+                        if let Some(why) = unresolved(r) {
+                            warnings.push(format!(
+                                "[IY-O562] Mach {mach}: {} = {sigma:.3} from {}, {why}, so the relative uncertainty is not resolved there; the row keeps this value, edit it if it is not what you want",
+                                family.column(),
+                                r.get("quantity").and_then(Value::as_str).unwrap_or(family.quantities())
+                            ));
+                        }
+                    }
+                    got.push((
+                        family,
+                        FamilyValue { sigma, computed: usable.len(), fs, triplet: r.get("triplet").and_then(Value::as_str).unwrap_or("").to_string() },
+                    ));
+                }
                 None => {
                     let why = match candidates.first() {
                         None => format!("{} is not in the result", family.quantities()),
+                        Some(r) if r.get("computed").and_then(Value::as_bool) == Some(true) => {
+                            format!(
+                                "{} is computed but has no relative uncertainty (its value is zero)",
+                                r.get("quantity").and_then(Value::as_str).unwrap_or(family.quantities())
+                            )
+                        }
                         Some(r) => format!(
                             "{} {}",
                             r.get("quantity").and_then(Value::as_str).unwrap_or(family.quantities()),
@@ -272,7 +350,7 @@ pub fn convert(gci: &Value) -> Result<Conversion> {
             missing.push(Missing { mach, reasons, available });
         }
     }
-    Ok(Conversion { rows, missing, machs: machs_seen })
+    Ok(Conversion { rows, missing, warnings, machs: machs_seen })
 }
 
 /// `ignisyeet cfd-uncertainty GCI.json --out FILE`. Returns the message of exit status 3 when a Mach number has no row.
@@ -301,6 +379,7 @@ pub fn run(input: &Path, out: &Path) -> Result<Option<String>> {
             println!("  {}: {none}{}", m.mach, if have.is_empty() { String::new() } else { format!(" (computed: {have})") });
         }
     }
+    crate::print_warnings(&c.warnings);
     if c.rows.is_empty() {
         return Ok(Some(format!(
             "[IY-O061] cfd-uncertainty: no Mach number has all of cn_rel, ca_rel and xcp_abs computed ({} of {} without a row), so {} was not written",
@@ -527,6 +606,60 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "old");
     }
 
+    #[test]
+    fn an_unresolved_relative_gci_or_a_value_near_zero_is_warned_about_and_kept() {
+        let all = |ca: Value, cn: Value| vec![cn, ca, row("xcp_alpha0", 0.3, None, true, 0.02, 0.4, 0.0, 3.0, S3, "L1-L3")];
+        // a GCI of 400 % of the value: the row is written with its value, and the warning names the Mach number and the column
+        let c = convert(&study(all(
+            row("ca_cfd", 0.3, Some(0.0), true, 4.0, 0.03, 0.0, 3.0, S3, "L1-L3"),
+            row("cna", 0.3, None, true, 0.04, 3.0, 0.0, 3.0, S3, "L1-L3"),
+        )))
+        .unwrap();
+        assert_eq!(c.rows.len(), 1);
+        assert!((c.rows[0].ca_rel - 2.0).abs() < 1e-15, "the value is not changed: {}", c.rows[0].ca_rel);
+        assert_eq!(c.warnings.len(), 1, "{:?}", c.warnings);
+        let w = &c.warnings[0];
+        assert!(w.starts_with("[IY-O562] Mach 0.3: ca_rel = 2.000 from ca_cfd, its reported GCI is 400 % of the value 0.0300"), "{w}");
+        // the flag of cfd-gci alone is enough
+        let mut flagged = row("ca_cfd", 0.3, Some(0.0), true, 0.5, 0.2, 0.0, 3.0, S3, "L1-L3");
+        flagged["flags"] = json!(["GCI above 100 % of f1: not resolved"]);
+        let c = convert(&study(all(flagged, row("cna", 0.3, None, true, 0.04, 3.0, 0.0, 3.0, S3, "L1-L3")))).unwrap();
+        assert!(c.warnings.len() == 1 && c.warnings[0].contains("ca_rel = 0.250"), "{:?}", c.warnings);
+        // a small GCI of a value near zero
+        let c = convert(&study(all(
+            row("ca_cfd", 0.3, Some(0.0), true, 0.05, 4e-4, 0.0, 3.0, S3, "L1-L3"),
+            row("cna", 0.3, None, true, 0.04, 3.0, 0.0, 3.0, S3, "L1-L3"),
+        )))
+        .unwrap();
+        assert!(c.warnings.len() == 1 && c.warnings[0].contains("near zero"), "{:?}", c.warnings);
+        // the normal-force slope is checked too
+        let c = convert(&study(all(
+            row("ca_cfd", 0.3, Some(0.0), true, 0.04, 0.2, 0.0, 3.0, S3, "L1-L3"),
+            row("cna", 0.3, None, true, 1.5, 3.0, 0.0, 3.0, S3, "L1-L3"),
+        )))
+        .unwrap();
+        assert!(c.warnings.len() == 1 && c.warnings[0].contains("cn_rel") && c.warnings[0].contains("from cna"), "{:?}", c.warnings);
+        // a resolved family, and a centre of pressure (absolute), give none
+        let c = convert(&study(all(
+            row("ca_cfd", 0.3, Some(0.0), true, 0.04, 0.2, 0.0, 3.0, S3, "L1-L3"),
+            row("cna", 0.3, None, true, 0.04, 3.0, 0.0, 3.0, S3, "L1-L3"),
+        )))
+        .unwrap();
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+    }
+
+    #[test]
+    fn a_computed_quantity_of_value_zero_has_no_relative_uncertainty_and_says_so() {
+        let g = study(vec![
+            row("cna", 1.0, None, true, 0.04, 3.0, 0.0, 3.0, S3, "L1-L3"),
+            row("ca_cfd", 1.0, Some(0.0), true, 0.04, 0.0, 0.0, 3.0, S3, "L1-L3"),
+            row("xcp_alpha0", 1.0, None, true, 0.04, 0.4, 0.0, 3.0, S3, "L1-L3"),
+        ]);
+        let c = convert(&g).unwrap();
+        assert!(c.rows.is_empty());
+        assert_eq!(c.missing[0].reasons, vec![("ca_rel".to_string(), "ca_cfd is computed but has no relative uncertainty (its value is zero)".to_string())]);
+    }
+
     // ----- the study that uses the table ---------------------------------------------------------------------------
 
     use crate::config::AeroMethod;
@@ -751,6 +884,58 @@ aero_uncertainty_file = "u.csv"
         put_table(&wide, "mach,cn_rel,ca_rel,xcp_abs,source\n0.0,0.3,0.3,0.02,wide\n5.0,0.3,0.3,0.02,wide\n");
         crate::run_dispersion(&wide).unwrap();
         assert_ne!(a, landings(&wide));
+    }
+
+    #[test]
+    fn scalars_that_the_table_mode_does_not_use_warn_only_when_they_differ_from_their_defaults() {
+        let (mut cfg, _td) = sample_study("unused_scalars");
+        cfg.dispersion.monte_carlo.aero_uncertainty = sim::AeroUncertaintyMode::Table;
+        put_table(&cfg, TABLE);
+        let loaded = load(&cfg).unwrap().unwrap();
+        assert!(warnings(&cfg, &loaded, 1.5).is_empty(), "the defaults always exist");
+        cfg.dispersion.monte_carlo.cn_scale = 0.2;
+        let w = warnings(&cfg, &loaded, 1.5);
+        assert_eq!(w.len(), 1);
+        assert!(
+            w[0].starts_with("[IY-O560] dispersion.monte_carlo.cn_scale = 0.2 is not used with aero_uncertainty = \"table\"") && !w[0].contains("ca_scale"),
+            "{}",
+            w[0]
+        );
+        cfg.dispersion.monte_carlo.ca_scale = 0.0;
+        let w = warnings(&cfg, &loaded, 1.5);
+        assert!(w.len() == 1 && w[0].contains("cn_scale = 0.2 and dispersion.monte_carlo.ca_scale = 0 are not used"), "{w:?}");
+        // the whole study: in the warnings of the summary, the exit status is unchanged
+        assert_eq!(crate::run_dispersion(&cfg).unwrap(), None);
+        let j = read_json(&cfg, "dispersion_summary.json");
+        assert!(j["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("[IY-O560]")), "{}", j["warnings"]);
+        // and none with the defaults
+        let (mut cfg, _td) = sample_study("unused_scalars_defaults");
+        cfg.dispersion.monte_carlo.aero_uncertainty = sim::AeroUncertaintyMode::Table;
+        put_table(&cfg, TABLE);
+        assert_eq!(crate::run_dispersion(&cfg).unwrap(), None);
+        let j = read_json(&cfg, "dispersion_summary.json");
+        assert!(!j["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("IY-O56")), "{}", j["warnings"]);
+        let record = read_json(&cfg, "dispersion_summary.json")["aero_uncertainty"].clone();
+        assert_eq!(record["aero_table_source_hash"], read_json(&cfg, "aero_table.json")["source_hash"]);
+    }
+
+    #[test]
+    fn a_centre_of_pressure_sigma_that_is_large_against_the_body_warns() {
+        let (mut cfg, _td) = sample_study("xcp_plausible");
+        cfg.dispersion.monte_carlo.aero_uncertainty = sim::AeroUncertaintyMode::Table;
+        // 0.01 m of a 1.5 m body: fine; 0.4 m (a centimetre value written as metres) and exactly the limit: the limit does not warn
+        put_table(&cfg, TABLE);
+        let loaded = load(&cfg).unwrap().unwrap();
+        assert!(warnings(&cfg, &loaded, 1.5).is_empty());
+        put_table(&cfg, "mach,cn_rel,ca_rel,xcp_abs,source\n1.0,0.1,0.1,0.15,limit\n");
+        assert!(warnings(&cfg, &load(&cfg).unwrap().unwrap(), 1.5).is_empty());
+        put_table(&cfg, "mach,cn_rel,ca_rel,xcp_abs,source\n1.0,0.1,0.1,0.4,slip\n");
+        let w = warnings(&cfg, &load(&cfg).unwrap().unwrap(), 1.5);
+        assert!(w.len() == 1 && w[0].starts_with("[IY-O561]") && w[0].contains("0.4 m") && w[0].contains("10 % of the body length 1.5 m"), "{w:?}");
+        // the study runs and carries the warning; the sigma is not clamped
+        assert_eq!(crate::run_dispersion(&cfg).unwrap(), None);
+        let j = read_json(&cfg, "dispersion_summary.json");
+        assert!(j["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("[IY-O561]")));
     }
 
     #[test]

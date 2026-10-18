@@ -739,7 +739,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
        収束の状態ごとの回数 ``by_status``\ （``none``\ （CFD のケースに依存しない）と、``converged`` ``unfinished`` ``stalled`` ``limit_cycle`` ``diverged`` ``unknown``）、
        全引き出しの Mach 数の範囲と最大の迎角 ``extent``\ （``mach`` に最小と最大、``alpha_deg_max``）を持つ。
        そのほか、計算した Mach 数の範囲の外のノードを使った引き出し ``extrapolated``、収束していないケースに依存するノードを使った引き出し ``unconverged``、収束の状態が ``unknown`` のケースに依存するノードを使った引き出し ``unverified`` が、それぞれ回数 ``lookups`` と Mach 数の範囲 ``mach``、最大の迎角 ``alpha_deg_max`` を持つ（なければ ``null``）。
-       結果が得られなかったケースに依存するノードが表にあるときは、``bridged`` が、その表のノードの数 ``nodes`` と、それを使った引き出しの回数 ``lookups`` を持ち（表にそのノードがなければ ``null``）、使った引き出しがあれば、その Mach 数の範囲 ``mach`` と最大の迎角 ``alpha_deg_max`` も持つ。この引き出しは、``unconverged`` か ``unverified`` にも数える。
+       結果が得られなかったケースに依存するノードが表にあるときは、``bridged`` が、その表のノードの数 ``nodes`` と、それを使った引き出しの回数 ``lookups`` を持ち（表にそのノードがなければ ``null``）、使った引き出しがあれば、その Mach 数の範囲 ``mach`` と最大の迎角 ``alpha_deg_max`` も持つ。この引き出しは、``unconverged`` か ``unverified`` にも数える。最も悪い状態が失敗したケースのノードから来ている引き出しの数は、``lookups_unconverged``\ （``unconverged`` の分）と ``lookups_unverified``\ （``unverified`` の分）に書く。
        ``nodes_converged``\ （収束していないケースに依存するノードを、空力の効く引き出しで使わなかったか。``false`` のときは結果を使えず、終了ステータス 3 で終わる）と ``within_mach_range``\ （計算した Mach 数の範囲の外のノードを、空力の効く引き出しで使わなかったか）は真偽値である。
        空力の効く引き出しとは、動圧が最大の 5 % 以上に達した分類の引き出しである。``q_max_pa``\ （引き出しの最大の動圧 [Pa]）、``q_significance``\ （5 % を表す 0.05）、``q_fraction``\ （``by_origin`` と ``by_status`` の分類ごとの最大動圧の比。引き出しのない分類は ``null``）を持ち、``extrapolated`` ``unconverged`` ``unverified`` ``bridged`` は ``q_fraction`` と ``significant``\ （比が 5 % 以上か）も持つ。
        ``empirical`` は、解いた最大の迎角より大きい迎角のノードを使った引き出しの集計（回数、Mach 数と迎角の範囲）で、所見にはしない

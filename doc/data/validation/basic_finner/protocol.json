@@ -1,6 +1,6 @@
 {
   "protocol": "Basic Finner evaluation protocol (IgnisYeet v0.5.0)",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "target_pct": 1.0,
   "target_pct_meaning": "the goal of the comparison: |error_pct| of a point at or below this value, and the limit that the probable error of the measured coefficient must not exceed for the point to be resolved",
   "purpose": "Fixes how an IgnisYeet result for the Army-Navy Basic Finner is scored against the DREV-TM-9703 Table IX measurement. Every number the scoring uses is in this file; doc/scripts/basic_finner_evaluate.py reads it and contains no reference values. A change of any value here is a new version of the protocol.",
@@ -115,9 +115,10 @@
       "name": "convergence",
       "converged": "converged",
       "values": ["converged", "unfinished", "stalled", "limit_cycle", "diverged", "unknown"],
-      "rule": "when cfd_cases.csv has this column, only the value converged counts as converged and every other value (and an empty one) marks the value not_converged; status and rans_verdict are then not consulted"
+      "rule": "when cfd_cases.csv has this column, a case counts as converged only if the column says converged and the status is converged and the rans_verdict is not in not_converged_verdicts; any other value (or an empty one) of the column marks the value not_converged"
     },
-    "not_converged": "without the convergence column: a status other than converged (accepted, unconverged, failed) or a rans_verdict in not_converged_verdicts on any case that enters a value marks the value not_converged; a failed case gives no value",
+    "not_converged": "a status other than converged (accepted, unconverged, failed), a rans_verdict in not_converged_verdicts or, when the file has the convergence column, a class other than converged on any case that enters a value marks the value not_converged; a failed case gives no value",
+    "validity": "a value that carries not_converged is invalid: its error is printed, its within_1pct is 'invalid' and it is not in the count of compared points",
     "table_of_a_cfd_run": "the aero_table.csv of a CFD run is interpolated between the solved Mach numbers and angles; a result is scored from cfd_cases.csv, and a table with a cfd_report.json beside it carries cfd_table_interpolated"
   },
   "flags": {

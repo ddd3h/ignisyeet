@@ -691,12 +691,17 @@ def test_convergence_column_decides_when_present(tmp_path):
         assert "not_converged" in got[(1.293, "CNa")].flags, value
         assert (value or "convergence empty") in got[(1.293, "CNa")].detail
         assert "not_converged" not in got[(1.293, "CX0_cfd")].flags     # the alpha = 0 case is converged
-    # a case whose status and verdict look bad but whose convergence is converged is converged: the column decides
-    rows = single_rows(status="accepted", verdict="stalled")
-    src = ev.CfdCasesSource(write_cases(tmp_path / "col", rows, rep, convergence=lambda r: "converged"), P)
+    # every label has to say converged: the column calls the case converged, the status or the verdict does not
+    for status, verdict in (("unconverged", ""), ("accepted", "stalled"), ("converged", "stalled")):
+        rows = single_rows(status=status, verdict=verdict)
+        src = ev.CfdCasesSource(write_cases(tmp_path / f"col-{status}-{verdict}", rows, rep, convergence=lambda r: "converged"), P)
+        got = by_key(ev.evaluate_groups(P, src, [1.293]))[(1.293, "CNa")]
+        assert "not_converged" in got.flags and (verdict or status) in got.detail, (status, verdict)
+    # all labels converged: the value stands
+    src = ev.CfdCasesSource(write_cases(tmp_path / "col-ok", single_rows(), rep, convergence=lambda r: "converged"), P)
     assert "not_converged" not in by_key(ev.evaluate_groups(P, src, [1.293]))[(1.293, "CNa")].flags
-    # without the column the status and the verdict decide, as before
-    src = ev.CfdCasesSource(write_cases(tmp_path / "nocol", rows, rep), P)
+    # without the column the status and the verdict decide
+    src = ev.CfdCasesSource(write_cases(tmp_path / "nocol", single_rows(status="accepted", verdict="stalled"), rep), P)
     assert "not_converged" in by_key(ev.evaluate_groups(P, src, [1.293]))[(1.293, "CNa")].flags
     # the values of the column are those of the protocol
     assert P["inputs"]["convergence_column"]["values"] == ["converged", "unfinished", "stalled", "limit_cycle", "diverged", "unknown"]
@@ -792,3 +797,17 @@ def test_script_runs_from_the_command_line(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "sealed" in r.stdout and "Mach" in r.stdout
     assert out.read_text().splitlines()[0].startswith("# Basic Finner evaluation")
+
+
+def test_a_value_on_a_case_that_is_not_converged_is_invalid_and_not_counted(tmp_path, capsys):
+    rep = {"alpha_mode": "single"}
+    t = write_cases(tmp_path / "inv", single_rows(), rep, convergence=lambda r: "converged" if r[1] != 4 else "stalled")
+    rows = ev.evaluate_groups(P, ev.CfdCasesSource(t, P), [1.293])
+    got = by_key(rows)
+    for q in ("CNa", "Cma", "xcp"):
+        assert "not_converged" in got[(1.293, q)].flags and got[(1.293, q)].within_1pct == "invalid", q
+        assert got[(1.293, q)].error_pct is not None          # the error stays visible
+    assert got[(1.293, "CX0_cfd")].within_1pct == "" and "not_converged" not in got[(1.293, "CX0_cfd")].flags
+    text = ev.readable(P, rows, [])
+    summary = next(line for line in text.splitlines() if "compared points within" in line)
+    assert summary.startswith("0 of 0 compared points within") and "3 further points are invalid" in summary and "not counted" in summary

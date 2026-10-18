@@ -25,6 +25,8 @@ refused with exit code 2; nothing is interpolated in Mach.
 Output: a readable table on stdout and, with --out, a CSV with one row per Mach number and quantity
 (columns mach, alpha_eff_deg, coefficient, unit, model, measured, error_pct, pe_pct, pe_source, within_1pct, flags, detail).
 error_pct = 100 (model - measured) / |measured|.
+within_1pct is yes or no, or invalid for a value that rests on a case that is not converged (the error is printed, the
+point is not counted).
 """
 
 import argparse
@@ -265,19 +267,23 @@ class CfdCasesSource(Source):
     def convergence(self, rows, alpha):
         """Flags and detail of the raw cases behind the value at |alpha| (both signs in mirror mode).
 
-        With the `convergence` column only its converged value counts as converged; without it the status and the
-        rans_verdict decide."""
+        A case is converged when every label the run wrote for it says so: the status, the rans_verdict and, when the
+        file has the column, the convergence class. A case that one label calls converged and another does not is
+        not converged."""
         bad = []
         col = self.conv_col["name"]
         for r in rows:
             if r["status"] == "combined" or abs(abs(float(r["alpha_deg"])) - alpha) > EPS:
                 continue
+            why = [] if r["status"] in self.ok_status else [r["status"]]
+            verdict = (r.get("rans_verdict") or "").strip()
+            if verdict in self.verdicts:
+                why.append(verdict)
             if col in r:
                 value = (r[col] or "").strip()
-                why = [] if value == self.conv_col["converged"] else [value or f"{col} empty"]
-            else:
-                verdict = (r.get("rans_verdict") or "").strip()
-                why = ([r["status"]] if r["status"] not in self.ok_status else []) + ([verdict] if verdict in self.verdicts else [])
+                if value != self.conv_col["converged"]:
+                    why.append(value or f"{col} empty")
+            why = list(dict.fromkeys(why))
             if why:
                 bad.append(f"{', '.join(why)} at alpha {float(r['alpha_deg']):g}")
         return (("not_converged",), "; ".join(bad)) if bad else ((), "")
@@ -550,7 +556,7 @@ def evaluate_groups(P, source, machs, node_of=None):
                 flags.append(RESOLUTION_FLAG)
             err = None if v is None else 100 * (v - meas[q]) / abs(meas[q])
             rows.append(Row(mach, g["alpha_eff_deg"], q, P["coefficients"][q]["unit"], v, meas[q], err, pe[q], pe_src[q],
-                            "" if err is None else ("yes" if abs(err) <= target else "no"),
+                            "" if err is None else ("invalid" if "not_converged" in flags else "yes" if abs(err) <= target else "no"),
                             tuple(dict.fromkeys(flags)), "; ".join(d for d in detail if d)))
         if c is not None:
             kept = tuple(dict.fromkeys(list(source.global_flags) + [f for f in c.flags if f != "missing_data"]))
@@ -615,8 +621,11 @@ def readable(P, rows, notes):
     for r in rows:
         present.extend(f for f in r.flags if f not in present)
     legend = [f"  {label if f == RESOLUTION_FLAG else f}: {P['flags'][f]}" for f in present if f in P["flags"]]
-    scored = [r for r in rows if r.error_pct is not None]
+    scored = [r for r in rows if r.error_pct is not None and r.within_1pct != "invalid"]
+    invalid = sum(1 for r in rows if r.within_1pct == "invalid")
     summary = f"{sum(1 for r in scored if r.within_1pct == 'yes')} of {len(scored)} compared points within {target:g} %"
+    if invalid:
+        summary += f"; {invalid} further points are invalid (a case behind the value is not converged) and not counted"
     out = [f"Protocol {P['protocol']} version {P['version']}"] + [f"  {n}" for n in notes] + [""] + lines + ["", summary, P["probable_error"]["xcp_label"]]
     if legend:
         out += ["flags:"] + legend

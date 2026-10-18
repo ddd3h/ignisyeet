@@ -7,6 +7,10 @@
 IgnisYeet ドキュメント
 ======================
 
+.. only:: html
+
+   `IgnisYeet のトップページ <../>`__ に戻る。
+
 .. only:: latex
 
    .. image:: _generated/logo/IgnisYeet-logo.*

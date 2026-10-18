@@ -454,6 +454,10 @@ pub struct CfdProvenance {
     /// limiter, and when the record does not say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limiter: Option<String>,
+    /// RANS cases were solved in the non-dimensional formulation (`true`) or in SI units (`false`; always so for Euler).
+    /// `None` when the record does not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nondimensional: Option<bool>,
     /// `panel_mesh` (rebuilt from the CAD geometry), `stl` or `step`.
     pub surface: String,
     pub mesh: MeshProvenance,
@@ -492,6 +496,20 @@ pub struct ComputedHull {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cfd_record_without_the_formulation_loads_and_an_unset_one_is_not_written() {
+        let old = serde_json::json!({"solver": "SU2", "model": "rans", "scheme": "roe", "surface": "step", "mesh": {}, "cases": {}});
+        let p: CfdProvenance = serde_json::from_value(old).unwrap();
+        assert_eq!(p.nondimensional, None);
+        assert!(serde_json::to_value(CfdProvenance::default()).unwrap().get("nondimensional").is_none());
+        for v in [true, false] {
+            let set = CfdProvenance { nondimensional: Some(v), ..Default::default() };
+            let written = serde_json::to_value(&set).unwrap();
+            assert_eq!(written["nondimensional"], serde_json::json!(v));
+            assert_eq!(serde_json::from_value::<CfdProvenance>(written).unwrap(), set);
+        }
+    }
 
     #[test]
     fn a_cfd_record_without_scheme_and_limiter_loads_and_an_unset_one_is_not_written() {

@@ -19,6 +19,7 @@ pub mod config;
 pub mod convergence;
 pub mod fidelity;
 pub mod forces;
+pub mod formulation;
 pub mod gci;
 pub mod general;
 pub mod history;
@@ -698,6 +699,7 @@ fn cfd_provenance(
         turbulence_model: rans.then(|| "Spalart-Allmaras (SA-neg, FT2)".to_string()),
         scheme: Some(format!("{:?}", cfd.scheme).to_lowercase()),
         limiter: cfd.effective_limiter().map(|l| l.name().to_string()),
+        nondimensional: Some(cfd.is_nondimensional()),
         surface: opts.get("surface").and_then(|v| v.as_str()).unwrap_or("panel_mesh").to_string(),
         mesh: aero::quality::MeshProvenance {
             size_factor: Some(cfd.size_factor),
@@ -1107,6 +1109,27 @@ mod tests {
         let (scheme, limiter, json) = rec(CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() });
         assert_eq!((name(&scheme), limiter), (Some("jst".into()), None));
         assert!(json.get("limiter").is_none(), "{json}");
+    }
+
+    #[test]
+    fn provenance_records_the_formulation_the_cases_were_solved_in() {
+        let report = tools::ToolReport {
+            prefix: None,
+            su2: tools::ToolInfo { name: "SU2_CFD", path: None, version: None, problem: None },
+            mpi: tools::ToolInfo { name: "mpirun", path: None, version: None, problem: None },
+            gmsh: tools::ToolInfo { name: "gmsh", path: None, version: None, problem: None },
+            manifold: tools::ToolInfo { name: "manifold3d", path: None, version: None, problem: None },
+        };
+        let stats = mesh::MeshStats::default();
+        let rec = |o: CfdOptions| serde_json::to_value(cfd_provenance(&o, &report, &stats, &[], &[])).unwrap();
+        // SI units are recorded as such (a record without the field says nothing), for Euler and for RANS.
+        assert_eq!(rec(CfdOptions::default())["nondimensional"], serde_json::json!(false));
+        assert_eq!(rec(CfdOptions::rans())["nondimensional"], serde_json::json!(false));
+        let on = rec(CfdOptions { nondimensional: true, ..CfdOptions::rans() });
+        assert_eq!(on["nondimensional"], serde_json::json!(true));
+        // The scheme and the limiter are recorded beside it, unchanged by the formulation.
+        let off = rec(CfdOptions::rans());
+        assert_eq!((on["scheme"].as_str(), on["limiter"].as_str()), (off["scheme"].as_str(), off["limiter"].as_str()));
     }
 
     #[test]

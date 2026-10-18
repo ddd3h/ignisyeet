@@ -738,7 +738,9 @@ fn provenance_rows(a: &Value) -> Vec<(&'static str, String)> {
         rows.push(("CFD flow model", t(format!("{}{turb}, surface {}", get_str(c, "model").unwrap_or("?"), get_str(c, "surface").unwrap_or("?")))));
         if let Some(scheme) = get_str(c, "scheme") {
             let limiter = get_str(c, "limiter").map_or(String::new(), |l| format!(", {l} limiter"));
-            rows.push(("CFD convective scheme", t(format!("{scheme}{limiter}"))));
+            // Solved in SI units unless the record says non-dimensional.
+            let units = if c.get("nondimensional").and_then(Value::as_bool) == Some(true) { ", non-dimensional formulation" } else { "" };
+            rows.push(("CFD convective scheme", t(format!("{scheme}{limiter}{units}"))));
         }
         if let Some(m) = c.get("mesh") {
             let mut parts = Vec::new();
@@ -2029,6 +2031,22 @@ mod tests {
         std::fs::write(d.join("summary.json"), summary(&quality_json(120, 0, 0.4))).unwrap();
         let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
         assert!(!r.html.contains("rest on a case that failed") && !r.html.contains("Rest on a failed case"));
+    }
+
+    #[test]
+    fn the_report_names_the_non_dimensional_formulation_only_when_it_was_used() {
+        let row = |extra: &str| {
+            let d = TempDir::new("report_nondim");
+            write_full(&d);
+            let side = cfd_sidecar().replace("\"scheme\":\"hllc\"", &format!("{extra}\"scheme\":\"hllc\""));
+            std::fs::write(d.join("aero_table.json"), side).unwrap();
+            build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap().html
+        };
+        // No field and a field that says SI units: the row is the scheme and the limiter.
+        for html in [row(""), row("\"nondimensional\":false,")] {
+            assert!(html.contains("hllc, venkatakrishnan limiter") && !html.contains("non-dimensional"));
+        }
+        assert!(row("\"nondimensional\":true,").contains("hllc, venkatakrishnan limiter, non-dimensional formulation"));
     }
 
     #[test]

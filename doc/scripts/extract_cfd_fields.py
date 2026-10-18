@@ -75,10 +75,27 @@ def read_cfg(path: Path):
     return cfg
 
 
+def freestream_in_run_units(cfg):
+    """(p_inf, u_inf) in the units of the variables of the run's restart file.
+
+    ``REF_DIMENSIONALIZATION= DIMENSIONAL``: SI, from the freestream state of the file. ``FREESTREAM_PRESS_EQ_ONE`` (RANS with
+    ``aero.cfd.nondimensional``): the freestream pressure is 1 and the velocity is scaled by sqrt(p_inf / rho_inf), so u_inf is
+    M sqrt(gamma). A restart file is read unscaled, so the conservative variables must be compared with these values.
+    """
+    g, m_inf = float(cfg["GAMMA_VALUE"]), float(cfg["MACH_NUMBER"])
+    form = cfg.get("REF_DIMENSIONALIZATION", "DIMENSIONAL")
+    if form == "FREESTREAM_PRESS_EQ_ONE":
+        return 1.0, m_inf * np.sqrt(g)
+    if form != "DIMENSIONAL":
+        raise SystemExit(f"REF_DIMENSIONALIZATION= {form}: only DIMENSIONAL and FREESTREAM_PRESS_EQ_ONE restart files are read")
+    p_inf, t_inf = float(cfg["FREESTREAM_PRESSURE"]), float(cfg["FREESTREAM_TEMPERATURE"])
+    return p_inf, m_inf * np.sqrt(g * float(cfg["GAS_CONSTANT"]) * t_inf)
+
+
 def mach_cp(sol, cfg):
-    """Mach number and pressure coefficient from the conservative variables of a dimensional Euler restart."""
+    """Mach number and pressure coefficient from the conservative variables of a restart file (SI or non-dimensional)."""
     g = float(cfg["GAMMA_VALUE"])
-    p_inf, m_inf = float(cfg["FREESTREAM_PRESSURE"]), float(cfg["MACH_NUMBER"])
+    p_inf, m_inf = freestream_in_run_units(cfg)[0], float(cfg["MACH_NUMBER"])
     rho = sol["Density"]
     mom2 = sol["Momentum_x"] ** 2 + sol["Momentum_y"] ** 2 + sol["Momentum_z"] ** 2
     p = (g - 1.0) * (sol["Energy"] - 0.5 * mom2 / rho)

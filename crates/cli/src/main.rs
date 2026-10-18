@@ -1162,6 +1162,11 @@ fn aero_inputs(cfg: &Config) -> Result<serde_json::Value> {
             if let Some(limiter) = cfg.aero.cfd.table_limiter_stamp() {
                 c.insert("rans_limiter".into(), limiter.into());
             }
+            // The non-dimensional formulation of a RANS table is a field of its own; an unset key and `false` add nothing.
+            c.remove("nondimensional");
+            if cfg.aero.cfd.is_nondimensional() {
+                c.insert("rans_nondimensional".into(), true.into());
+            }
         }
     }
     Ok(v)
@@ -1247,8 +1252,10 @@ fn run_hash(cfg: &Config, kind: RunKind) -> String {
         o.remove("output");
         o.remove("resources");
         // The limiter key is replaced by the stamp of a non-default limiter below, as in the cache key of the table.
+        // The same holds for the formulation of the RANS cases.
         if let Some(c) = o.get_mut("aero").and_then(|a| a.get_mut("cfd")).and_then(|c| c.as_object_mut()) {
             c.remove("limiter");
+            c.remove("nondimensional");
         }
         match kind {
             RunKind::Flight => {
@@ -1275,6 +1282,9 @@ fn run_hash(cfg: &Config, kind: RunKind) -> String {
     }
     if let Some(limiter) = cfg.aero.cfd.table_limiter_stamp().filter(|_| cfg.aero.method == config::AeroMethod::Cfd) {
         fnv1a(&mut h, limiter.as_bytes());
+    }
+    if cfg.aero.cfd.is_nondimensional() && cfg.aero.method == config::AeroMethod::Cfd {
+        fnv1a(&mut h, b"rans_nondimensional");
     }
     let mut files = vec![cfg.resolve(cfg.rocket.geometry_file()), cfg.resolve(&cfg.motor.eng)];
     if cfg.aero.method == config::AeroMethod::Cfd && cfg.aero.cfd.surface == cfd::SurfaceKind::Step {
@@ -3566,6 +3576,25 @@ mod tests {
         };
         assert!(line(&report).starts_with("Aero table: CFD, 3 cases (1 failed, 1 unconverged),"), "{}", line(&report));
         assert_eq!(report.convergence.counts.line(), "1 converged, 0 unfinished, 1 stalled, 0 limit_cycle, 1 diverged, 0 unknown");
+        // A case that failed with a history classified `stalled` (its output file was cut, say) is failed and not counted as unconverged
+        // as well: only the name in `failed_cases` keeps it out, the classification alone would count it. The kept `limit_cycle` and
+        // `unfinished` cases are the unconverged ones.
+        let (lc, unfinished, stalled_failed) = (class(Status::LimitCycle), class(Status::Unfinished), class(Status::Stalled));
+        let report = cfd::CfdReport {
+            cases: 4,
+            failed: vec![(2.35, 8.0)],
+            failed_cases: vec!["m2.350_a08.00".into()],
+            convergence: ConvergenceSummary::from_cases([
+                ("m2.350_a00.00".to_string(), &ok),
+                ("m2.350_a02.00".to_string(), &lc),
+                ("m2.350_a04.00".to_string(), &unfinished),
+                ("m2.350_a08.00".to_string(), &stalled_failed),
+            ]),
+            ..Default::default()
+        };
+        assert!(line(&report).starts_with("Aero table: CFD, 4 cases (1 failed, 2 unconverged),"), "{}", line(&report));
+        let without_name = cfd::CfdReport { failed_cases: vec![], ..report.clone() };
+        assert!(line(&without_name).contains("(1 failed, 3 unconverged)"), "the failed-case name is what excludes it: {}", line(&without_name));
     }
 
     #[test]
@@ -3664,6 +3693,68 @@ mod tests {
         let keyed = cfd_cfg("panel", "euler", "[1.8]", "limiter = \"venkatakrishnan\"");
         assert_eq!(both(&plain), both(&keyed));
         assert!(aero_inputs(&plain).unwrap().get("cfd").is_none());
+    }
+
+    #[test]
+    fn the_non_dimensional_formulation_is_in_the_cache_key_of_rans_tables_and_nowhere_else() {
+        let text = include_str!("../../../examples/sample.toml");
+        let cfd_text = |method: &str, model: &str, machs: &str, extra: &str| {
+            let t = text.replace("method = \"barrowman\"", &format!("method = \"{method}\""));
+            format!("{t}\n[aero.cfd]\nmodel = \"{model}\"\nmachs = {machs}\nalphas_deg = [0, 4]\n{extra}\n")
+        };
+        let cfd_cfg = |method: &str, model: &str, machs: &str, extra: &str| load_sample(&cfd_text(method, model, machs, extra));
+        let both = |c: &Config| (source_hash(c).unwrap(), family_hash(c).unwrap(), run_hash(c, RunKind::Flight));
+        let inputs = |c: &Config| aero_inputs(c).unwrap().get("cfd").cloned().unwrap();
+        let stamp = |c: &Config| inputs(c).get("rans_nondimensional").cloned();
+        for machs in ["[1.8, 2.4]", "[1.8]"] {
+            let unset = cfd_cfg("cfd", "rans", machs, "");
+            let off = cfd_cfg("cfd", "rans", machs, "nondimensional = false");
+            let on = cfd_cfg("cfd", "rans", machs, "nondimensional = true");
+            // An unset key and `false` are one key and add no field; the raw key is never hashed.
+            assert_eq!(both(&unset), both(&off), "{machs}");
+            assert_eq!(inputs(&unset), inputs(&off), "{machs}");
+            for c in [&unset, &off, &on] {
+                assert!(inputs(c).get("nondimensional").is_none(), "{machs}");
+            }
+            assert_eq!(stamp(&unset), None);
+            assert_eq!(stamp(&off), None);
+            // `true` adds one field and changes every key.
+            assert_eq!(stamp(&on), Some(serde_json::json!(true)), "{machs}");
+            let mut without = inputs(&on);
+            without.as_object_mut().unwrap().remove("rans_nondimensional");
+            assert_eq!(without, inputs(&unset), "{machs}");
+            let (u, n) = (both(&unset), both(&on));
+            assert!(u.0 != n.0 && u.1 != n.1 && u.2 != n.2, "{machs}");
+            // It is independent of the discretisation keys: its own table in each combination.
+            for extra in ["scheme = \"hllc\"", "limiter = \"venkatakrishnan\"", "limiter = \"van_albada_edge\""] {
+                let (a, b) = (cfd_cfg("cfd", "rans", machs, extra), cfd_cfg("cfd", "rans", machs, &format!("{extra}\nnondimensional = true")));
+                assert_ne!(both(&a).0, both(&b).0, "{machs} {extra}");
+                assert_eq!(stamp(&a), None);
+                assert_eq!(stamp(&b), Some(serde_json::json!(true)));
+                let explicit_off = cfd_cfg("cfd", "rans", machs, &format!("{extra}\nnondimensional = false"));
+                assert!(!explicit_off.aero.cfd.nondimensional);
+                assert_eq!(both(&a), both(&explicit_off), "{machs} {extra}");
+            }
+        }
+        // Euler: the key is refused, so no table of an Euler run can carry it; the keys of Euler runs stay as they were.
+        let e = Config::from_value(
+            toml::from_str(&cfd_text("cfd", "euler", "[1.8, 2.4]", "nondimensional = true")).unwrap(),
+            Some(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples")),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("[IY-C142]"), "{e}");
+        let euler = cfd_cfg("cfd", "euler", "[1.8, 2.4]", "");
+        assert_eq!(both(&euler), both(&cfd_cfg("cfd", "euler", "[1.8, 2.4]", "nondimensional = false")));
+        assert!(stamp(&euler).is_none());
+        // Barrowman and panel tables do not see the CFD block at all, whatever it says about the formulation.
+        let plain = cfd_cfg("barrowman", "rans", "[1.8, 2.4]", "");
+        let keyed = cfd_cfg("barrowman", "rans", "[1.8, 2.4]", "nondimensional = true");
+        assert_eq!(both(&plain), both(&keyed));
+        assert!(aero_inputs(&plain).unwrap().get("cfd").is_none() && aero_inputs(&keyed).unwrap().get("cfd").is_none());
+        let plain = cfd_cfg("panel", "euler", "[1.8]", "");
+        let keyed = cfd_cfg("panel", "euler", "[1.8]", "nondimensional = true");
+        assert_eq!(both(&plain), both(&keyed));
     }
 
     #[test]

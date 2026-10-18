@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 from matplotlib.tri import LinearTriInterpolator, Triangulation
 
-from extract_cfd_fields import mach_cp, read_cfg, read_restart
+from extract_cfd_fields import freestream_in_run_units, mach_cp, read_cfg, read_restart
 
 X_STATION = 0.75  # body station of the wall-normal profile and the mesh zoom [m] (half the body length)
 MESH_WIN = ((0.72, 0.78), (0.0, 0.03))  # x range, height above the wall [m] of the mesh zoom
@@ -61,8 +61,7 @@ def main() -> None:
         pts, faces = read_symmetry(mesh_file(cdir, minf))
         sol = read_restart(cdir / case / "restart.dat")
         mach, _ = mach_cp(sol, cfg)
-        g, p_inf, t_inf = float(cfg["GAMMA_VALUE"]), float(cfg["FREESTREAM_PRESSURE"]), float(cfg["FREESTREAM_TEMPERATURE"])
-        u_inf = minf * np.sqrt(g * float(cfg["GAS_CONSTANT"]) * t_inf)
+        u_inf = freestream_in_run_units(cfg)[1]  # in the units of the restart file (SI or non-dimensional)
         speed = np.sqrt(sol["Momentum_x"] ** 2 + sol["Momentum_y"] ** 2 + sol["Momentum_z"] ** 2) / sol["Density"] / u_inf
 
         used = np.unique(np.concatenate([np.array(f) for f in faces]))

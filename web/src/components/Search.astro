@@ -23,7 +23,7 @@ const top = import.meta.env.BASE_URL.replace(/\/?$/, "/");
         var s = document.createElement("script");
         s.src = top + "pagefind/pagefind-ui.js";
         s.onload = function () {
-          new PagefindUI({ element: "#iy-search-ui", baseUrl: top, showSubResults: true, resetStyles: false,
+          new PagefindUI({ element: "#iy-search-ui", baseUrl: top, showSubResults: true, showImages: false, resetStyles: false,
                            translations: { placeholder: "サイトを検索", zero_results: "見つからない: [SEARCH_TERM]" } });
           resolve();
         };

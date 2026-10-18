@@ -641,6 +641,8 @@ fn cfd_provenance(
         solver_version: tools.su2.version.clone(),
         model: format!("{:?}", cfd.model).to_lowercase(),
         turbulence_model: rans.then(|| "Spalart-Allmaras (SA-neg, FT2)".to_string()),
+        scheme: Some(format!("{:?}", cfd.scheme).to_lowercase()),
+        limiter: cfd.effective_limiter().map(|l| l.name().to_string()),
         surface: opts.get("surface").and_then(|v| v.as_str()).unwrap_or("panel_mesh").to_string(),
         mesh: aero::quality::MeshProvenance {
             size_factor: Some(cfd.size_factor),
@@ -1006,6 +1008,38 @@ mod tests {
         // Euler: the record has no per-Mach list at all.
         let euler = cfd_provenance(&CfdOptions { wall_size: 0.002, ..Default::default() }, &report, &stats, &[], &[]);
         assert!(serde_json::to_value(&euler).unwrap()["mesh"].get("per_mach").is_none());
+    }
+
+    #[test]
+    fn provenance_records_the_scheme_and_the_limiter_in_effect() {
+        let report = tools::ToolReport {
+            prefix: None,
+            su2: tools::ToolInfo { name: "SU2_CFD", path: None, version: None, problem: None },
+            mpi: tools::ToolInfo { name: "mpirun", path: None, version: None, problem: None },
+            gmsh: tools::ToolInfo { name: "gmsh", path: None, version: None, problem: None },
+            manifold: tools::ToolInfo { name: "manifold3d", path: None, version: None, problem: None },
+        };
+        let stats = mesh::MeshStats::default();
+        let rec = |o: CfdOptions| {
+            let p = cfd_provenance(&o, &report, &stats, &[], &[]);
+            (p.scheme.clone(), p.limiter.clone(), serde_json::to_value(&p).unwrap())
+        };
+        let name = |s: &Option<String>| s.as_deref().map(str::to_string);
+        // Euler: Roe and Venkatakrishnan, whatever the key says.
+        let (scheme, limiter, _) = rec(CfdOptions::default());
+        assert_eq!((name(&scheme), name(&limiter)), (Some("roe".into()), Some("venkatakrishnan".into())));
+        // RANS: the default is Venkatakrishnan; the key is recorded as the limiter in effect.
+        let (scheme, limiter, _) = rec(CfdOptions::rans());
+        assert_eq!((name(&scheme), name(&limiter)), (Some("roe".into()), Some("venkatakrishnan".into())));
+        let (scheme, limiter, json) = rec(CfdOptions { limiter: Some(config::Limiter::VanAlbadaEdge), ..CfdOptions::rans() });
+        assert_eq!((name(&scheme), name(&limiter)), (Some("roe".into()), Some("van_albada_edge".into())));
+        assert_eq!((json["scheme"].as_str(), json["limiter"].as_str()), (Some("roe"), Some("van_albada_edge")));
+        let (scheme, limiter, _) = rec(CfdOptions { scheme: Scheme::Hllc, ..CfdOptions::rans() });
+        assert_eq!((name(&scheme), name(&limiter)), (Some("hllc".into()), Some("venkatakrishnan".into())));
+        // JST has no limiter: the field is not written.
+        let (scheme, limiter, json) = rec(CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() });
+        assert_eq!((name(&scheme), limiter), (Some("jst".into()), None));
+        assert!(json.get("limiter").is_none(), "{json}");
     }
 
     #[test]

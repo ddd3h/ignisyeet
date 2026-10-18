@@ -2,21 +2,22 @@
 # Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke)
 """Turn a paper of technical report IY-TR-2026-01 (English or Japanese) into its R&D web page.
 
-The outputs are committed, so the documentation build does not need this script.
-Run it by hand after a paper changes, once per language (needs pandoc, LuaLaTeX and pdftocairo):
+The outputs are committed, so the website build does not need this script.
+Run it by hand from the repository root after a paper changes, once per language
+(needs pandoc, LuaLaTeX and pdftocairo):
 
-    uv run --project . --with pypandoc_binary python scripts/make_tr_page.py \\
-        [--lang en|ja] [--paper ../research/IY-TR-2026-01/paper/<lang>] [--figures ../research/IY-TR-2026-01/nasa_vv/figures]
+    uv run --project doc --with pypandoc_binary python web/scripts/make_tr_page.py \\
+        [--lang en|ja] [--paper research/IY-TR-2026-01/paper/<lang>] [--figures research/IY-TR-2026-01/nasa_vv/figures]
 
 It writes, for --lang en (the default)
-  source/research/IY-TR-2026-01/paper.html           the table of contents and the paper body (HTML fragment, MathML, numbered)
-  extra/research/IY-TR-2026-01/fig/concept.svg        the concept figure (TikZ in the paper), rendered on its own
-  extra/research/IY-TR-2026-01/IY-TR-2026-01.pdf      the built paper, when main.pdf exists
+  web/src/content/research/IY-TR-2026-01/paper.html      the table of contents and the paper body (HTML fragment, MathML, numbered)
+  web/public/research/IY-TR-2026-01/fig/concept.svg      the concept figure (TikZ in the paper), rendered on its own
+  web/public/research/IY-TR-2026-01/IY-TR-2026-01.pdf    the built paper, when main.pdf exists
 and for --lang ja
-  source/research/IY-TR-2026-01/paper-ja.html        the same for the Japanese paper (the page is ja/index.rst)
-  extra/research/IY-TR-2026-01/fig/concept-ja.svg     the concept figure with its Japanese labels
-  extra/research/IY-TR-2026-01/IY-TR-2026-01-ja.pdf   the built Japanese paper, when main.pdf exists
-Both write extra/research/IY-TR-2026-01/fig/{layer1_cp,validation_bands}.svg, the plots shared by the
+  web/src/content/research/IY-TR-2026-01/paper-ja.html   the same for the Japanese paper
+  web/public/research/IY-TR-2026-01/fig/concept-ja.svg   the concept figure with its Japanese labels
+  web/public/research/IY-TR-2026-01/IY-TR-2026-01-ja.pdf the built Japanese paper, when main.pdf exists
+Both write web/public/research/IY-TR-2026-01/fig/{layer1_cp,validation_bands}.svg, the plots shared by the
 two papers, cropped as in the paper.
 """
 
@@ -28,10 +29,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-DOC = Path(__file__).resolve().parent.parent
+WEB = Path(__file__).resolve().parent.parent
+ROOT = WEB.parent
 REPORT = "IY-TR-2026-01"
-OUT_SOURCE = DOC / "source" / "research" / REPORT
-OUT_EXTRA = DOC / "extra" / "research" / REPORT
+OUT_SOURCE = WEB / "src" / "content" / "research" / REPORT
+OUT_EXTRA = WEB / "public" / "research" / REPORT
 
 # The paper cuts the bottom of these figures (their own notes) with \includegraphics[trim=0 <pt> 0 0].
 CROP_BOTTOM_PT = {"layer1_cp": 80, "validation_bands": 112}
@@ -221,11 +223,11 @@ def contents(html, lang, text):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--lang", choices=sorted(LANGS), default="en")
-    ap.add_argument("--paper", type=Path, help="the paper's directory (default: ../research/IY-TR-2026-01/paper/<lang>)")
-    ap.add_argument("--figures", type=Path, default=DOC.parent / "research" / REPORT / "nasa_vv" / "figures")
+    ap.add_argument("--paper", type=Path, help="the paper's directory (default: research/IY-TR-2026-01/paper/<lang>)")
+    ap.add_argument("--figures", type=Path, default=ROOT / "research" / REPORT / "nasa_vv" / "figures")
     args = ap.parse_args()
     lang, text = args.lang, LANGS[args.lang]
-    paper = args.paper or DOC.parent / "research" / REPORT / "paper" / lang
+    paper = args.paper or ROOT / "research" / REPORT / "paper" / lang
     tex = (paper / "main.tex").read_text()
     fig = OUT_EXTRA / "fig"
     fig.mkdir(parents=True, exist_ok=True)

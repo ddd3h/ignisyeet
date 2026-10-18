@@ -1,0 +1,30 @@
+{
+  "id": "IY-TR-2026-01",
+  "year": 2026,
+  "kind": { "en": "Technical report", "ja": "技術報告" },
+  "title": {
+    "en": "NASA CFD verification and validation of IgnisYeet v0.4.0",
+    "ja": "NASAの手順によるIgnisYeet v0.4.0のCFDの検証と妥当性確認"
+  },
+  "authors": { "en": "Daisuke Nishihama", "ja": "西濱 大将" },
+  "date": { "en": "October 2026", "ja": "2026年10月" },
+  "publicationDate": "2026/10",
+  "keywords": {
+    "en": "verification and validation, grid convergence index, SU2, rocket aerodynamics, uncertainty quantification",
+    "ja": "検証と妥当性確認, 格子収束指標, SU2, ロケット空力, 不確かさの定量化"
+  },
+  "summary": "We ask whether the NASA WIND/NPARC procedure (AIAA G-077-1998) can quantify the numerical uncertainty of IgnisYeet, whose automated CAD-to-coefficient pipeline drives SU2. The answer: the solver reproduces exact inviscid pressures, but the automated chain’s uncertainty was not reliably quantified, and three obstacles stand behind this.",
+  "description": {
+    "en": "IY-TR-2026-01. NASA CFD verification and validation of IgnisYeet v0.4.0: whether the NASA WIND/NPARC procedure can quantify the numerical uncertainty of an automated CAD-to-coefficient CFD pipeline.",
+    "ja": "IY-TR-2026-01（日本語版）。NASA WIND/NPARC の手順で、CAD から係数まで CFD を自動で実行する IgnisYeet v0.4.0 の数値不確かさを定量化できるかを問う技術報告。"
+  },
+  "thumbnail": "fig/layer1_cp.svg",
+  "pdf": { "en": "IY-TR-2026-01.pdf", "ja": "IY-TR-2026-01-ja.pdf" },
+  "bib": "IY-TR-2026-01.bib",
+  "bibtex": "@techreport{nishihama2026iytr202601,\n  author      = {Nishihama, Daisuke},\n  title       = {{NASA} {CFD} verification and validation of {IgnisYeet} v0.4.0},\n  institution = {IgnisYeet},\n  type        = {Technical report},\n  number      = {IY-TR-2026-01},\n  year        = {2026},\n  month       = oct,\n  url         = {https://www.ddd3h.com/ignisyeet/research/IY-TR-2026-01/}\n}",
+  "citeText": {
+    "en": "Nishihama, D. (2026). <i>NASA CFD verification and validation of IgnisYeet v0.4.0</i> (Technical report IY-TR-2026-01). IgnisYeet. https://www.ddd3h.com/ignisyeet/research/IY-TR-2026-01/",
+    "ja": "Nishihama, D. (2026). <i>NASA CFD verification and validation of IgnisYeet v0.4.0</i> (Technical report IY-TR-2026-01). IgnisYeet. https://www.ddd3h.com/ignisyeet/research/IY-TR-2026-01/"
+  },
+  "shareTitle": "NASA CFD verification and validation of IgnisYeet v0.4.0 (IY-TR-2026-01)"
+}

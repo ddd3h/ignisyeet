@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke)
-"""Draw the 1200 x 630 Open Graph image of the documentation site (source/_static/ogp.png).
+"""Draw the 1200 x 630 Open Graph image of the website and the manual (web/public/ogp.png, doc/source/_static/ogp.png).
 
-The image is committed, so the documentation build does not need this script.
-Run it by hand after the logo, the wording or the screenshots change (needs inkscape and Pillow):
+The image is committed, so the website and manual builds do not need this script.
+Run it by hand from the repository root after the logo, the wording or the screenshots change
+(needs inkscape and Pillow):
 
-    uv run --project . python scripts/make_ogp.py
+    uv run --project doc python web/scripts/make_ogp.py
 
-It uses the logo mark and the screenshots of the top page (source/_static/landing/).
+It uses the logo mark and the screenshots of the top page (web/public/landing/).
 """
 
 import subprocess
@@ -16,8 +17,9 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-DOC = Path(__file__).resolve().parent.parent
-LANDING = DOC / "source" / "_static" / "landing"
+WEB = Path(__file__).resolve().parent.parent
+DOC = WEB.parent / "doc"
+LANDING = WEB / "public" / "landing"
 W, H = 1200, 630
 BG, INK, INK2, ACCENT = (20, 21, 25), (246, 243, 236), (170, 168, 160), (255, 122, 69)
 JP = "/usr/share/fonts/opentype/ipaexfont-gothic/ipaexg.ttf"
@@ -85,9 +87,9 @@ def main() -> None:
     shadow(img, term, (590, 330))
     img.alpha_composite(term, (590, 330))
 
-    out = DOC / "source" / "_static" / "ogp.png"
-    img.convert("RGB").save(out, optimize=True)
-    print(f"wrote {out}")
+    for out in (WEB / "public" / "ogp.png", DOC / "source" / "_static" / "ogp.png"):
+        img.convert("RGB").save(out, optimize=True)
+        print(f"wrote {out}")
 
 
 if __name__ == "__main__":

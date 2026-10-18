@@ -1,0 +1,210 @@
+---
+// One R&D report page, used for both languages: <Report r={r} lang="en" /> and lang="ja".
+// The <div class="iy"> is the one of the old research/IY-TR-2026-01/index.html (en) and .../ja/index.html (ja).
+import Base from "../layouts/Base.astro";
+
+interface Props {
+  r: {
+    id: string;
+    title: { en: string; ja: string };
+    kind: { en: string; ja: string };
+    authors: { en: string; ja: string };
+    date: { en: string; ja: string };
+    publicationDate: string;
+    keywords: { en: string; ja: string };
+    description: { en: string; ja: string };
+    pdf: { en: string; ja: string };
+    bib: string;
+    bibtex: string;
+    citeText: { en: string; ja: string };
+    shareTitle: string;
+  };
+  lang: "en" | "ja";
+}
+const { r, lang } = Astro.props;
+
+// The paper body, written by scripts/make_tr_page.py (.rst ".. raw:: html :file: paper.html").
+const papers = import.meta.glob("../content/research/*/paper*.html", { query: "?raw", import: "default", eager: true });
+const paper = papers[`../content/research/${r.id}/${lang === "en" ? "paper.html" : "paper-ja.html"}`] as string;
+
+const site = "https://www.ddd3h.com/ignisyeet/research/";
+const url = `${site}${r.id}/`;
+const hreflang = { en: url, ja: `${url}ja/` };
+// The citation_author of the old page puts the family name first ("Nishihama, Daisuke").
+const [given, ...family] = r.authors.en.split(" ");
+const citationAuthor = `${family.join(" ")}, ${given}`;
+
+// Every label the two languages write differently (the "lang" attributes of the old pages included).
+const labels = {
+  en: {
+    crumb: "../",
+    langHref: "ja/",
+    langCode: "ja",
+    langLabel: "日本語で読む",
+    pageLang: "en" as string | undefined,
+    kind: r.kind.en,
+    author: r.authors.en,
+    date: r.date.en,
+    keywords: `Keywords: ${r.keywords.en}`,
+    pdf: r.pdf.en,
+    bib: r.bib,
+    cite: "Cite",
+    share: "Share",
+    shareTitle: "Share this report",
+    close: "Close",
+    shareUrlLabel: "Link to this report",
+    copyLink: "Copy link",
+    mail: "Email",
+    citeTitle: "Cite this report",
+    copy: "Copy",
+    copied: "Copied",
+    text: "Text",
+    bibLang: undefined as string | undefined,
+  },
+  ja: {
+    crumb: "../../",
+    langHref: "../",
+    langCode: "en",
+    langLabel: "Read in English",
+    pageLang: undefined as string | undefined,
+    kind: r.kind.ja,
+    author: r.authors.ja,
+    date: r.date.ja,
+    keywords: `キーワード：${r.keywords.ja}`,
+    pdf: `../${r.pdf.ja}`,
+    bib: `../${r.bib}`,
+    cite: "引用",
+    share: "共有",
+    shareTitle: "この報告を共有する（英語版のページ）",
+    close: "閉じる",
+    shareUrlLabel: "この報告へのリンク",
+    copyLink: "リンクをコピー",
+    mail: "メール",
+    citeTitle: "この報告を引用する（英語版）",
+    copy: "コピー",
+    copied: "コピーしました",
+    text: "テキスト",
+    bibLang: "en" as string | undefined,
+  },
+};
+const d = labels[lang];
+
+// The one script element of the page, rendered with is:inline and set:html (below). The report URL and
+// title and the labels are written into it from r and from the language dictionary; everything else is
+// the script of the old report page, kept byte for byte.
+const script = `
+(function () {
+  var toc = document.querySelector(".iy-toc");
+  if (!toc) { return; }
+  var details = toc.querySelector("details");
+  if (matchMedia("(max-width: 66.99em)").matches) { details.open = false; }
+  var links = {};
+  toc.querySelectorAll("a").forEach(function (a) { links[a.getAttribute("href").slice(1)] = a; });
+  var heads = Array.prototype.filter.call(document.querySelectorAll(".iy-paper h2[id], .iy-paper h3[id]"), function (h) { return links[h.id]; });
+  var current = null;
+  var update = function () {
+    var active = heads[0];
+    for (var i = 0; i < heads.length; i++) { if (heads[i].getBoundingClientRect().top < 120) { active = heads[i]; } else { break; } }
+    if (active === current) { return; }
+    if (current) { links[current.id].removeAttribute("aria-current"); }
+    current = active;
+    var a = links[current.id];
+    a.setAttribute("aria-current", "location");
+    var box = toc.getBoundingClientRect(), r = a.getBoundingClientRect();
+    if (r.top < box.top || r.bottom > box.bottom) { a.scrollIntoView({ block: "nearest" }); }
+  };
+  addEventListener("scroll", update, { passive: true });
+  update();
+  toc.addEventListener("click", function (e) { if (e.target.closest("a") && matchMedia("(max-width: 66.99em)").matches) { details.open = false; } });
+})();
+(function () {
+  var dialog = document.getElementById("iy-share"), opener = document.getElementById("iy-share-open");
+  // Both language pages share the English report.
+  var url = ${JSON.stringify(url)}, title = ${JSON.stringify(r.shareTitle)};
+  var u = encodeURIComponent(url), t = encodeURIComponent(title);
+  document.getElementById("iy-share-url").value = url;
+  document.getElementById("iy-share-x").href = "https://x.com/intent/post?url=" + u + "&text=" + t;
+  document.getElementById("iy-share-linkedin").href = "https://www.linkedin.com/sharing/share-offsite/?url=" + u;
+  document.getElementById("iy-share-facebook").href = "https://www.facebook.com/sharer/sharer.php?u=" + u;
+  document.getElementById("iy-share-mail").href = "mailto:?subject=" + t + "&body=" + u;
+  opener.addEventListener("click", function () {
+    // Phones and some desktops have a system share sheet; use it when there is one.
+    if (navigator.share) { navigator.share({ title: title, url: url }).catch(function () {}); return; }
+    if (typeof dialog.showModal === "function") { dialog.showModal(); }
+  });
+  dialog.addEventListener("click", function (e) { if (e.target === dialog) { dialog.close(); } });
+  var copy = document.getElementById("iy-share-copy");
+  copy.addEventListener("click", function () {
+    var done = function () { copy.textContent = ${JSON.stringify(d.copied)}; setTimeout(function () { copy.textContent = ${JSON.stringify(d.copyLink)}; }, 1600); };
+    if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(url).then(done); }
+    else { document.getElementById("iy-share-url").select(); }
+  });
+})();
+(function () {
+  var dialog = document.getElementById("iy-cite"), opener = document.getElementById("iy-cite-open");
+  if (!dialog || typeof dialog.showModal !== "function") { opener.hidden = true; return; }
+  opener.addEventListener("click", function () { dialog.showModal(); });
+  dialog.addEventListener("click", function (e) { if (e.target === dialog) { dialog.close(); } });
+  dialog.querySelectorAll(".iy-cite-copy").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var text = document.getElementById(btn.getAttribute("data-target")).textContent;
+      var done = function () { btn.textContent = ${JSON.stringify(d.copied)}; setTimeout(function () { btn.textContent = ${JSON.stringify(d.copy)}; }, 1600); };
+      if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).then(done); }
+    });
+  });
+})();
+`;
+---
+<Base title={`${r.id}: ${r.title[lang]} - IgnisYeet`} ogTitle={`${r.id}: ${r.title[lang]}`} description={r.description[lang]} hreflang={hreflang} navCurrent="research">
+  {lang === "en" && (
+    <Fragment slot="head">
+      <meta name="citation_title" content={r.title.en} />
+      <meta name="citation_author" content={citationAuthor} />
+      <meta name="citation_publication_date" content={r.publicationDate} />
+      <meta name="citation_technical_report_institution" content="IgnisYeet" />
+      <meta name="citation_technical_report_number" content={r.id} />
+      <meta name="citation_language" content="en" />
+      <meta name="citation_pdf_url" content={`${site}${r.id}/${r.pdf.en}`} />
+    </Fragment>
+  )}
+
+  <div class="iy">
+
+    <header class="iy-hero iy-page-hero">
+      <div class="iy-wrap">
+        <div class="iy-hero-top"><p class="iy-crumb"><a href={d.crumb}>R&amp;D</a></p><a class="iy-lang" href={d.langHref} hreflang={d.langCode} lang={d.langCode} title={d.langLabel} aria-label={d.langLabel}><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg></a></div>
+        <p class="iy-badges"><span class="iy-badge">{r.id}</span><span class="iy-badge">{d.kind}</span></p>
+        <p class="iy-page-title iy-report-title" role="presentation" lang={d.pageLang}>{r.title[lang]}</p>
+        <p class="iy-meta" lang={d.pageLang}>{d.author} ／ {d.date}</p>
+        <p class="iy-meta" lang={d.pageLang}>{d.keywords}</p>
+        <p class="iy-actions"><a class="iy-btn iy-btn-primary" href={d.pdf}><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 11v6M9.5 14.5 12 17l2.5-2.5"/></svg>PDF</a><button type="button" class="iy-btn" id="iy-cite-open" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="currentColor"><path d="M9.6 6C6.5 6.9 4.5 9.6 4.5 13v5h6v-6H7.6c.2-1.9 1.4-3.4 3.2-4.1zm9 0c-3.1.9-5.1 3.6-5.1 7v5h6v-6h-2.9c.2-1.9 1.4-3.4 3.2-4.1z"/></svg>{d.cite}</button><button type="button" class="iy-btn" id="iy-share-open" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>{d.share}</button></p>
+        <dialog class="iy-cite iy-share" id="iy-share" aria-labelledby="iy-share-title" lang={d.pageLang}>
+          <div class="iy-cite-head"><p class="iy-cite-title" id="iy-share-title">{d.shareTitle}</p><form method="dialog"><button class="iy-search-close" aria-label={d.close}>Esc</button></form></div>
+          <div class="iy-cite-block">
+            <div class="iy-share-link"><input type="text" id="iy-share-url" readonly aria-label={d.shareUrlLabel}><button type="button" class="iy-cite-copy" id="iy-share-copy">{d.copyLink}</button></div>
+            <ul class="iy-share-targets">
+              <li><a id="iy-share-x" target="_blank" rel="noopener">X</a></li>
+              <li><a id="iy-share-linkedin" target="_blank" rel="noopener">LinkedIn</a></li>
+              <li><a id="iy-share-facebook" target="_blank" rel="noopener">Facebook</a></li>
+              <li><a id="iy-share-mail">{d.mail}</a></li>
+            </ul>
+          </div>
+        </dialog>
+        <dialog class="iy-cite" id="iy-cite" aria-labelledby="iy-cite-title" lang={d.pageLang}>
+          <div class="iy-cite-head"><p class="iy-cite-title" id="iy-cite-title">{d.citeTitle}</p><form method="dialog"><button class="iy-search-close" aria-label={d.close}>Esc</button></form></div>
+          <div class="iy-cite-block">
+            <div class="iy-cite-label"><span>BibTeX</span><span><a href={d.bib} download>.bib</a><button type="button" class="iy-cite-copy" data-target="iy-cite-bib">{d.copy}</button></span></div>
+            <pre id="iy-cite-bib" lang={d.bibLang}>{r.bibtex}</pre>
+          </div>
+          <div class="iy-cite-block">
+            <div class="iy-cite-label"><span>{d.text}</span><button type="button" class="iy-cite-copy" data-target="iy-cite-text">{d.copy}</button></div>
+            <p id="iy-cite-text" lang={d.bibLang} set:html={r.citeText[lang]}></p>
+          </div>
+        </dialog>
+      </div>
+    </header>
+
+    <div class="iy-wrap iy-paper-layout"><Fragment set:html={paper} /></div>
+    <script is:inline set:html={script}></script>
+  </div>
+</Base>

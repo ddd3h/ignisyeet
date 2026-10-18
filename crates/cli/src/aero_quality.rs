@@ -77,6 +77,21 @@ fn class(stats: &QualityStats, e: &Extent, finding: bool) -> Value {
     o
 }
 
+/// The lookups that used nodes resting on a failed case, with the number of such nodes in the table: `null` when no node
+/// of the table rests on a failed case. `nodes` are table nodes, the rest is a class of lookups as in [`class`].
+fn bridged(stats: &QualityStats, table: &AeroTable) -> Value {
+    let nodes = table.meta.quality.as_ref().map_or(0, aero::quality::QualityMap::bridged_count);
+    if nodes == 0 {
+        return Value::Null;
+    }
+    let mut o = match class(stats, &stats.bridged, true) {
+        Value::Null => json!({ "lookups": 0 }),
+        o => o,
+    };
+    o["nodes"] = json!(nodes);
+    o
+}
+
 /// The largest dynamic pressure of each origin and status class as a fraction of the run's: `null` for a class without
 /// lookups (or when no dynamic pressure was given).
 fn q_fractions(stats: &QualityStats) -> Value {
@@ -103,6 +118,11 @@ fn q_fractions(stats: &QualityStats) -> Value {
 ///   case known not to be converged, and nodes of a case of unknown convergence (and of no case known not to be
 ///   converged), with their Mach and angle extent, `q_fraction` and `significant`; `null` when there were none.
 ///   `empirical`: the lookups whose doubtful-most node was empirical (above the highest computed angle); informational.
+/// * `bridged`: the nodes of the table that rest on a case that failed (it left no coefficients, the table is bridged
+///   across it; `nodes`) and the lookups that used one (`lookups`, `mach`, `alpha_deg_max`, `q_fraction`, `significant`
+///   as above); `null` when no node does. Such a node carries the status of the failed case, at least `unknown`, so these
+///   lookups are also counted in `unconverged` or `unverified`; `bridged` says how many of them rest on a failed case and
+///   not on a case that was computed and did not converge.
 /// * `nodes_converged`: no lookup that matters used a node of a case known not to be converged (false: the run exits with
 ///   status 3). A lookup matters when the class reached [`Q_SIGNIFICANCE`] of the run's maximum dynamic pressure.
 /// * `within_mach_range`: no lookup that matters used an extrapolated node (outside the computed Mach range).
@@ -134,6 +154,7 @@ pub fn json(stats: &QualityStats, table: &AeroTable, method: &str) -> Value {
         "empirical": class(stats, &stats.empirical, false),
         "unconverged": class(stats, &stats.unconverged, true),
         "unverified": class(stats, &stats.unverified, true),
+        "bridged": bridged(stats, table),
         "nodes_converged": !stats.is_significant(&stats.unconverged),
         "within_mach_range": !stats.is_significant(&stats.extrapolated),
     })
@@ -174,6 +195,17 @@ pub fn findings(stats: &QualityStats, table: &AeroTable) -> Findings {
         return f;
     }
     let total = stats.lookups;
+    // Lookups that used a node resting on a failed case (also counted in the class of their status).
+    let failed = if stats.is_significant(&stats.bridged) {
+        format!(
+            "; {} of the lookups used nodes that rest on a case that failed ({}): it left no coefficients and the table is bridged across it from the cases \
+             around it",
+            stats.bridged.lookups,
+            range_text(stats, &stats.bridged)
+        )
+    } else {
+        String::new()
+    };
     if stats.is_significant(&stats.unconverged) {
         let n = stats.unconverged.lookups;
         let classes: Vec<String> =
@@ -181,7 +213,7 @@ pub fn findings(stats: &QualityStats, table: &AeroTable) -> Findings {
         let body = format!(
             "{n} of {total} aero lookups used table nodes that depend on CFD cases that did not converge ({}; {}): the coefficients there carry an iterative \
              error the table does not bound; rerun those cases to convergence (more iterations, a smoother mesh) or keep the flight away from them, see \
-             convergence in cfd_cases.csv and cfd_report.json",
+             convergence in cfd_cases.csv and cfd_report.json (a case that failed has no result: failed.json in its directory says why){failed}",
             classes.join(", "),
             range_text(stats, &stats.unconverged)
         );
@@ -202,8 +234,9 @@ pub fn findings(stats: &QualityStats, table: &AeroTable) -> Findings {
         let n = stats.unverified.lookups;
         f.warnings.push(format!(
             "[IY-O552] {n} of {total} aero lookups used table nodes of CFD cases whose convergence is unknown ({}): a case whose stored result has no \
-             convergence classification, or with too little history to judge it; delete their done.json in the CFD working directory and run aero again to \
-             solve and classify them",
+             convergence classification, or with too little history to judge it, or a case that failed; delete their done.json in the CFD working directory \
+             and run aero again to solve and classify them (a case that failed has no done.json: run aero again, failed.json in its directory says why it \
+             failed){failed}",
             range_text(stats, &stats.unverified)
         ));
     }
@@ -296,6 +329,51 @@ mod tests {
         assert_eq!(j["extrapolated"]["mach"], json!([2.5, 3.0]));
         assert_eq!(j["unverified"]["lookups"], 1);
         assert_eq!(j["extent"]["mach"], json!([0.3, 3.0]));
+    }
+
+    #[test]
+    fn lookups_on_nodes_that_rest_on_a_failed_case_are_counted_apart_from_the_computed_cases_that_did_not_converge() {
+        // Row 1 (Mach 1) rests on a case that failed and was classified diverged, row 2 (Mach 2) on a computed case that
+        // stalled, row 3 (Mach 3) on a case that failed and left no usable history; row 0 is clean.
+        let t = table(|i| match i {
+            1 => NodeQuality::new(Origin::Interpolated, Some(Convergence::Diverged)).with_bridged(true),
+            2 => NodeQuality::new(Origin::Computed, Some(Convergence::Stalled)),
+            3 => NodeQuality::new(Origin::Interpolated, Some(Convergence::Unknown)).with_bridged(true),
+            _ => NodeQuality::new(Origin::Interpolated, Some(Convergence::Converged)),
+        });
+        t.lookup_q(0.0, 0.02, 50_000.0); // row 0 only
+        t.lookup_q(1.0, 0.02, 50_000.0); // row 1 only: the failed case, diverged
+        t.lookup_q(2.0, 0.02, 80_000.0); // row 2 only: the computed case that stalled
+        t.lookup_q(3.0, 0.02, 40_000.0); // row 3 only: the failed case without a verdict
+        let s = t.quality_stats();
+        assert_eq!((s.unconverged.lookups, s.unverified.lookups, s.bridged.lookups), (2, 1, 2), "{s:?}");
+        let j = json(&s, &t, "cfd");
+        assert_eq!(j["bridged"]["nodes"], 6, "two rows of three nodes");
+        assert_eq!((j["bridged"]["lookups"].as_u64(), j["bridged"]["significant"].as_bool()), (Some(2), Some(true)));
+        assert_eq!(j["bridged"]["mach"], json!([1.0, 3.0]));
+        assert!((j["bridged"]["q_fraction"].as_f64().unwrap() - 0.625).abs() < 1e-12);
+        assert_eq!(j["unconverged"]["lookups"], 2, "the failed case is in the class of its status, like the computed one");
+        let f = findings(&s, &t);
+        let why = f.not_usable.as_deref().unwrap();
+        assert!(
+            why.contains("(1 stalled, 1 diverged;") && why.contains("; 2 of the lookups used nodes that rest on a case that failed (Mach 1.00 to 3.00"),
+            "{why}"
+        );
+        assert!(why.contains("failed.json"), "{why}");
+        let w = f.warnings.iter().find(|w| w.starts_with("[IY-O552]")).unwrap();
+        assert!(w.contains("or a case that failed") && w.contains("2 of the lookups used nodes that rest on a case that failed"), "{w}");
+        // A table that has no such node says null.
+        let plain = table(|_| NodeQuality::new(Origin::Interpolated, Some(Convergence::Stalled)));
+        plain.lookup(0.5, 0.02);
+        let j = json(&plain.quality_stats(), &plain, "cfd");
+        assert!(j["bridged"].is_null());
+        assert!(!findings(&plain.quality_stats(), &plain).not_usable.unwrap().contains("rest on a case that failed"));
+        // Nodes that rest on a failed case, and no lookup that used one: the object says so.
+        let t = table(|i| NodeQuality::new(Origin::Interpolated, Some(Convergence::Unknown)).with_bridged(i == 3));
+        t.lookup(0.5, 0.02);
+        let j = json(&t.quality_stats(), &t, "cfd");
+        assert_eq!((j["bridged"]["nodes"].as_u64(), j["bridged"]["lookups"].as_u64()), (Some(3), Some(0)));
+        assert!(j["bridged"].get("mach").is_none());
     }
 
     #[test]
@@ -427,6 +505,60 @@ mod tests {
         external(&mut plain, &td2, None);
         assert_eq!(crate::run_sim(&plain, None).unwrap(), None);
         assert_eq!(read(&plain, "summary.json")["apogee"].as_f64().unwrap(), flown);
+    }
+
+    #[test]
+    fn sim_on_nodes_that_rest_on_a_failed_case_classified_diverged_exits_3_and_names_the_failed_case() {
+        let (mut cfg, td) = sample_config("failed_diverged");
+        // The cases between Mach 0.8 and 1.2 failed and were classified diverged; the table is bridged across them.
+        external(
+            &mut cfg,
+            &td,
+            Some(&|m, _| {
+                NodeQuality::new(Origin::Interpolated, if (0.8..=1.2).contains(&m) { Some(Convergence::Diverged) } else { CONV })
+                    .with_bridged((0.8..=1.2).contains(&m))
+            }),
+        );
+        let why = crate::run_sim(&cfg, None).unwrap().expect("nodes bridged across a diverged case were used");
+        assert!(why.starts_with("RESULTS NOT USABLE: [IY-O034] "), "{why}");
+        assert!(why.contains("diverged") && why.contains("rest on a case that failed"), "{why}");
+        let j = read(&cfg, "summary.json");
+        assert!(has(&j, "O550"), "{}", j["warnings"]);
+        let q = &j["aero_quality"];
+        assert_eq!((q["nodes_converged"].as_bool(), q["by_status"]["diverged"].as_u64().unwrap() > 0), (Some(false), true));
+        assert!(q["bridged"]["nodes"].as_u64().unwrap() > 0 && q["bridged"]["lookups"].as_u64().unwrap() > 0, "{q}");
+        assert_eq!(q["bridged"]["significant"].as_bool(), Some(true));
+        assert!(
+            q["bridged"]["lookups"].as_u64() <= q["unconverged"]["lookups"].as_u64(),
+            "the lookups that used a failed case's nodes are in the class of its status"
+        );
+        // Nothing about the flight changed: the same table without the map flies identically.
+        let flown = j["apogee"].as_f64().unwrap();
+        let (mut plain, td2) = sample_config("failed_diverged_plain");
+        external(&mut plain, &td2, None);
+        assert_eq!(crate::run_sim(&plain, None).unwrap(), None);
+        assert_eq!(read(&plain, "summary.json")["apogee"].as_f64().unwrap(), flown);
+    }
+
+    #[test]
+    fn sim_on_nodes_that_rest_on_a_failed_case_with_no_usable_history_warns_without_exit_3() {
+        let (mut cfg, td) = sample_config("failed_unknown");
+        external(
+            &mut cfg,
+            &td,
+            Some(&|m, _| {
+                NodeQuality::new(Origin::Interpolated, if (0.8..=1.2).contains(&m) { Some(Convergence::Unknown) } else { CONV })
+                    .with_bridged((0.8..=1.2).contains(&m))
+            }),
+        );
+        assert_eq!(crate::run_sim(&cfg, None).unwrap(), None, "unknown convergence does not stop the run");
+        let j = read(&cfg, "summary.json");
+        assert!(has(&j, "O552") && !has(&j, "O550"), "{}", j["warnings"]);
+        let w = j["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).find(|w| w.starts_with("[IY-O552]")).unwrap();
+        assert!(w.contains("rest on a case that failed") && w.contains("failed.json"), "{w}");
+        let q = &j["aero_quality"];
+        assert_eq!((q["nodes_converged"].as_bool(), q["bridged"]["significant"].as_bool()), (Some(true), Some(true)));
+        assert!(q["bridged"]["lookups"].as_u64().unwrap() > 0 && q["unverified"]["lookups"].as_u64().unwrap() >= q["bridged"]["lookups"].as_u64().unwrap());
     }
 
     #[test]
@@ -605,6 +737,28 @@ mod tests {
             assert_eq!(j["aero_quality"]["nodes_converged"].as_bool(), Some(true), "{mode:?}");
             assert!(!has(&j, "O550"));
         }
+    }
+
+    #[test]
+    fn dispersion_on_nodes_that_rest_on_a_failed_case_exits_3_like_the_flight() {
+        let (mut cfg, td) = sample_config("disp_failed");
+        cfg.dispersion.wind_speeds = vec![2.0, 6.0];
+        cfg.dispersion.directions = 2;
+        cfg.recovery.enabled = false;
+        cfg.dispersion.mode = sim::DispersionMode::WindGrid;
+        external(
+            &mut cfg,
+            &td,
+            Some(&|m, _| {
+                NodeQuality::new(Origin::Interpolated, if (0.8..=1.2).contains(&m) { Some(Convergence::Diverged) } else { CONV })
+                    .with_bridged((0.8..=1.2).contains(&m))
+            }),
+        );
+        let why = crate::run_dispersion(&cfg).unwrap().expect("the runs used nodes bridged across a diverged case");
+        assert!(why.starts_with("RESULTS NOT USABLE: [IY-O034] ") && why.contains("rest on a case that failed"), "{why}");
+        let q = &read(&cfg, "dispersion_meta.json")["aero_quality"];
+        assert_eq!((q["nodes_converged"].as_bool(), q["bridged"]["significant"].as_bool()), (Some(false), Some(true)));
+        assert!(q["bridged"]["lookups"].as_u64().unwrap() > 1000, "{q}");
     }
 
     #[test]

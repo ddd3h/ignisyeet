@@ -136,8 +136,9 @@ pub const RANS_RESIDUAL_FLOOR: f64 = -14.0;
 pub const EULER_FLOOR_MARGIN: f64 = 2.0;
 /// RANS: upper CFL limit in units of `cfl`.
 pub const RANS_CFL_MAX_FACTOR: f64 = 40.0;
-/// `OUTPUT_WRT_FREQ` (iterations): SU2 exits on SIGTERM without writing, so the runner's early stop waits for the
-/// next periodic output (restart file of the warm starts, surface file).
+/// `OUTPUT_WRT_FREQ` (iterations): SU2 writes its restart and surface files every this many iterations. The runner's early
+/// stop does not depend on it: asked to finish (SIGTERM to the SU2 processes), SU2 8.3 writes every file once more and exits
+/// (see `runner::solve`). The periodic files are what is left when a run is cut short from outside.
 pub const OUTPUT_FREQ: usize = 50;
 /// RANS conservative retry after a divergence: upper CFL limit in units of `cfl` ...
 pub const RANS_CONSERVATIVE_CFL_FACTOR: f64 = 4.0;
@@ -418,8 +419,8 @@ pub fn su2_config_case(opt: &CfdOptions, spec: &CaseSpec, dims: &RefDims, atm: &
     c.kv("VOLUME_OUTPUT", "( COORDINATES, SOLUTION, PRIMITIVE )");
     c.kv("SCREEN_WRT_FREQ_INNER", "10");
     c.kv("HISTORY_WRT_FREQ_INNER", "1");
-    // Frequent output, because SU2 exits on SIGTERM without writing; the runner's early stop waits for the next
-    // periodic output (restart file of the warm starts, surface file).
+    // Periodic output every `OUTPUT_FREQ` iterations. (The runner's early stop does not wait for it: SU2 writes every file
+    // once more when it is asked to finish with SIGTERM; see `runner::solve`.)
     c.kv("OUTPUT_WRT_FREQ", OUTPUT_FREQ);
     c.0.join("\n") + "\n"
 }

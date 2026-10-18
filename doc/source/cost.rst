@@ -744,7 +744,7 @@ CFD は、表のほかに、解き終わったケースも作業ディレクト�
    落下分散¦``directions``、``wind_speeds``、``monte_carlo.samples`` を減らす¦飛翔の数に比例して減る¦最大値はサンプル数とともに大きくなるので、減らすと小さく出る¦:ref:`sec-mc-percentile`
    CFD¦``wall_size`` を粗くする（2 mm から 5 mm）¦セル数が約 6 割。メモリと反復の時間も減る¦:math:`C_N` が 1.8 mm の値より 1.2〜1.7 % 低い¦:ref:`sec-cost-cfd`
    CFD¦``fin_size`` を粗くする（フィンの面を 1 mm から 2 mm、``wall_size`` 2 mm）¦セル数が 1/1.5、4 ケースの時間の合計が 1/1.9（1185 s から 621 s）、メモリのピークが 3.3 GB から 2.3 GB¦:math:`\alpha=0` の偽の :math:`C_N` が +0.002 から +0.052 に増える（:math:`M=0.8`）¦:numref:`fig-cfd-fin-size-cost`
-   CFD¦早期終了（既定の ``min_iterations`` と ``stable_window``）¦4 ケースの時間が 370 s から 245 s（34 % 減）¦係数が基準から 0.06 % 以内¦:ref:`sec-cfd-early-stop`
+   CFD¦早期終了（既定の ``min_iterations`` と ``stable_window``）¦4 ケースの時間が 370 s から 245 s（34 % 減。係数の落ち着きの確認と収束の分類を含めない測定で、これらを加えると減り方は小さくなる）¦係数が基準から 0.06 % 以内¦:ref:`sec-cfd-early-stop`
    CFD¦形状の対称性（半領域、STL の鏡映）¦解かない符号のぶんだけケースが減り、STL モードでは早期終了とあわせて 4.6 倍速い（:numref:`tbl-cost-cfd-speedups`）¦鏡映対称な形状だけ¦:ref:`sec-cfd-stl-symmetry`
    CFD¦``parallel_cases`` を増やす¦全体の処理量が上がる（同時に解いた時間は測っていない）¦なし。メモリが同時ケースのぶん要る¦:ref:`sec-cfd-parallel`
    CFD¦SU2 をその CPU 向けに構築する（既定）¦1 反復の時間が 0.70〜0.87 倍、メモリが 0.68〜0.75 倍¦係数の差は :math:`C_N` で 0.005 % 以内¦:ref:`sec-cost-su2`

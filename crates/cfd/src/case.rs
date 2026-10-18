@@ -27,6 +27,12 @@
 //! * `convergence`: the classification of the case ([`crate::convergence::Classification`]): `status`, `reason`, the
 //!   evidence per equation (`equations`) and per coefficient (`coefficients`) cut at the judged row (`rows_judged`).
 //!   Absent in a result written before it existed, which reads as `unknown`.
+//!
+//! # `failed.json`
+//!
+//! A case that fails leaves no `done.json` (the table builder bridges it) but a record of why, `failed.json` ([`FailedRecord`]):
+//! the error and the classification of the history it left. The resume check reads `done.json` only, so the record never makes
+//! a case a no-op: a failed case is solved again on the next run, and the record is removed when it starts.
 
 use crate::config::{AlphaMode, CfdOptions, ShapeSymmetry};
 use crate::convergence::Classification;
@@ -289,6 +295,39 @@ pub struct CaseResult {
 }
 
 const DONE: &str = "done.json";
+
+/// File name of the record of a failed case.
+pub const FAILED: &str = "failed.json";
+
+/// The record a failed case leaves in its directory, `failed.json`: the case, why it failed and how the history it left
+/// classifies. It is a record, not a result: the resume check reads `done.json` only, so a failed case runs again on the
+/// next run, and the record is removed when it starts. `cfd_cases.csv` and `cfd_report.json` list the failed case from the same
+/// classification.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FailedRecord {
+    pub input_hash: String,
+    pub mach: f64,
+    pub alpha_deg: f64,
+    #[serde(default)]
+    pub beta_deg: f64,
+    #[serde(default)]
+    pub roll_hat: f64,
+    /// The error that ended the case (with its code).
+    pub error: String,
+    /// The classification of the history the case left (`unknown` without a history).
+    #[serde(default)]
+    pub convergence: Classification,
+}
+
+pub fn write_failed(dir: &Path, r: &FailedRecord) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    std::fs::write(dir.join(FAILED), serde_json::to_string_pretty(r)?).with_context(|| format!("cannot write {}", dir.join(FAILED).display()))
+}
+
+/// The record of a failed case, when there is one.
+pub fn read_failed(dir: &Path) -> Option<FailedRecord> {
+    serde_json::from_str(&std::fs::read_to_string(dir.join(FAILED)).ok()?).ok()
+}
 
 pub fn write_done(dir: &Path, r: &CaseResult) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;

@@ -159,7 +159,7 @@ a.iy-badge:hover { border-color: var(--iy-accent); color: var(--iy-accent) !impo
 .iy-flow li { position: relative; padding-right: 22px; }
 .iy-flow li:last-child { padding-right: 0; }
 .iy-flow li::after {
-  content: ""; position: absolute; top: 34px; right: 3px; width: 16px; height: 16px;
+  content: ""; position: absolute; top: 56px; right: 3px; width: 16px; height: 16px;
   border-top: 2.5px solid var(--iy-accent); border-right: 2.5px solid var(--iy-accent); transform: rotate(45deg);
 }
 .iy-flow li:last-child::after { display: none; }
@@ -168,6 +168,13 @@ a.iy-badge:hover { border-color: var(--iy-accent); color: var(--iy-accent) !impo
   background: var(--color-background-primary); text-decoration: none !important; color: var(--color-foreground-primary) !important;
 }
 .iy-flow a:hover { border-color: var(--iy-accent); }
+/* the small drawing on top of each step: a = accent line, m = muted line, fa / fs / fm = fills */
+.iy-flow .iy-art { display: block; width: 100%; height: 68px; margin-bottom: 8px; }
+.iy-art .a { stroke: var(--iy-accent); stroke-width: 1.6; }
+.iy-art .m { stroke: var(--color-foreground-muted); stroke-width: 1.2; }
+.iy-art .fa { fill: var(--iy-accent); stroke: none; }
+.iy-art .fs { fill: var(--iy-soft); stroke: none; }
+.iy-art .fm { fill: var(--color-foreground-muted); stroke: none; }
 .iy-flow b { font-size: 1.05rem; }
 .iy-flow span { font-size: 0.82rem; line-height: 1.55; color: var(--color-foreground-secondary); flex: 1 1 auto; }
 .iy-flow code { align-self: flex-start; margin-top: 6px; padding: 1px 8px; font-size: 0.78rem; border-radius: 6px; background: var(--iy-soft); color: var(--iy-accent); }
@@ -400,6 +407,7 @@ a.iy-badge:hover { border-color: var(--iy-accent); color: var(--iy-accent) !impo
 @media (max-width: 40em) {
   .iy-flow a { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; }
   .iy-flow span { display: none; }
+  .iy-flow .iy-art { display: none; }
   .iy-flow code { align-self: center; margin-top: 0; }
   .iy-flow li { padding-bottom: 16px; }
   .iy-flow li::after { bottom: 1px; }

@@ -37,13 +37,15 @@
 //!   decision (the rows written until the output cannot overturn it). Target reached: `converged`, coefficients of the
 //!   last row; practically converged: accepted, `converged = false`, coefficients averaged over the last `n / 4` rows
 //!   (2 to 100).
-//! * Iteration limit / timeout with the target reached but the coefficients not settled: accepted, `converged = false`,
-//!   coefficients averaged over the last `n / 4` rows (2 to 100), with a warning.
-//! * Iteration limit / timeout without the target: accepted (`converged = false`) when the density residual dropped at
-//!   least 3 orders from its peak and `CFx`, `CFz`, `CMy` varied by less than 1 % over the last `n / 4` rows (2 to
-//!   100); the coefficients are averaged over those rows (with a warning when they have not settled).
-//! * Otherwise (SU2 error, no history, not converged and not stable) the case is *failed*: no `done.json`, the table
-//!   builder bridges it by interpolation.
+//! * No early stop (the iteration limit, a timeout, SU2's own stop at its residual floor): the history is classified and
+//!   [`limit_outcome`] decides. A case whose status is `converged`, `unfinished`, `stalled` or `limit_cycle` is *kept*,
+//!   with that status in `done.json`: `converged = true`, coefficients of the last row, when the target was reached, the
+//!   coefficients settled and the status is `converged` (what the early stop asks); otherwise accepted, `converged =
+//!   false`, coefficients averaged over the last `n / 4` rows (2 to 100), with a warning ([IY-F529], and [IY-F524] when the
+//!   coefficients have not settled). The quality map of the table and the exit status of `sim` and `dispersion` take the
+//!   status from there.
+//! * Otherwise (SU2 error, no history, no finite coefficients, a `diverged` or `unknown` classification) the case is
+//!   *failed*: no `done.json`, the table builder bridges it by interpolation.
 //!
 //! # RANS
 //!
@@ -76,7 +78,9 @@
 //!   (`stalled_cases`) record it.
 //! * [`RansVerdict::LimitCycle`]: density residual 2 orders below the reference and the forces oscillating within
 //!   1 % of the force scale ([`History::limit_cycle`]): accepted with the window average, `converged = false`.
-//! * [`RansVerdict::Rejected`]: failed (a warm start is solved again cold first).
+//! * [`RansVerdict::Rejected`]: a warm start is solved again cold first; then [`limit_outcome`] decides as for Euler: kept
+//!   (accepted, `converged = false`, the window average, `rans_verdict = not_converged`) or failed. A `Converged` verdict
+//!   at the end of the run (no stop decision) is kept the same way when the classification is not `converged`.
 //!
 //! The runner checks the verdict once a second after `min_iterations` and stops SU2 at `Stalled`, and at `Converged` once
 //! the classification of the history so far is `converged` as well ([`rans_stop`]; it stops at a stall as it is, the case
@@ -88,12 +92,13 @@
 //!
 //! # Classification
 //!
-//! Besides the acceptance above, every case is classified after the run by [`crate::convergence::classify`] from all
-//! residual columns and the coefficient history cut at the judged row (the stop decision, else the last row), and the
-//! classification is stored in `done.json` (`convergence`). A failed case is classified from the history it left. It
-//! is an assessment only: nothing in the stop and retry logic above looks at it, and the table builder does not use it.
-//! A RANS case is measured against the cold-start peaks of its chain: its own first-order stage, or those of the
-//! neighbour it restarts from.
+//! Every case is classified by [`crate::convergence::classify`] from all residual columns and the coefficient history cut
+//! at the judged row (the stop decision, else the last row), and the classification is stored in `done.json`
+//! (`convergence`). A failed case is classified from the history it left. The classification decides which early stops
+//! accept a case ([`euler_stop`], [`rans_stop`]) and what becomes of a case that ends without one ([`limit_outcome`]); the
+//! solver is not steered by it. The stop rules and the stored classification use the same circumstances, so a case that
+//! is accepted as `converged` is classified `converged`. A RANS case is measured against the cold-start peaks of its
+//! chain: its own first-order stage, or those of the neighbour it restarts from.
 //!
 //! Children run in their own process group and are killed on Ctrl-C / SIGTERM; finished cases
 //! keep their `done.json`.
@@ -777,6 +782,28 @@ pub fn euler_stop(h: &History, r: &EulerStopRule) -> Option<bool> {
     classified_converged(h, r.run).then_some(reached)
 }
 
+/// What becomes of a case that ended without an early stop (the iteration limit, a timeout, SU2's own stop at its residual
+/// floor), from the classification of its history: `Ok` keeps it with that status (a `converged`, `stalled`, `limit_cycle`
+/// or `unfinished` case has coefficients that the table can use and the quality map flags), `Err(reason)` fails it (a
+/// `diverged` history, or one that cannot be judged: its coefficients are not usable). The coefficients of a kept case are
+/// averaged over the last rows; whether they are finite is checked where they are taken.
+pub fn limit_outcome(c: &Classification) -> std::result::Result<(), String> {
+    match c.status {
+        Status::Converged | Status::Unfinished | Status::Stalled | Status::LimitCycle => Ok(()),
+        Status::Diverged => Err(format!("classified diverged: {}", c.reason)),
+        Status::Unknown => Err(format!("classified unknown, the history cannot be judged: {}", c.reason)),
+    }
+}
+
+/// Warning of a case that is kept after the end of the run without the stop rule being met.
+fn limit_warning(ended: &str, c: &Classification, window: usize) -> String {
+    format!(
+        "[IY-F529] not converged at the end of the run ({ended}): classified {}: {}; coefficients averaged over the last {window} iterations",
+        c.status.name(),
+        c.reason
+    )
+}
+
 /// The cold-start peaks a RANS final stage is classified against: those of the cold start it descends from, raised to the
 /// reference of the acceptance (itself raised to the peaks of the stage).
 fn rans_levels(cold: &Reference, reference: ResidualPeak, h: &History) -> Reference {
@@ -994,20 +1021,36 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
         _ => return Ok(fail(format!("[IY-F113] SU2 produced no history.csv; end of su2.log:\n{}", tail(&log, 8)))),
     };
     let full = h;
-    // Stopped by the runner: accepted as decided (target reached, or practically converged), settled.
+    // Stopped by the runner: judged as decided (target reached, or practically converged); the classification of the
+    // history at the decision is `converged` by the stop rule.
     let (h, stopped_reached) = judged_at_stop(&full, decision.get().map(|(rows, r)| (rows, Some(r))), |_| None);
     let n = h.rows.len();
     let window = (n / 4).clamp(2, 100);
-    let (reached, settled, accepted) = match stopped_reached {
-        Some(r) => (r, true, !r),
-        None => {
-            let reached = h.last_residual().is_some_and(|r| r <= minval);
-            let settled = h.euler_trend_settled(setup.opt.stable_window.min(n).max(2), kind, ratio, budget);
-            (reached, settled, !reached && h.residual_drop_from_peak().is_some_and(|d| d >= EULER_PRACTICAL_DROP) && h.coefficients_stable(window, kind))
-        }
+    let class = classify(&h, n, &run_of, &Criteria::default());
+    let stopped = stopped_reached.is_some();
+    let (reached, settled) = match stopped_reached {
+        Some(r) => (r, true),
+        None => (h.last_residual().is_some_and(|r| r <= minval), h.euler_trend_settled(setup.opt.stable_window.min(n).max(2), kind, ratio, budget)),
     };
+    // No stop decision: the iteration limit, a timeout, or SU2's own stop at its residual floor. The classification of the
+    // history decides whether the case is kept ([`limit_outcome`]).
+    let ended = if run.timed_out {
+        "timeout"
+    } else if n >= budget {
+        "iteration limit"
+    } else {
+        "SU2 convergence stop"
+    };
+    if !stopped {
+        if let Err(why) = limit_outcome(&class) {
+            return Ok(fail(format!("[IY-F119] not converged ({ended}): {why}")));
+        }
+    }
+    // Converged: the stop rule holds (at the end of the run: its conditions, the classification included). Anything else that
+    // is kept is accepted with its coefficients averaged over the last rows.
+    let converged = reached && settled && class.status == Status::Converged;
     let mut warnings = Vec::new();
-    if (reached || accepted) && !settled {
+    if !stopped && !settled {
         warnings.push(format!(
             "[IY-F524] the coefficients still trend or oscillate at the end ({} iterations): their range over the last \
              stable_window iterations or their change extrapolated from the residual decay exceeds {} % of the force scale \
@@ -1017,16 +1060,10 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
             crate::history::EULER_TREND_XCP
         ));
     }
-    if !reached && !accepted {
-        let why = if run.timed_out { "timeout" } else { "iteration limit" };
-        return Ok(fail(format!(
-            "[IY-F119] not converged ({why}): residual {:.2} (target {minval}), drop {:.1} orders, coefficients {}",
-            h.last_residual().unwrap_or(f64::NAN),
-            h.residual_drop_from_peak().unwrap_or(f64::NAN),
-            if h.coefficients_stable(window, kind) { "stable" } else { "still changing" }
-        )));
+    if !stopped && !converged {
+        warnings.push(limit_warning(ended, &class, window));
     }
-    let (s, coeffs, coeffs6, axial) = match coefficients_from_history(setup, &spec, &h, if reached && settled { 1 } else { window }) {
+    let (s, coeffs, coeffs6, axial) = match coefficients_from_history(setup, &spec, &h, if converged { 1 } else { window }) {
         Ok(c) => c,
         Err(e) => return Ok(fail(e)),
     };
@@ -1040,7 +1077,7 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
         coeffs,
         coeffs6,
         iterations: summarize(&full, 1).map_or(s.iterations, |f| f.iterations),
-        converged: reached && settled,
+        converged,
         residual_first: first,
         residual_last: h.last_residual(),
         wall_seconds: wall,
@@ -1053,7 +1090,7 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
         warnings,
         // Post-run assessment of the history up to the judged row. Every equation is measured from its peak in the cold
         // start the case descends from: its own history, or the chain's peaks when it restarts from a neighbour.
-        convergence: classify(&h, h.rows.len(), &run_of, &Criteria::default()),
+        convergence: class,
     };
     for w in &result.warnings {
         eprintln!("{}", crate::coded_line("warning", &format!("aero.cfd: case {}:", spec.dir_name()), w));
@@ -1224,12 +1261,29 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             _ => return Ok(fail(format!("[IY-F113] SU2 produced no history.csv; end of su2.log:\n{}", tail(&log, 8)))),
         };
         let judge = |h: &History| rans_verdict(h, reference, opt.stable_window.min(h.rows.len()).max(2), kind, ratio, opt.iterations);
+        let stopped = decision.borrow().is_some();
         let (h, verdict) = judged_at_stop(&full, decision.take(), judge);
         let window = opt.stable_window.min(h.rows.len()).max(2);
         let drop = rans_verdict_drop(&h, reference, window, &verdict);
+        // The classification of the judged history, with the peaks of the cold start the stage descends from.
+        let class = classify(&h, h.rows.len(), &Run { reference: rans_levels(&cold, reference, &h), ..run_of.clone() }, &Criteria::default());
+        let ended = if run.timed_out {
+            "timeout"
+        } else if h.rows.len() >= opt.iterations {
+            "iteration limit"
+        } else {
+            "SU2 convergence stop"
+        };
         let mut stalled: Option<String> = None;
+        // Kept without meeting the acceptance rule: the end of the run, and the classification of the history decides
+        // ([`limit_outcome`]) where the verdict is `Rejected`, or `Converged` without the classification agreeing.
+        let mut kept: Option<String> = None;
         let limit_cycle = match verdict {
-            RansVerdict::Converged => false,
+            RansVerdict::Converged if stopped || class.status == Status::Converged => false,
+            RansVerdict::Converged => {
+                kept = Some("the acceptance rule says converged, the classification does not".into());
+                false
+            }
             RansVerdict::LimitCycle => true,
             RansVerdict::Stalled(why) => {
                 stalled = Some(why);
@@ -1240,13 +1294,19 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
                     retry(why, &mut notes);
                     continue;
                 }
-                let when = if run.timed_out { "timeout" } else { "iteration limit" };
-                return Ok(fail(format!("[IY-F119] not converged ({when}): {why}")));
+                kept = Some(why);
+                false
             }
         };
+        if let Some(why) = &kept {
+            if let Err(c) = limit_outcome(&class) {
+                return Ok(fail(format!("[IY-F119] not converged ({ended}): {why}; {c}")));
+            }
+        }
+        let kept = kept.is_some();
         // Stalled: averaged over both windows of the check.
         let avg = if stalled.is_some() { (2 * window).min(h.rows.len()) } else { window };
-        let (s, coeffs, coeffs6, axial) = match coefficients_from_history(setup, &spec, &h, if limit_cycle { avg } else { 1 }) {
+        let (s, coeffs, coeffs6, axial) = match coefficients_from_history(setup, &spec, &h, if limit_cycle || kept { avg } else { 1 }) {
             Ok(c) => c,
             Err(e) => return Ok(fail(e)),
         };
@@ -1255,6 +1315,8 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             warnings.push(format!("[IY-F520] unconverged: {why}; coefficients averaged over the last {avg} iterations"));
         } else if limit_cycle {
             warnings.push(format!("[IY-F521] limit cycle: coefficients averaged over the last {window} iterations"));
+        } else if kept {
+            warnings.push(limit_warning(ended, &class, avg));
         }
         let yplus = std::fs::read_to_string(dir.join("surface_flow.vtk")).ok().as_deref().and_then(wall_yplus_p95);
         match yplus {
@@ -1277,7 +1339,7 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             coeffs,
             coeffs6,
             iterations: summarize(&full, 1).map_or(s.iterations, |f| f.iterations),
-            converged: !limit_cycle,
+            converged: !limit_cycle && !kept,
             residual_first: h.col(&["rms[Rho]", "Res_Flow[0]", "rms[P]"]).map(|c| h.rows[0][c]),
             residual_last: h.last_residual(),
             wall_seconds: t0.elapsed().as_secs_f64(),
@@ -1291,7 +1353,7 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             // Post-run assessment of the final stage up to the judged row. Every equation is measured from its peak in
             // the cold start this case descends from (its own first-order stage, or the chain's), the density and SA
             // equations from the reference of the acceptance.
-            convergence: classify(&h, h.rows.len(), &Run { reference: rans_levels(&cold, reference, &h), ..run_of.clone() }, &Criteria::default()),
+            convergence: class,
         };
         write_done(&dir, &result)?;
         let _ = std::fs::remove_file(dir.join(STARTUP_RESTART));
@@ -1424,12 +1486,14 @@ pub fn failure_summary(outcomes: &[CaseOutcome]) -> Vec<String> {
         .collect()
 }
 
-/// `rans_verdict` column of `cfd_cases.csv`: `converged`, `limit_cycle` or `stalled` for a RANS result, empty otherwise.
+/// `rans_verdict` column of `cfd_cases.csv`: `converged`, `limit_cycle` or `stalled` for a RANS result; `not_converged` for a
+/// case that ended without meeting the acceptance rule and was kept (see [`limit_outcome`]); empty otherwise.
 fn rans_verdict_name(r: Option<&CaseResult>) -> &'static str {
     match r {
         Some(r) if r.reference_peak.is_none() => "",
         Some(r) if r.stalled => "stalled",
         Some(r) if r.limit_cycle => "limit_cycle",
+        Some(r) if !r.converged => "not_converged",
         Some(_) => "converged",
         None => "",
     }
@@ -1442,7 +1506,7 @@ fn rans_verdict_name(r: Option<&CaseResult>) -> &'static str {
 /// equal to the raw ones in `single` mode, empty on raw `mirror` rows. `residual_first` / `residual_last` are the
 /// first density residual and the one at the judged row (the stop decision, else the last row) of the (RANS: second-order) history; RANS rows add the reference peak of the
 /// acceptance (`residual_reference`), the drop below it the verdict rests on (`residual_drop`) and the verdict
-/// (`rans_verdict`: `converged`, `limit_cycle`, `stalled`), which are empty for Euler. The last four columns are the
+/// (`rans_verdict`: `converged`, `limit_cycle`, `stalled`, `not_converged`), which are empty for Euler. The last four columns are the
 /// classification of [`crate::convergence`]: the status (`convergence`: `converged`, `unfinished`, `stalled`,
 /// `limit_cycle`, `diverged`, `unknown`; also for failed cases, from the history they left), the equation furthest
 /// from what it needs (`worst_equation`) with the orders it dropped (`worst_equation_drop`), and the largest relative
@@ -1589,22 +1653,23 @@ if [ "$mode" = eflip ]; then
   echo restart > restart.dat
   exit 0
 fi
-echo '"Inner_Iter","rms[Rho]","CFx","CFz","CMy"' > history.part
-i=0
-n=30; [ "$mode" = ewarm ] && n=100
-while [ $i -lt $n ]; do
-  case $mode in
-    stall) r=$(echo "-1.0 - 0.02*$i" | bc -l);;
-    unstable) r=$(echo "-1.0 - 0.2*$i" | bc -l);;
-    ewarm) if [ "$restart" = YES ]; then r=$(echo "-4.0 - 0.025*$i" | bc -l); else r=$(echo "-1.0 - 0.1*$i" | bc -l); fi;;
-    *) r=$(echo "-1.0 - 0.25*$i" | bc -l);;
-  esac
-  fx=0.3; fz=$(echo "$aoa * 0.05" | bc -l); my=$(echo "0 - $aoa * 0.08" | bc -l)
-  [ "$mode" = unstable ] && { par=$((i % 2)); fz=$(echo "$aoa * 0.05 + $par * 0.3" | bc -l); }
-  echo "$i,$r,$fx,$fz,$my" >> history.part
-  [ "$mode" = ok ] && [ $i -ge 24 ] && break
-  i=$((i+1))
-done
+n=100; case $mode in stall|unstable) n=30;; esac
+# ok: the density falls 0.25 orders per row to a floor of -9 (reached at row 32), the coefficients are constant: converged
+# at the end of the 100 iterations. stall / unstable: 30 rows, the density still falling (0.02 / 0.2 orders per row), unstable
+# with a force that alternates. nan: as ok, but a density that is not a number in the fifth row from the end.
+awk -v mode="$mode" -v aoa="$aoa" -v restart="$restart" -v n="$n" 'BEGIN {
+  print "\"Inner_Iter\",\"rms[Rho]\",\"CFx\",\"CFz\",\"CMy\""
+  for (i = 0; i < n; i++) {
+    if (mode == "stall") r = -1.0 - 0.02 * i
+    else if (mode == "unstable") r = -1.0 - 0.2 * i
+    else if (mode == "ewarm") r = (restart == "YES") ? -4.0 - 0.025 * i : -1.0 - 0.1 * i
+    else { r = -1.0 - 0.25 * i; if (r < -9) r = -9 }
+    fz = aoa * 0.05; my = 0 - aoa * 0.08
+    if (mode == "unstable") fz = aoa * 0.05 + (i % 2) * 0.3
+    rs = (mode == "nan" && i == n - 5) ? "nan" : sprintf("%.12g", r)
+    printf "%d,%s,0.3,%.12g,%.12g\n", i, rs, fz, my
+  }
+}' > history.part
 echo restart > restart.dat
 # published at once, so that the early-stop poll never judges a part of it
 mv history.part history.csv
@@ -1692,23 +1757,23 @@ exit 0
         let csv = std::fs::read_to_string(e.dir.join("cases.csv")).unwrap();
         assert_eq!(csv.lines().count(), 7);
         assert!(csv.contains("converged"));
-        // Every case is classified and the four new columns close each row. The mock history is 25 rows long, its
-        // density residual falling by 0.25 orders per row: judged as the history it is, the case is unfinished (the
-        // runner accepted it on the residual target; the classification looks at the level of the last 20 rows).
+        // Every case is classified and the four new columns close each row. The mock history is 100 rows long, its
+        // density residual falling by 0.25 orders per row to a floor of -9: converged, 8 orders from the peak of -1.
         let head: Vec<&str> = csv.lines().next().unwrap().split(',').collect();
         assert_eq!(&head[head.len() - 4..], ["convergence", "worst_equation", "worst_equation_drop", "coefficient_half_range_max"]);
         for l in csv.lines().skip(1) {
             let row: Vec<&str> = l.split(',').collect();
             assert_eq!(row.len(), head.len(), "{l}");
-            assert_eq!((row[head.len() - 4], row[head.len() - 3]), ("unfinished", "rms[Rho]"), "{l}");
+            assert_eq!((row[head.len() - 4], row[head.len() - 3]), ("converged", "rms[Rho]"), "{l}");
             let drop: f64 = row[head.len() - 2].parse().unwrap();
-            assert!((1.0..1.5).contains(&drop) && row[head.len() - 1].parse::<f64>().unwrap() < 1e-3, "{l}");
+            assert!((7.9..8.1).contains(&drop) && row[head.len() - 1].parse::<f64>().unwrap() < 1e-3, "{l}");
         }
         for o in &out {
             let c = &o.result.as_ref().unwrap().convergence;
-            assert!(c.rows_judged == 25 && c.equations.len() == 1 && c.status == crate::convergence::Status::Unfinished, "{c:?}");
-            assert_eq!(done(&e, o)["convergence"]["status"], "unfinished");
+            assert!(c.rows_judged == 100 && c.equations.len() == 1 && c.status == Status::Converged, "{c:?}");
+            assert_eq!(done(&e, o)["convergence"]["status"], "converged");
         }
+        assert_converged_means_classified(&out);
     }
 
     #[test]
@@ -1717,6 +1782,7 @@ exit 0
         let e = env("ewarm", "ewarm");
         let out = run_all(&e.setup(), &|_| {}).unwrap();
         assert!(out.iter().all(|o| o.result.as_ref().is_some_and(|r| r.converged)), "{out:?}");
+        assert_converged_means_classified(&out);
         let cold = &out[0].result.as_ref().unwrap().convergence;
         let warm = &out[1].result.as_ref().unwrap().convergence;
         assert!(!out[0].warm && out[1].warm);
@@ -1849,35 +1915,83 @@ exit 0
         assert_eq!(e.calls().iter().filter(|c| c.ends_with(" NO")).count(), 6);
     }
 
+    /// `result.converged` implies that the classification of the case is `converged`, whatever ended the case.
+    fn assert_converged_means_classified(out: &[CaseOutcome]) {
+        for o in out.iter().filter_map(|o| o.result.as_ref()) {
+            assert!(!o.converged || o.convergence.status == Status::Converged, "converged = true with {:?}: {}", o.convergence.status, o.convergence.reason);
+        }
+    }
+
     #[test]
-    fn unconverged_cases_are_accepted_only_when_practically_converged() {
+    fn a_case_at_the_end_of_the_run_is_kept_with_its_classification_unless_it_diverged() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        // `stall`: residual -1 .. -1.6 (drop < 3 orders), coefficients constant -> failed.
+        // `stall`: the density falls from -1 to -1.6 in 30 rows (0.3 orders over the last window, still falling), the
+        // coefficients are constant. The run ended at the end of its history; the classification is `unfinished`, and a
+        // case in that state is kept: accepted, not converged, the coefficients averaged over the last rows, with the
+        // classification in the warning.
         let e = env("stall", "stall");
         let out = run_all(&e.setup(), &|_| {}).unwrap();
-        assert!(out.iter().all(|o| o.result.is_none()));
-        assert!(out[0].error.as_ref().unwrap().contains("not converged"));
-        // The failed case is classified from the history it left: not converged, with the evidence.
-        let c = out[0].convergence();
-        assert!(c.status.is_unconverged() && c.rows_judged == 30 && c.equations.len() == 1, "{c:?}");
+        assert!(out.iter().all(|o| o.result.is_some()), "{:?}", out.iter().map(|o| o.error.clone()).collect::<Vec<_>>());
+        let r = out[1].result.as_ref().unwrap();
+        assert!(!r.converged && !r.limit_cycle && (r.coeffs.cn - 0.2).abs() < 1e-9, "{r:?}");
+        assert_eq!((r.convergence.status, r.convergence.rows_judged), (Status::Unfinished, 30), "{}", r.convergence.reason);
+        assert!(
+            r.warnings.iter().any(|w| w.starts_with("[IY-F529]") && w.contains("classified unfinished") && w.contains("averaged over the last 7 iterations")),
+            "{r:?}"
+        );
+        assert_eq!(done(&e, &out[1])["convergence"]["status"], "unfinished");
+        assert_converged_means_classified(&out);
+        // The table builder and the quality map get the status of the kept case.
+        let raw = crate::quality::raw_cases(&out);
+        assert!(raw.iter().all(|c| c.has_result && c.status == aero::quality::Convergence::Unfinished), "{raw:?}");
         let mut csv_out = out.clone();
-        csv_out.truncate(1);
-        write_cases_csv(&e.dir.join("failed.csv"), &csv_out, &[], AlphaMode::Single).unwrap();
-        let csv = std::fs::read_to_string(e.dir.join("failed.csv")).unwrap();
-        let row: Vec<&str> = csv.lines().nth(1).unwrap().split(',').collect();
-        assert_eq!((row[2], row[row.len() - 4], row[row.len() - 3]), ("failed", c.status.name(), "rms[Rho]"), "{csv}");
-        // `slowdrop`: reaches -1 - 0.25 * 29 = -8.25 > ... use a looser target so the loop ends above it.
+        csv_out.truncate(2);
+        write_cases_csv(&e.dir.join("kept.csv"), &csv_out, &[], AlphaMode::Single).unwrap();
+        let csv = std::fs::read_to_string(e.dir.join("kept.csv")).unwrap();
+        let row: Vec<&str> = csv.lines().nth(2).unwrap().split(',').collect();
+        assert_eq!((row[2], row[row.len() - 4], row[row.len() - 3]), ("accepted", "unfinished", "rms[Rho]"), "{csv}");
+        // The target of -12 is never reached (the density floors at -9) but the classification is converged: accepted, not
+        // converged (the stop rule asks for the target, or for the practical convergence of a stop decision).
         let mut e = env("accept", "ok");
-        e.opt.convergence = 1e-12; // target -12, never reached: residual ends at -7.25
+        e.opt.convergence = 1e-12;
         let out = run_all(&e.setup(), &|_| {}).unwrap();
         let r = out[1].result.as_ref().expect("accepted");
-        assert!(!r.converged && (r.coeffs.cn - 0.2).abs() < 1e-9);
-        // Unstable coefficients with a big residual drop are rejected.
+        assert!(!r.converged && (r.coeffs.cn - 0.2).abs() < 1e-9 && r.convergence.status == Status::Converged, "{r:?}");
+        assert_converged_means_classified(&out);
+        // Coefficients that alternate with a density that still falls: kept as unfinished, with the criterion in the reason.
         let mut e = env("unstable", "unstable");
         e.opt.convergence = 1e-12;
         let out = run_all(&e.setup(), &|_| {}).unwrap();
         let a4 = out.iter().find(|o| o.spec.alpha_deg == 4.0).unwrap();
-        assert!(a4.result.is_none() && a4.error.as_ref().unwrap().contains("still changing"), "{:?}", a4.error);
+        let r = a4.result.as_ref().unwrap_or_else(|| panic!("{:?}", a4.error));
+        assert!(!r.converged && r.convergence.status == Status::Unfinished, "{r:?}");
+        assert!(r.convergence.reason.contains("coefficients not steady"), "{}", r.convergence.reason);
+        // A history with a density that is not a number is diverged: failed, classified from the history it left.
+        let e = env("diverged", "nan");
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        assert!(out.iter().all(|o| o.result.is_none()));
+        let msg = out[0].error.as_ref().unwrap();
+        assert!(msg.starts_with("[IY-F119] not converged (iteration limit): classified diverged") && msg.contains("is not finite"), "{msg}");
+        let c = out[0].convergence();
+        assert!(c.status == Status::Diverged && c.rows_judged == 100, "{c:?}");
+        assert!(out.iter().all(|o| !done_path(&e, o).exists()), "a failed case has no done.json");
+        let raw = crate::quality::raw_cases(&out);
+        assert!(raw.iter().all(|c| !c.has_result && c.status == aero::quality::Convergence::Diverged), "{raw:?}");
+        write_cases_csv(&e.dir.join("failed.csv"), &out[..1], &[], AlphaMode::Single).unwrap();
+        let csv = std::fs::read_to_string(e.dir.join("failed.csv")).unwrap();
+        let row: Vec<&str> = csv.lines().nth(1).unwrap().split(',').collect();
+        assert_eq!((row[2], row[row.len() - 4]), ("failed", "diverged"), "{csv}");
+    }
+
+    /// A case that ends without a stop decision: the same classification decides at the iteration limit and at SU2's own stop.
+    #[test]
+    fn the_outcome_at_the_limit_follows_the_status_of_the_classification() {
+        let c = |status| Classification { status, reason: "why".into(), ..Default::default() };
+        for kept in [Status::Converged, Status::Unfinished, Status::Stalled, Status::LimitCycle] {
+            assert_eq!(limit_outcome(&c(kept)), Ok(()), "{kept:?}");
+        }
+        assert_eq!(limit_outcome(&c(Status::Diverged)), Err("classified diverged: why".to_string()));
+        assert!(limit_outcome(&c(Status::Unknown)).unwrap_err().starts_with("classified unknown"));
     }
 
     #[test]
@@ -1893,7 +2007,8 @@ exit 0
         assert!(out.iter().all(|o| o.error.as_ref().is_some_and(|m| m.contains("no history"))));
     }
     /// Mock SU2 for RANS: startup stage (`CONV_FILENAME= history_startup`) with peaks rho -1, nu -4; final stage
-    /// cold from -2 / -5 (or a limit cycle), warm from -4.5 / -6.5. Modes: ok | cycle | warmfail | thick (y+ 4) |
+    /// cold from -2 / -5 (or a limit cycle, or weak: falling 0.03 orders per row, short of the 2 orders), warm from -4.5 /
+    /// -6.5. Modes: ok | cycle | weak | warmfail | thick (y+ 4) |
     /// sdiverge / sabort (the startup diverges unless conservative; sabort ends like SU2's own "Residual > 10^20"
     /// abort) | sdiverge2 (the startup always diverges) |
     /// diverge (the cold second-order stage diverges unless conservative) | diverge2 (always) | kill9 (SIGKILL in
@@ -1931,6 +2046,7 @@ i=0
 while [ $i -lt $n ]; do
   if [ "$conv" = history_startup ]; then r=$(echo "-1.0 - 0.05*$i" | bc -l); nu=$(echo "-4.0 - 0.05*$i" | bc -l)
   elif [ $warm = 1 ]; then r=$(echo "-4.5 - 0.1*$i" | bc -l); nu=$(echo "-6.5 - 0.1*$i" | bc -l)
+  elif [ "$mode" = weak ]; then r=$(echo "-2.0 - 0.03*$i" | bc -l); nu=$(echo "-5.0 - 0.03*$i" | bc -l)
   elif [ $cyc = 1 ]; then r=$(echo "-2.0 - 0.08*$i" | bc -l); nu=$(echo "-5.0 - 0.02*$i" | bc -l)
   else r=$(echo "-2.0 - 0.2*$i" | bc -l); nu=$(echo "-5.0 - 0.2*$i" | bc -l)
   fi
@@ -1985,8 +2101,12 @@ exit 0
         e
     }
 
+    fn done_path(e: &Env, o: &CaseOutcome) -> PathBuf {
+        o.spec.dir(&e.dir.join("work")).join("done.json")
+    }
+
     fn done(e: &Env, o: &CaseOutcome) -> serde_json::Value {
-        serde_json::from_str(&std::fs::read_to_string(o.spec.dir(&e.dir.join("work")).join("done.json")).unwrap()).unwrap()
+        serde_json::from_str(&std::fs::read_to_string(done_path(e, o)).unwrap()).unwrap()
     }
 
     #[test]
@@ -1995,6 +2115,7 @@ exit 0
         let e = env_rans("rans_ok", "ok");
         let out = run_all(&e.setup(), &|_| {}).unwrap();
         assert!(out.iter().all(|o| o.result.as_ref().is_some_and(|r| r.converged && !r.limit_cycle)), "{out:?}");
+        assert_converged_means_classified(&out);
         // Every Mach number starts cold (startup + final stage), the alpha chain is warm.
         let calls = e.calls();
         assert_eq!(calls.iter().filter(|c| c.contains(" history_startup none")).count(), 2, "{calls:?}");
@@ -2133,6 +2254,7 @@ exit 0
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let e = env_rans("rans_cycle", "cycle");
         let out = run_all(&e.setup(), &|_| {}).unwrap();
+        assert_converged_means_classified(&out);
         // The cold alpha = 0 cases cycle; the warm ones converge.
         let r0 = out[0].result.as_ref().expect("limit cycle accepted");
         assert!(!r0.converged && r0.limit_cycle && r0.warnings.iter().any(|w| w.contains("limit cycle")), "{r0:?}");
@@ -2160,6 +2282,34 @@ exit 0
         assert!(r.converged && (r.yplus_p95.unwrap() - 4.0).abs() < 1e-12);
         assert!(r.warnings.iter().any(|w| w.contains("y+ P95 = 4.00 exceeds 3")), "{r:?}");
         assert!(done(&e, &out[0])["warnings"][0].as_str().unwrap().contains("y+"));
+    }
+
+    #[test]
+    fn a_rans_case_the_acceptance_rule_rejects_is_kept_at_the_end_of_the_run_with_its_classification() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // The density of the cold cases falls 1.6 orders only and is still falling: the verdict is `Rejected`, the
+        // classification `unfinished`. The case is kept, accepted and not converged; its warm successors converge.
+        let e = env_rans("rans_weak", "weak");
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        assert!(out.iter().all(|o| o.result.is_some()), "{:?}", out.iter().map(|o| o.error.clone()).collect::<Vec<_>>());
+        let r = out[0].result.as_ref().unwrap();
+        assert!(!r.converged && !r.limit_cycle && !r.stalled, "{r:?}");
+        assert_eq!(r.convergence.status, Status::Unfinished, "{}", r.convergence.reason);
+        assert!(r.warnings.iter().any(|w| w.starts_with("[IY-F529]") && w.contains("classified unfinished")), "{r:?}");
+        assert!(out[1].result.as_ref().unwrap().converged && out[1].warm);
+        assert_converged_means_classified(&out);
+        write_cases_csv(&e.dir.join("cases.csv"), &out, &[], AlphaMode::Single).unwrap();
+        let csv = std::fs::read_to_string(e.dir.join("cases.csv")).unwrap();
+        let head: Vec<&str> = csv.lines().next().unwrap().split(',').collect();
+        let col = |row: usize, name: &str| csv.lines().nth(row).unwrap().split(',').nth(head.iter().position(|h| *h == name).unwrap()).unwrap().to_string();
+        assert_eq!(
+            (col(1, "status").as_str(), col(1, "rans_verdict").as_str(), col(1, "convergence").as_str()),
+            ("accepted", "not_converged", "unfinished"),
+            "{csv}"
+        );
+        assert_eq!((col(2, "status").as_str(), col(2, "rans_verdict").as_str()), ("converged", "converged"));
+        // The quality map takes the status of the kept case.
+        assert_eq!(crate::quality::raw_cases(&out)[0].status, aero::quality::Convergence::Unfinished);
     }
 
     fn sample_model() -> aero::AeroModel {
@@ -2583,6 +2733,7 @@ exit 0
         let out = run_all(&e.setup(), &|_| {}).unwrap();
         let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
         assert!(r.converged && r.warnings.is_empty(), "{r:?}");
+        assert_converged_means_classified(&out);
         assert!(
             (r.coeffs.cn - 0.2).abs() < 1e-9 && r.iterations == 100 && r.residual_last == Some(-17.9),
             "residual_last is the residual at the judged row, not of the rows written after the stop: {r:?}"
@@ -2600,6 +2751,7 @@ exit 0
         let out = run_all(&e.setup(), &|_| {}).unwrap();
         let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
         assert!(r.converged && !r.limit_cycle && (r.coeffs.ca - 0.3).abs() < 1e-9 && r.iterations == 70, "{r:?}");
+        assert_converged_means_classified(&out);
     }
 
     #[test]
@@ -2720,6 +2872,7 @@ exit 0
         let out = run_all(&e.setup(), &|_| {}).unwrap();
         let r = out[1].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[1].error));
         assert!(r.converged && r.warnings.is_empty(), "{r:?}");
+        assert_converged_means_classified(&out);
         assert!(r.iterations > 300 && r.iterations < 1000, "{}", r.iterations);
         assert!((r.coeffs.cn - 0.2).abs() < 1e-6, "{}", r.coeffs.cn);
         let _ = std::fs::remove_dir_all(&e.dir);

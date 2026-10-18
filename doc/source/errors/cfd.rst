@@ -1879,16 +1879,16 @@ IY-F119
 
 メッセージ::
 
-    error[IY-F119]: not converged (<timeout|iteration limit>): <reason>
+    error[IY-F119]: not converged (<timeout|iteration limit|SU2 convergence stop>): classified <diverged|unknown>: <reason>
 
 意味
-    反復上限または時間切れまでに受け入れ基準を満たさなかった。ケースは失敗扱いで、テーブルの穴は周囲から補われる。
+    反復上限、時間切れ、または SU2 自身の停止までに、履歴が発散と分類された（残差や係数が有限でない、残差が上がり戻った、力が桁違いに大きい）か、判断できなかった（履歴が短すぎる）。係数が使えないので、ケースは失敗扱いで、テーブルの穴は周囲から補われる。残差が下がりきらないだけのケースは、失敗にならず、分類（``unfinished`` など）を持って受け入れられる（:ref:`IY-F529 <IY-F529>`）。
 
 主な原因
-    反復数が足りない。残差が下がらない。
+    解が発散した。履歴が 20 行に満たない。
 
 対処
-    iterations や timeout_minutes を増やすか、メッシュを見直す。
+    メッシュを見直し、``cfl`` を下げる。短い ``iterations`` で試しているときは、20 以上にする。
 
 関連
     :ref:`sec-cfd-int-convergence`、:ref:`sec-cfd-int-rans-accept`
@@ -2543,6 +2543,29 @@ IY-F528
 
 関連
     :ref:`sec-cfd-int-classification`
+
+.. _IY-F529:
+
+IY-F529
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F529]: not converged at the end of the run (<iteration limit|timeout|SU2 convergence stop>): classified <unfinished|stalled|limit_cycle|converged>: <reason>; coefficients averaged over the last <n> iterations
+
+意味
+    反復の上限、時間の上限、または SU2 自身の停止まで、早期終了の条件を満たさなかったが、履歴の分類が ``converged``、``unfinished``、``stalled``、``limit_cycle`` のいずれかだったので、ケースを受け入れた。係数は最後の反復の平均で、``done.json`` の ``convergence`` に分類の根拠が残る。係数表の該当するノードは、その分類を持つ。
+
+主な原因
+    反復が足りない。残差が下がりきらないまま止まった。係数が周期的に振動している。収束と分類されても、残差の目標に達していない、または係数がまだ動いている。
+
+対処
+    ``reason`` が示す方程式や係数を確かめ、``iterations`` を増やして再実行する。収束していないケースの係数は、反復の誤差を含むものとして扱う。
+
+関連
+    :ref:`sec-cfd-int-convergence`、:ref:`sec-cfd-int-classification`
 
 .. _IY-F540:
 

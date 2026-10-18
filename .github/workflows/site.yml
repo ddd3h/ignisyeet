@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke)
 #
-# Build the HTML documentation (doc/) and publish it to GitHub Pages (pull requests: build only).
+# Build the website (web/, Astro) and the manual (doc/, Sphinx, served under docs/) and publish them to
+# GitHub Pages (pull requests: build only).
 # Repository settings: Pages -> Build and deployment -> Source = "GitHub Actions".
 
-name: docs
+name: site
 
 on:
   push:
@@ -18,7 +19,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('docs-{0}', github.ref) || 'pages' }}
+  group: ${{ github.event_name == 'pull_request' && format('site-{0}', github.ref) || 'pages' }}
   cancel-in-progress: false
 
 jobs:
@@ -44,10 +45,17 @@ jobs:
 
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
 
-      # Builds the release binary, regenerates the example results, figures and
-      # screenshots, and runs Sphinx with -W (any warning fails the job).
-      - name: Build HTML documentation
-        run: make -C doc html
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      # Builds the manual (release binary, example results, figures and screenshots, Sphinx with -W:
+      # any warning fails the job) and the website, merges them into site/, checks the redirect pages
+      # and the internal links, and builds the search index.
+      - name: Build the website and the manual
+        run: scripts/build_site.sh
 
       - if: github.event_name != 'pull_request'
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
@@ -55,7 +63,7 @@ jobs:
       - if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
-          path: doc/build/html
+          path: site
 
   deploy:
     if: github.event_name != 'pull_request'

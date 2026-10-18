@@ -185,7 +185,24 @@ Makefile は既定では ``uv run --project .`` 経由で ``sphinx-build`` と `
 PDF の組版中に LaTeX がエラーで止まったときは、``doc/build/latex/ignisyeet.log`` を開き、``!`` で始まる行とその直後の行番号を確認する。
 多くはパッケージ不足かフォント不足である。原因を直したあと、もう一度 ``make pdf`` を実行すればよい。
 
-ページ名を変えるときは、``conf.py`` の ``redirects`` に元の URL と新しいページの対応を書く。転送ではアンカーは引き継がれない。
+ページ名を変えるときは、``web/src/redirects.json`` に元の URL と新しいページの対応を書く。転送ではアンカーも引き継がれる。
+
+.. _sec-site-build:
+
+ウェブサイトのビルド
+~~~~~~~~~~~~~~~~~~~~
+
+公開するサイトは、トップページと R&D のページ（``web/``、Astro）と、このドキュメント（``doc/``、Sphinx）でできている。
+ドキュメントは ``/docs/`` に置き、それ以外はサイトの直下に置く。
+``scripts/build_site.sh`` は両方をビルドして ``site/`` にまとめ、転送ページとリンクの切れを調べ、サイト全体の検索の索引を作る。
+
+.. code-block:: sh
+
+   scripts/build_site.sh              # site/index.html ができる
+   SKIP_DOC=1 scripts/build_site.sh   # doc/build/html の既存のビルドを使う
+
+上のドキュメントのビルドに必要なソフトウェアに加えて、Node.js（版は ``web/.nvmrc``）が要る。
+R&D の報告書は ``web/src/content/research/<番号>/`` に置く。論文の HTML は ``web/scripts/make_tr_page.py`` で作り、生成物をコミットする。
 
 .. _sec-dev-doc-scripts:
 

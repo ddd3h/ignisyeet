@@ -2489,6 +2489,52 @@ IY-C141
 関連
     :ref:`sec-cfd-int-discretization`
 
+.. _IY-C142:
+
+IY-C142
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C142]: aero.cfd.nondimensional = true needs model = "rans": the Euler model is solved in SI units (leave the key out or write false)
+
+意味
+    Euler で ``nondimensional = true`` を指定した。無次元の定式化は RANS だけで選べる。Euler は SI 単位で解く。
+
+主な原因
+    RANS の設定を Euler に流用した。``model = "rans"`` への変更を忘れた。
+
+対処
+    ``model = "rans"`` にするか、``nondimensional`` を消す（``false`` と書いても同じである）。
+
+関連
+    :ref:`sec-cfd-int-discretization`
+
+.. _IY-C143:
+
+IY-C143
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C143]: aero.cfd.nondimensional = true is not available with scheme = "jst" (a central scheme without reconstruction and limiter; the option puts the limiter threshold on the freestream values): leave the key out
+
+意味
+    ``scheme = "jst"`` で ``nondimensional = true`` を指定した。無次元の定式化は、制限関数の閾値を自由流の値を基準にするために選ぶもので、再構成も制限関数も使わない JST では使わない。``"roe"`` と ``"hllc"`` で選べる。
+
+主な原因
+    ``scheme`` を ``"jst"`` に切り替えたときに、``nondimensional`` を消し忘れた。
+
+対処
+    ``nondimensional`` を消す。無次元の定式化を使うときは ``scheme`` を ``"roe"`` か ``"hllc"`` にする。
+
+関連
+    :ref:`sec-cfd-int-discretization`
+
 .. _IY-C500:
 
 IY-C500

@@ -85,6 +85,14 @@
 //! the viscous and turbulence terms, weighted-least-squares reconstruction gradients (also for HLLC), first-order
 //! upwind SA (`SCALAR_UPWIND`), FGMRES + ILU(0) at a relative tolerance of 0.05 with at most 25 iterations (the loose
 //! solve is what lets the CFL reach its cap), CFL between `0.2 cfl` and `40 cfl`.
+//! `aero.cfd.nondimensional = true` writes `REF_DIMENSIONALIZATION= FREESTREAM_PRESS_EQ_ONE` instead of `DIMENSIONAL` in every
+//! stage of every case (the startup, the second-order stage and the conservative retry of both) and changes nothing else:
+//! SU2 then solves with the freestream pressure, density and temperature equal to 1. Its Venkatakrishnan threshold
+//! (`(VENKAT_LIMITER_COEFF * 1 m)^3` in the square of each limited variable) is then a neighbour difference of about 1 % of the
+//! freestream value of each variable, where in SI units it is negligible against any difference of the pressure, the velocity
+//! and the temperature. The edge-based Van Albada limiter does not depend on the units. A restart file holds the solution in
+//! the units of the run that wrote it and SU2 reads it unscaled, so the runner records the formulation next to every restart
+//! file (see [`crate::formulation`]). Euler is always `DIMENSIONAL`.
 //! The convergence fields are the density and SA residuals at 1e-14; the history carries the residuals,
 //! `rms[nu]`, the relative residual, the force coefficients, the per-marker coefficients (`AERO_COEFF_SURF`:
 //! `CFx(wall)`, `CFx(base)`, ...), the linear solver iterations and the CFL number. The flow field and wall
@@ -257,7 +265,7 @@ pub fn su2_config_case(opt: &CfdOptions, spec: &CaseSpec, dims: &RefDims, atm: &
         c.kv("SUTHERLAND_CONSTANT", "110.4");
         c.kv("FREESTREAM_NU_FACTOR", "3.0");
     }
-    c.kv("REF_DIMENSIONALIZATION", "DIMENSIONAL");
+    c.kv("REF_DIMENSIONALIZATION", opt.ref_dimensionalization());
     c.blank();
     c.kv("REF_ORIGIN_MOMENT_X", "0.0");
     c.kv("REF_ORIGIN_MOMENT_Y", "0.0");
@@ -662,40 +670,103 @@ mod tests {
         (own, warm)
     }
 
-    /// The RANS texts (stage by stage, first attempt and retry, warm and cold start, wall function, full model, multigrid,
-    /// a sideslip case, and `scheme = "jst"`) are fixed: the case hashes of caches made with them stay valid. The default
-    /// limiter and a spelled-out `"van_albada_edge"` give the same texts.
-    #[test]
-    fn rans_default_and_jst_config_texts_are_frozen() {
+    /// The RANS texts of the frozen set, in this order: startup, final stage (cold, own restart, warm), each with the retry,
+    /// a wall function, the full model, a sideslip case, multigrid with another CFL, and `scheme = "jst"` (final, startup,
+    /// retry; left out of the non-dimensional set, which `scheme = "jst"` does not allow).
+    fn rans_text_set(limiter: Option<Limiter>, nondimensional: bool) -> Vec<String> {
         let (own, warm) = rans_files();
         let startup = CaseFiles { stage: Stage::Startup, ..Default::default() };
         let cons = |f: &CaseFiles| CaseFiles { conservative: true, ..f.clone() };
-        let all = |limiter: Option<Limiter>| {
-            let set = |o: CfdOptions| CfdOptions { limiter, ..o };
-            let rans = set(CfdOptions::rans());
-            let full = set(CfdOptions { symmetry: false, ..CfdOptions::rans() });
-            let jst = CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() };
-            [
-                su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &startup),
-                su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &own),
-                su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &CaseFiles::default()),
-                su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &cons(&own)),
-                su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &CaseFiles { conservative: true, ..startup.clone() }),
-                su2_config(&rans, 2.0, 8.0, &dims(), &atm(), &warm),
-                su2_config(&rans, 2.0, 8.0, &dims(), &atm(), &cons(&warm)),
-                su2_config(&set(CfdOptions { yplus: 50.0, ..CfdOptions::rans() }), 0.8, 4.0, &dims(), &atm(), &own),
-                su2_config(&full, 1.5, 2.0, &dims(), &atm(), &own),
-                su2_config_case(&full, &CaseSpec { mach: 1.1, alpha_deg: 2.0, beta_deg: 4.0, roll_hat: 0.0 }, &dims(), &atm(), &warm),
-                su2_config(&set(CfdOptions { multigrid: Some(2), cfl: 3.0, iterations: 1500, ..CfdOptions::rans() }), 3.1, 0.0, &dims(), &atm(), &own),
+        let set = |o: CfdOptions| CfdOptions { limiter, nondimensional, ..o };
+        let rans = set(CfdOptions::rans());
+        let full = set(CfdOptions { symmetry: false, ..CfdOptions::rans() });
+        let mut texts = vec![
+            su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &startup),
+            su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &own),
+            su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &CaseFiles::default()),
+            su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &cons(&own)),
+            su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &CaseFiles { conservative: true, ..startup.clone() }),
+            su2_config(&rans, 2.0, 8.0, &dims(), &atm(), &warm),
+            su2_config(&rans, 2.0, 8.0, &dims(), &atm(), &cons(&warm)),
+            su2_config(&set(CfdOptions { yplus: 50.0, ..CfdOptions::rans() }), 0.8, 4.0, &dims(), &atm(), &own),
+            su2_config(&full, 1.5, 2.0, &dims(), &atm(), &own),
+            su2_config_case(&full, &CaseSpec { mach: 1.1, alpha_deg: 2.0, beta_deg: 4.0, roll_hat: 0.0 }, &dims(), &atm(), &warm),
+            su2_config(&set(CfdOptions { multigrid: Some(2), cfl: 3.0, iterations: 1500, ..CfdOptions::rans() }), 3.1, 0.0, &dims(), &atm(), &own),
+        ];
+        if !nondimensional {
+            let jst = CfdOptions { scheme: Scheme::Jst, limiter: None, ..CfdOptions::rans() };
+            texts.extend([
                 su2_config(&jst, 0.8, 4.0, &dims(), &atm(), &own),
                 su2_config(&jst, 0.8, 4.0, &dims(), &atm(), &startup),
                 su2_config(&jst, 0.8, 4.0, &dims(), &atm(), &cons(&own)),
-            ]
-            .concat()
-        };
-        let default = all(None);
+            ]);
+        }
+        texts
+    }
+
+    /// The RANS texts (stage by stage, first attempt and retry, warm and cold start, wall function, full model, multigrid,
+    /// a sideslip case, and `scheme = "jst"`) are fixed: the case hashes of caches made with them stay valid. The default
+    /// limiter and a spelled-out `"van_albada_edge"` give the same texts, and so does `nondimensional = false`.
+    #[test]
+    fn rans_default_and_jst_config_texts_are_frozen() {
+        let default = rans_text_set(None, false);
+        assert_eq!(default.len(), 14);
+        let default = default.concat();
         assert_eq!(crate::case::hash_parts(&[default.as_bytes()]), "2f24f1c145e7bf0b", "{default}");
-        assert_eq!(default, all(Some(Limiter::VanAlbadaEdge)));
+        assert_eq!(default, rans_text_set(Some(Limiter::VanAlbadaEdge), false).concat());
+    }
+
+    const SI_LINE: &str = "REF_DIMENSIONALIZATION= DIMENSIONAL";
+    const ND_LINE: &str = "REF_DIMENSIONALIZATION= FREESTREAM_PRESS_EQ_ONE";
+
+    /// `nondimensional = true` changes the units line and nothing else, in every stage of every case: the startup, the
+    /// second-order stage (cold, own restart, warm) and the conservative retry of both. With `limiter = "venkatakrishnan"` the
+    /// limiter lines of the second-order stage differ as well.
+    #[test]
+    fn nondimensional_differs_from_the_default_in_the_units_line_only() {
+        let default = rans_text_set(None, false);
+        for limiter in [None, Some(Limiter::VanAlbadaEdge), Some(Limiter::Venkatakrishnan)] {
+            let nd = rans_text_set(limiter, true);
+            assert_eq!(nd.len(), 11);
+            for (k, (si, nd)) in default.iter().zip(&nd).enumerate() {
+                let count = |t: &str, line: &str| t.lines().filter(|l| *l == line).count();
+                assert_eq!((count(si, SI_LINE), count(si, ND_LINE)), (1, 0), "text {k}");
+                assert_eq!((count(nd, SI_LINE), count(nd, ND_LINE)), (0, 1), "text {k} {limiter:?}");
+                let mut want = si.replace(SI_LINE, ND_LINE);
+                if limiter == Some(Limiter::Venkatakrishnan) {
+                    want = want.replace("SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE", "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN\nVENKAT_LIMITER_COEFF= 0.05");
+                }
+                assert_eq!(*nd, want, "text {k} {limiter:?}");
+            }
+        }
+        // The stages named: the startup and its retry, the second-order stage and its retry all carry the line.
+        let (own, warm) = rans_files();
+        let startup = CaseFiles { stage: Stage::Startup, ..Default::default() };
+        let o = CfdOptions { nondimensional: true, limiter: Some(Limiter::Venkatakrishnan), ..CfdOptions::rans() };
+        for f in [
+            startup.clone(),
+            CaseFiles { conservative: true, ..startup },
+            CaseFiles::default(),
+            own.clone(),
+            CaseFiles { conservative: true, ..own },
+            warm.clone(),
+            CaseFiles { conservative: true, ..warm },
+        ] {
+            let t = su2_config(&o, 2.0, 4.0, &dims(), &atm(), &f);
+            assert!(has(&t, ND_LINE) && !t.contains("REF_DIMENSIONALIZATION= DIMENSIONAL"), "{f:?}\n{t}");
+        }
+    }
+
+    #[test]
+    fn euler_text_does_not_depend_on_the_nondimensional_key() {
+        let (_, warm) = rans_files();
+        for o in [CfdOptions::default(), CfdOptions { scheme: Scheme::Hllc, ..Default::default() }] {
+            let si = su2_config(&o, 0.8, 4.0, &dims(), &atm(), &warm);
+            // The key is refused for Euler; whatever reached the writer, the Euler file stays in SI units.
+            let keyed = su2_config(&CfdOptions { nondimensional: true, ..o.clone() }, 0.8, 4.0, &dims(), &atm(), &warm);
+            assert_eq!(si, keyed);
+            assert!(has(&si, SI_LINE));
+        }
     }
 
     /// Only the lines of the pseudo-time path may differ between the first attempt and the retry.
@@ -709,23 +780,25 @@ mod tests {
         let mut checked = 0;
         for scheme in [Scheme::Roe, Scheme::Hllc, Scheme::Jst] {
             for limiter in [None, Some(Limiter::Venkatakrishnan), Some(Limiter::VanAlbadaEdge)] {
-                if scheme == Scheme::Jst && limiter.is_some() {
-                    continue;
-                }
-                let o = CfdOptions { scheme, limiter, ..CfdOptions::rans() };
-                for stage in [Stage::Startup, Stage::Final] {
-                    for base in [CaseFiles::default(), own.clone(), warm.clone()] {
-                        let first = su2_config(&o, 2.0, 4.0, &dims(), &atm(), &CaseFiles { stage, conservative: false, ..base.clone() });
-                        let retry = su2_config(&o, 2.0, 4.0, &dims(), &atm(), &CaseFiles { stage, conservative: true, ..base.clone() });
-                        assert_ne!(first, retry);
-                        assert_eq!(without_cfl_lines(&first), without_cfl_lines(&retry), "{scheme:?} {limiter:?} {stage:?}");
-                        assert!(has(&retry, "CFL_ADAPT_PARAM= ( 0.5, 1.2, 1.000, 20.0 )") && has(&retry, "CFL_REDUCTION_TURB= 0.2"), "{retry}");
-                        checked += 1;
+                for nondimensional in [false, true] {
+                    if scheme == Scheme::Jst && (limiter.is_some() || nondimensional) {
+                        continue;
+                    }
+                    let o = CfdOptions { scheme, limiter, nondimensional, ..CfdOptions::rans() };
+                    for stage in [Stage::Startup, Stage::Final] {
+                        for base in [CaseFiles::default(), own.clone(), warm.clone()] {
+                            let first = su2_config(&o, 2.0, 4.0, &dims(), &atm(), &CaseFiles { stage, conservative: false, ..base.clone() });
+                            let retry = su2_config(&o, 2.0, 4.0, &dims(), &atm(), &CaseFiles { stage, conservative: true, ..base.clone() });
+                            assert_ne!(first, retry);
+                            assert_eq!(without_cfl_lines(&first), without_cfl_lines(&retry), "{scheme:?} {limiter:?} {nondimensional} {stage:?}");
+                            assert!(has(&retry, "CFL_ADAPT_PARAM= ( 0.5, 1.2, 1.000, 20.0 )") && has(&retry, "CFL_REDUCTION_TURB= 0.2"), "{retry}");
+                            checked += 1;
+                        }
                     }
                 }
             }
         }
-        assert_eq!(checked, 7 * 2 * 3);
+        assert_eq!(checked, (7 + 6) * 2 * 3);
     }
 
     #[test]

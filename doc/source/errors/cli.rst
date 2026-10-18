@@ -828,6 +828,81 @@ IY-O048
 関連
     :ref:`sec-cfd-gci`
 
+.. _IY-O060:
+
+IY-O060
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-O060]: cfd-uncertainty: cannot read <path> (the --json output of `ignisyeet cfd-gci`)
+
+    error[IY-O060]: cfd-uncertainty: <path> is not valid JSON
+
+    error[IY-O060]: cfd-uncertainty: the input has no `results` list: it is not the --json output of `ignisyeet cfd-gci`
+
+意味
+    ``cfd-uncertainty`` の入力を読めないか、``cfd-gci`` が ``--json`` に書いたファイルではない。
+
+主な原因
+    ファイルのパスの誤り。``--out`` の CSV を渡した。別のコマンドの JSON を渡した。
+
+対処
+    ``ignisyeet cfd-gci <dir> <dir> <dir> --json FILE`` で書いた JSON を渡す。
+
+関連
+    :ref:`sec-cfd-uncertainty`
+
+.. _IY-O061:
+
+IY-O061
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    ignisyeet: INCOMPLETE RESULTS: [IY-O061] cfd-uncertainty: <n> of <N> Mach numbers have no row (a family was not computed there); the standard deviations between the rows are interpolated and beyond them held (exit status 3)
+
+    ignisyeet: INCOMPLETE RESULTS: [IY-O061] cfd-uncertainty: no Mach number has all of cn_rel, ca_rel and xcp_abs computed (<n> of <N> without a row), so <path> was not written (exit status 3)
+
+意味
+    不確かさの表の三つの列（``cn_rel``、``ca_rel``、``xcp_abs``）がすべて求まらなかったマッハ数がある（終了コード 3）。そのマッハ数は表に行を持たない。どのマッハ数でも求まらなかったときは、ファイルを書かない（すでにあるファイルはそのまま残る）。
+
+主な原因
+    格子収束指標を求められない量がある。たとえば ``cna``、``ca_cfd``、``xcp`` の収束の条件（G4）や漸近範囲（G7）が満たされていない。
+
+対処
+    画面に出るマッハ数ごとの理由（どの列の、どの量が、どの条件で求まらなかったか）を読み、``cfd-gci`` の結果を直す（:ref:`IY-O048`）。値を作り直せないときは、行を手で書き足す。表にないマッハ数の標準偏差は、近い行の値から補間され、端の外では端の値になる。
+
+関連
+    :ref:`sec-cfd-uncertainty`
+
+.. _IY-O062:
+
+IY-O062
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-O062]: dispersion.monte_carlo.aero_uncertainty = "table" needs the uncertainty table, but <path> does not exist (it is read from beside the aero table or from dispersion.monte_carlo.aero_uncertainty_file; write it by hand or with `ignisyeet cfd-uncertainty`)
+
+意味
+    ``aero_uncertainty = "table"`` のモンテカルロ解析で、不確かさの表のファイルがない。計算を始める前に止まる。
+
+主な原因
+    ``aero_uncertainty.csv`` を係数表のディレクトリに置いていない。``aero_uncertainty_file`` のパスが違う。出力先を変えたあとで、表を前の出力先に置いたままにした。
+
+対処
+    メッセージのパスにファイルを置くか、``aero_uncertainty_file`` で場所を指定する。表がなければ手で書くか、``ignisyeet cfd-uncertainty`` で作る。
+
+関連
+    :ref:`sec-aero-uncertainty-file`
+
 .. _IY-O500:
 
 IY-O500

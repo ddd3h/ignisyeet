@@ -283,6 +283,9 @@ CFD で係数表を作ったときは、格子収束指標（:ref:`sec-cfd-gci`�
 表のすべての標準偏差が 0 のとき、結果は ``cn_scale`` と ``ca_scale`` を 0 にした ``"scalar"`` の計算と同じである。
 風の格子（``mode = "wind_grid"``）は機体を公称のまま飛ばすので、この設定の影響を受けない。
 
+どちらの方式で計算したかは、``dispersion_summary.json`` の ``aero_uncertainty`` に残る。``"table"`` では、読んだファイル、その内容のハッシュ、標準偏差の行を書く。ファイルの内容は設定の識別子（``config_hash``）にも入るので、表を書き換えると、前の結果と食い違う結果として扱われる。
+HTML のレポートのモンテカルロの節にも、同じ内容が出る。サンプルごとに引いた乱数は ``dispersion_mc.csv`` の ``aero_cn_z``、``aero_ca_z``、``aero_xcp_z`` に残る。
+
 .. _sec-aero-uncertainty-file:
 
 不確かさの表
@@ -290,7 +293,7 @@ CFD で係数表を作ったときは、格子収束指標（:ref:`sec-cfd-gci`�
 
 空力係数の不確かさをマッハ数ごとに与えるファイルで、名前は ``aero_uncertainty.csv`` である。
 係数表と同じディレクトリに置くか、``dispersion.monte_carlo.aero_uncertainty_file`` でパスを指定する（相対パスは設定ファイルからの相対）。
-手で書いてもよい。マッハ数の小さい順に 1 行ずつ書く。
+手で書いてもよく、CFD の格子収束指標から ``ignisyeet cfd-uncertainty`` で作ることもできる（:ref:`sec-cfd-uncertainty`）。マッハ数の小さい順に 1 行ずつ書く。
 
 .. code-block:: text
 

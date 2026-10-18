@@ -1,6 +1,7 @@
 ---
 // One R&D report page, used for both languages: <Report r={r} lang="en" /> and lang="ja".
-// The <div class="iy"> is the one of the old research/IY-TR-2026-01/index.html (en) and .../ja/index.html (ja).
+// The page is the report header (title, PDF, Cite and Share dialogs), the contents column and the paper body
+// (content/research/<id>/paper.html or paper-ja.html, from scripts/make_tr_page.py).
 import Base from "../layouts/Base.astro";
 
 interface Props {
@@ -30,11 +31,11 @@ const paper = papers[`../content/research/${r.id}/${lang === "en" ? "paper.html"
 const site = "https://www.ddd3h.com/ignisyeet/research/";
 const url = `${site}${r.id}/`;
 const hreflang = { en: url, ja: `${url}ja/` };
-// The citation_author of the old page puts the family name first ("Nishihama, Daisuke").
+// citation_author puts the family name first ("Nishihama, Daisuke").
 const [given, ...family] = r.authors.en.split(" ");
 const citationAuthor = `${family.join(" ")}, ${given}`;
 
-// Every label the two languages write differently (the "lang" attributes of the old pages included).
+// Every label the two languages write differently, with the "lang" attributes of the page.
 const labels = {
   en: {
     crumb: "../",
@@ -91,7 +92,7 @@ const d = labels[lang];
 
 // The one script element of the page, rendered with is:inline and set:html (below). The report URL and
 // title and the labels are written into it from r and from the language dictionary; everything else is
-// the script of the old report page, kept byte for byte.
+// the contents-column, Share and Cite code.
 const script = `
 (function () {
   var toc = document.querySelector(".iy-toc");

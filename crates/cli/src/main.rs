@@ -3485,7 +3485,7 @@ mod tests {
             assert_ne!(source_hash(&unset).unwrap(), source_hash(&edge).unwrap(), "{machs}");
             assert_ne!(run_hash(&unset, RunKind::Flight), run_hash(&edge, RunKind::Flight), "{machs}");
             // The key of a table with the edge-based limiter has no limiter entry at all: it is the key of the configuration
-            // without the limiter key, so the tables made that way before the key existed stay valid.
+            // without the limiter key, so those tables stay valid.
             let mut without = inputs(&unset);
             without.as_object_mut().unwrap().remove("rans_limiter");
             assert_eq!(inputs(&edge), without, "{machs}");
@@ -3508,6 +3508,10 @@ mod tests {
         // Barrowman and panel tables do not see the CFD block at all, whatever it says about the limiter.
         let plain = cfd_cfg("barrowman", "rans", "[1.8, 2.4]", "");
         let keyed = cfd_cfg("barrowman", "rans", "[1.8, 2.4]", "limiter = \"van_albada_edge\"");
+        assert_eq!(both(&plain), both(&keyed));
+        assert!(aero_inputs(&plain).unwrap().get("cfd").is_none());
+        let plain = cfd_cfg("panel", "euler", "[1.8]", "");
+        let keyed = cfd_cfg("panel", "euler", "[1.8]", "limiter = \"venkatakrishnan\"");
         assert_eq!(both(&plain), both(&keyed));
         assert!(aero_inputs(&plain).unwrap().get("cfd").is_none());
     }

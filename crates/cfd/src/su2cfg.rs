@@ -72,17 +72,18 @@
 //!
 //! RANS (`scheme = "roe"` or `"hllc"`): the second-order stage uses MUSCL with the limiter of `aero.cfd.limiter`, never
 //! frozen (no `LIMITER_ITER`; the Venkatakrishnan limiter frozen at iteration 100 or 400 diverged at the sharp fin
-//! leading edge of the Basic Finner). `"venkatakrishnan"` (the default) writes `SLOPE_LIMITER_FLOW= VENKATAKRISHNAN` with
-//! `VENKAT_LIMITER_COEFF= 0.05`: a node-based limiter that keeps the reconstructed value at an edge essentially within
-//! the range of the values at all neighbours of the node (a smooth function: a small excursion remains possible), so the
-//! reconstructed pressure and density stay bounded where very anisotropic cells meet a sharp edge. `"van_albada_edge"` writes `SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE`: each edge is
-//! limited by the difference between its own two nodes only, which does not bound the reconstruction by the other
-//! neighbours. The first-order startup stage has no limiter. Roe writes `USE_ACCURATE_FLUX_JACOBIANS= YES`; SU2 8.3
-//! reads that flag in the AUSM+up(2) and SLAU(2) fluxes only, so it does not change the Roe flux, and HLLC does not get
-//! it. HLLC takes no entropy-fix parameter either (`ENTROPY_FIX_COEFF` is read by the Roe flux, not by HLLC). Green-Gauss
-//! gradients for the viscous and turbulence terms, weighted-least-squares reconstruction gradients (also for HLLC),
-//! first-order upwind SA (`SCALAR_UPWIND`), FGMRES + ILU(0) at a relative tolerance of 0.05 with at most 25 iterations
-//! (the loose solve is what lets the CFL reach its cap), CFL between `0.2 cfl` and `40 cfl`.
+//! leading edge of the Basic Finner). `"venkatakrishnan"` (the default) writes `SLOPE_LIMITER_FLOW= VENKATAKRISHNAN`
+//! with `VENKAT_LIMITER_COEFF= 0.05`: a node-based limiter that keeps the reconstructed value at an edge essentially
+//! within the range of the values at all neighbours of the node (a smooth function: a small excursion remains
+//! possible), so the reconstructed pressure and density stay bounded where very anisotropic cells meet a sharp edge.
+//! `"van_albada_edge"` writes `SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE`: each edge is limited by the difference between its
+//! own two nodes only, which does not bound the reconstruction by the other neighbours. The first-order startup stage
+//! has no limiter. Roe writes `USE_ACCURATE_FLUX_JACOBIANS= YES`; SU2 8.3 reads that flag in the AUSM+up(2) and SLAU(2)
+//! fluxes only, so it does not change the Roe flux, and HLLC does not get it. HLLC takes no entropy-fix parameter
+//! either (`ENTROPY_FIX_COEFF` is read by the Roe flux, not by HLLC). Green-Gauss gradients for the viscous and
+//! turbulence terms, weighted-least-squares reconstruction gradients (also for HLLC), first-order upwind SA
+//! (`SCALAR_UPWIND`), FGMRES + ILU(0) at a relative tolerance of 0.05 with at most 25 iterations (the loose solve is
+//! what lets the CFL reach its cap), CFL between `0.2 cfl` and `40 cfl`.
 //! The convergence fields are the density and SA residuals at 1e-14; the history carries the residuals,
 //! `rms[nu]`, the relative residual, the force coefficients, the per-marker coefficients (`AERO_COEFF_SURF`:
 //! `CFx(wall)`, `CFx(base)`, ...), the linear solver iterations and the CFL number. The flow field and wall
@@ -660,8 +661,8 @@ mod tests {
     }
 
     /// The RANS texts of `limiter = "van_albada_edge"` and of `scheme = "jst"` (stage by stage, first attempt and
-    /// retry, warm and cold start, wall function, full model, multigrid, a sideslip case) are what SU2 was
-    /// given before the limiter became a setting: the case hashes of the caches made with them stay valid.
+    /// retry, warm and cold start, wall function, full model, multigrid, a sideslip case) are fixed: the case hashes
+    /// of caches made with them stay valid.
     #[test]
     fn rans_van_albada_and_jst_config_texts_are_frozen() {
         let vae = |o: CfdOptions| CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), ..o };

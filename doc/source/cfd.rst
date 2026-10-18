@@ -115,12 +115,18 @@ RANS では摩擦も解に入るので、軸力の摩擦の寄与を部品積み
 
 SU2 は非構造メッシュの節点を中心とする有限体積法で、各節点のまわりの双対セルについて :eq:`eq-cfd-euler` を離散化する。選べる設定は次のとおりである。
 
-* **対流フラックス**\ ：``scheme = "roe"``\ （既定）は Roe の近似 Riemann 解法 :cite:`roe` に、MUSCL 形の再構成と制限関数を組み合わせた 2 次精度で、衝撃波を数セルで捉える。制限関数は ``model`` ごとに決まっていて、設定では選べない。
+* **対流フラックス**\ ：``scheme = "roe"``\ （既定）は Roe の近似 Riemann 解法 :cite:`roe` に、MUSCL 形の再構成と制限関数を組み合わせた 2 次精度で、衝撃波を数セルで捉える。
+  ``"hllc"`` は HLLC の近似 Riemann 解法 :cite:`toro-hllc` に、Roe と同じ再構成と制限関数を組み合わせた 2 次精度で、Euler と RANS のどちらでも選べる。結果の精度は検証していない。RANS の 1 次精度の起動の段は、どちらを選んでも Roe で解く。
   ``"jst"`` は Jameson–Schmidt–Turkel の中心差分と人工粘性 :cite:`jst` で、再構成は使わない。Euler の比較用で、結果の精度は検証しておらず、係数表を作るときは使わない（:math:`\alpha=0` の見かけの法線力が Roe と異なる符号で出た例がある。:ref:`sec-cfd-val-asym-cause`）。
+* **制限関数**\ ：2 次精度の再構成が、衝撃波やフィンの前縁のような鋭い縁で、隣の値の範囲を外れた値を作らないように抑える関数で、``limiter`` で選ぶ。
+  ``"venkatakrishnan"`` :cite:`venkat` は節点ごとの制限関数で、節点から辺の中点へ外挿した値を、その節点に隣り合うすべての節点の値の範囲に収める（係数 0.05）。RANS の既定で、Euler は常にこれを使う。
+  ``"van_albada_edge"`` :cite:`vanalbada` は辺ごとの制限関数で、辺の両端の 2 節点の差だけで外挿を抑えるので、ほかの隣の節点の値には縛られない。RANS だけで選べる。
+  Euler は、反復が ``min_iterations`` に達したところで制限関数を固定する。RANS は固定しない。
+  どの制限関数を使っても、RANS の 1 次精度の起動の段には制限関数がない。``scheme = "jst"`` は再構成を使わないので、``limiter`` を書くとエラーである（:ref:`IY-C141 <IY-C141>`）。Euler で ``"van_albada_edge"`` を書いてもエラーである（:ref:`IY-C140 <IY-C140>`）。
 * **時間積分**\ ：定常解を得るために、陰的 Euler 法による擬似時間の進行を使う。CFL 数は適応的に変え、既定の初期値 ``cfl`` = 5 から、収束が進むと増やし、悪化すると減らす。
 * **収束判定**\ ：Euler は、密度の二乗平均残差が ``convergence``\ （既定 :math:`10^{-6}`）以下になるか、``iterations``\ （既定 3000）に達すると終了する。実際に止めるかどうかは係数の落ち着きも見て決める（:ref:`sec-cfd-int-convergence`）。
   RANS は、密度と SA の残差が基準の最大値から十分に下がり、係数が平らになったときに止める（:ref:`sec-cfd-int-rans-accept`）。反復数の上限は ``iterations``\ （RANS の既定 4000）で、2 次精度の段で数える。
-* **RANS の対流**\ ：乱流量の対流は 1 次風上である。冷えた起動のケースは、1 次精度で解いた解から 2 次精度で解き直す（:ref:`sec-cfd-int-rans-stages`）。
+* **RANS の対流**\ ：乱流量の対流は 1 次風上である。冷えた起動のケースは、1 次精度で解いた解から、``scheme`` と ``limiter`` で選んだ 2 次精度で解き直す（:ref:`sec-cfd-int-rans-stages`）。
 * **マルチグリッド**\ ：``multigrid``\ （既定 0）を 1 から 4 にすると SU2 の凝集型マルチグリッドを要求するが、サンプルのメッシュでは粗い格子が作られず、結果も反復数も変わらない（:ref:`sec-cfd-multigrid`）。
 
 ``cfl``、``iterations``、``convergence`` の既定は、サンプル機体で早期終了の基準との係数の差が 0.06 % 以内に収まるように測って決めてあり（:ref:`sec-cfd-early-stop`）、変える理由は通常ない。
@@ -666,6 +672,7 @@ RANS のケースは、各 Mach 数の基準の迎角から順に解き、続く
 Mach 数ごとにメッシュが違う（:ref:`sec-cfd-prism-per-mach`）ので、ある Mach 数の解を別の Mach 数のメッシュに渡すことはない。
 Euler は 1 つのメッシュを共有するので、基準の迎角のケースは前の Mach 数の解から続ける。
 発散したケースは、反復の上限を待たずに止めて安定に寄せた設定で一度だけ解き直し、それでも発散すれば失敗とする。発散や解き直しは警告として表示される。
+安定に寄せるために変えるのは、CFL 数の上限と乱流量の CFL 数だけである。フラックス、再構成、制限関数は最初の試行と同じなので、係数表の節点が、解き直しの有無によって別の離散化から出ることはない。
 収束しないケースや失敗したケースが続くときは ``cfl`` を下げて再実行する。
 
 .. _sec-cfd-int-rans-accept:
@@ -1070,6 +1077,6 @@ Celik らの式（安全係数 1.25）の値は、12 量のうち 7 量で誤差
 
 流れのモデルは ``aero.cfd.model``、壁面は ``surface``\ （``step`` では ``step_file`` と ``step_unit``、``stl`` では ``stl_remesh``）、底面は ``base_treatment``、``tail_fairing``、``rans_base``、
 対称性と領域は ``shape_symmetry``、``symmetry``、``z_mirror_mesh``、``farfield``、メッシュは ``wall_size``、``fin_size``、``yplus``、``max_geometry_error`` で決める。
-離散化と収束は ``scheme``、``cfl``、``iterations``、``min_iterations``、``stable_window``、``convergence``、``multigrid``、ロール減衰の回転の速さは ``roll_rate_hat``、
+離散化と収束は ``scheme``、``limiter``、``cfl``、``iterations``、``min_iterations``、``stable_window``、``convergence``、``multigrid``、ロール減衰の回転の速さは ``roll_rate_hat``、
 資源は ``ranks_per_case``、``parallel_cases`` と ``[resources]`` の ``threads``、``memory_gb`` で決める。
 迎角、Mach 数、横滑りの扱いは :ref:`page-theory-cfd-coefficients` に述べる。各キーの型、既定値、値の範囲は :ref:`page-reference-config-cfd` にある。

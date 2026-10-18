@@ -107,7 +107,8 @@ iterations = 3000
 # multigrid_cycle = "w"    # "w" | "v"
 cfl = 5.0
 convergence = 1e-6         # target RMS density residual
-scheme = "roe"             # "roe" | "jst"
+scheme = "roe"             # "roe" | "hllc" | "jst"
+# limiter = "venkatakrishnan"  # slope limiter of roe and hllc: "venkatakrishnan" | "van_albada_edge" (rans only); euler always uses venkatakrishnan
 ranks_per_case = 4         # MPI ranks per case, 0 = automatic
 parallel_cases = 4         # concurrent cases (ranks_per_case x parallel_cases <= cores), 0 = automatic
 timeout_minutes = 0        # per-case limit, 0 = none

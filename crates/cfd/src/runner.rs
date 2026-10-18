@@ -87,12 +87,12 @@
 //!   way when the classification is not `converged`.
 //!
 //! Every end but a `Converged` one the classification confirms goes through [`limit_outcome`] ([`rans_end`]): a case classified
-//! `diverged` or `unknown` fails (IY-F119) whichever verdict ended it, a `Stalled` or `LimitCycle` one and one that a stall stop
-//! ended included, and a warm start is solved again cold first.
+//! `diverged` or `unknown` fails (IY-F119) whichever verdict ended it, a `Stalled` or `LimitCycle` one included, and a warm
+//! start is solved again cold first (not when it ended at the time limit).
 //!
 //! The runner checks the verdict once a second after `min_iterations` and stops SU2 at `Converged` once the classification of
 //! the history so far is `converged` as well, and at `Stalled` unless that classification is `diverged` or `unknown` ([`rans_stop`]:
-//! the stall stop waits like the converged stop, and the case runs on to the iteration limit or the time limit, where
+//! the stall stop waits like the converged stop, and the case runs on to the iteration limit, the time limit or SU2's own stop, where
 //! [`rans_end`] decides; a stalled case ends as not converged); SU2 is asked to finish, and the case is judged on the history and
 //! verdict of that decision: the first row at which the rule holds, every row tried in turn ([`first_row`]), so that the judged row
 //! does not depend on when the looks fell. Without a stop the verdict is taken at the end. Stalled and limit-cycle cases are listed
@@ -292,10 +292,10 @@ mod sys {
         }
     }
 
-    /// The running processes as `(pid, parent pid, name)`: from `/proc` (Linux), else from `ps` (macOS and other systems
+    /// The running processes ([`Proc`]): from `/proc` (Linux), else from `ps` (macOS and other systems
     /// without it).
-    pub fn process_table() -> Vec<(i32, i32, String)> {
-        let from_proc: Vec<(i32, i32, String)> = std::fs::read_dir("/proc")
+    pub fn process_table() -> Vec<super::Proc> {
+        let from_proc: Vec<super::Proc> = std::fs::read_dir("/proc")
             .map(|rd| {
                 rd.flatten()
                     .filter_map(|e| {
@@ -308,7 +308,11 @@ mod sys {
         if !from_proc.is_empty() {
             return from_proc;
         }
-        Command::new("ps").args(["-A", "-o", "pid=,ppid=,comm="]).output().map(|o| super::parse_ps(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+        Command::new("ps")
+            .args(["-A", "-o", "pid=,ppid=,lstart=,comm="])
+            .output()
+            .map(|o| super::parse_ps(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or_default()
     }
 }
 
@@ -341,7 +345,7 @@ mod sys {
 
     pub fn signal(_pid: i32, _sig: i32) {}
 
-    pub fn process_table() -> Vec<(i32, i32, String)> {
+    pub fn process_table() -> Vec<super::Proc> {
         Vec::new()
     }
 }
@@ -374,29 +378,32 @@ impl Group {
         su2_processes(&sys::process_table(), self.child.id() as i32, &self.exe, self.single)
     }
 
-    /// The processes below the launcher now, with their names (found before a signal goes out: a launcher that dies leaves its
-    /// ranks to init, and they are no longer found below it).
-    fn below(&self) -> Vec<(i32, String)> {
+    /// The processes below the launcher now, as the process table gives them with their start times (found before a signal goes
+    /// out: a launcher that dies leaves its ranks to init, and they are no longer found below it).
+    fn below(&self) -> Vec<Proc> {
         let table = sys::process_table();
-        process_tree(&table, self.child.id() as i32).into_iter().filter_map(|p| table.iter().find(|t| t.0 == p).map(|t| (t.0, t.2.clone()))).collect()
+        process_tree(&table, self.child.id() as i32).into_iter().filter_map(|p| table.iter().find(|t| t.0 == p).cloned()).collect()
     }
 
-    /// SIGKILL to those of `procs` that are still there under the name they had (a number that the system has given to another
-    /// process since is left alone).
-    fn kill_left(procs: &[(i32, String)]) {
+    /// SIGKILL to those of `procs` that are still there as the same process: the same number, name and start time (a number that
+    /// the system has given to another process since is left alone, whatever that process is called).
+    fn kill_left(procs: &[Proc]) {
         let now = sys::process_table();
-        procs.iter().filter(|(p, n)| now.iter().any(|t| t.0 == *p && &t.2 == n)).for_each(|(p, _)| sys::signal(*p, sys::SIGKILL));
+        procs.iter().filter(|p| now.iter().any(|t| t.0 == p.0 && t.2 == p.2 && t.3 == p.3)).for_each(|p| sys::signal(p.0, sys::SIGKILL));
     }
 
     /// Ends the run by force (its files do not matter): SIGTERM to the launcher's group, `pause`, then SIGKILL to the group and to
-    /// every process that was below the launcher when the first signal went out, whatever its name (the ranks are in groups of
-    /// their own), and the wait for the launcher.
+    /// every process that was below the launcher when the first signal went out or is below it when the last one does, whatever
+    /// its name (the ranks are in groups of their own; one that was started in between is found by the second note), and the wait
+    /// for the launcher.
     fn kill(&mut self, pause: Duration) {
-        let below = self.below();
+        let mut noted = self.below();
         self.signal_group(sys::SIGTERM);
         std::thread::sleep(pause);
+        let later: Vec<Proc> = self.below().into_iter().filter(|p| !noted.iter().any(|q| q.0 == p.0 && q.3 == p.3)).collect();
+        noted.extend(later);
         self.signal_group(sys::SIGKILL);
-        Self::kill_left(&below);
+        Self::kill_left(&noted);
         let _ = self.child.wait();
     }
 }
@@ -551,29 +558,38 @@ fn same_executable(comm: &str, exe: &str) -> bool {
     comm == exe || (comm.len() == 15 && exe.len() > 15 && exe.starts_with(comm))
 }
 
-/// `(pid, parent pid, name)` of a process from the line of `/proc/<pid>/stat`: `pid (name) state ppid ...`; the name may hold spaces
-/// and parentheses.
+/// A running process: `(pid, parent pid, name, start time)`. The start time is what tells a process from a later one that was given
+/// the same number (Linux: field 22 of `/proc/<pid>/stat`, in clock ticks since the boot; `ps`: `lstart`); empty when the system
+/// does not give it.
+type Proc = (i32, i32, String, String);
+
+/// A process from the line of `/proc/<pid>/stat`: `pid (name) state ppid ... starttime ...`; the name may hold spaces and
+/// parentheses. The fields after the name are numbered from 3 (the state), so the start time, field 22, is the 20th.
 #[cfg_attr(not(unix), allow(dead_code))]
-fn parse_stat(pid: i32, stat: &str) -> Option<(i32, i32, String)> {
+fn parse_stat(pid: i32, stat: &str) -> Option<Proc> {
     let (open, close) = (stat.find('(')?, stat.rfind(')')?);
-    let ppid = stat.get(close + 1..)?.split_whitespace().nth(1)?.parse().ok()?;
-    Some((pid, ppid, stat.get(open + 1..close)?.to_string()))
+    let mut after = stat.get(close + 1..)?.split_whitespace();
+    let ppid = after.nth(1)?.parse().ok()?;
+    let start = after.nth(17).unwrap_or("").to_string();
+    Some((pid, ppid, stat.get(open + 1..close)?.to_string(), start))
 }
 
-/// `(pid, parent pid, command)` of each line of `ps -A -o pid=,ppid=,comm=`.
+/// A process from each line of `ps -A -o pid=,ppid=,lstart=,comm=`: `lstart` is five words (`Sun Oct 18 02:35:11 2026`).
 #[cfg_attr(not(unix), allow(dead_code))]
-fn parse_ps(text: &str) -> Vec<(i32, i32, String)> {
+fn parse_ps(text: &str) -> Vec<Proc> {
     text.lines()
         .filter_map(|l| {
             let mut t = l.split_whitespace();
             let (pid, ppid) = (t.next()?.parse().ok()?, t.next()?.parse().ok()?);
-            Some((pid, ppid, t.collect::<Vec<_>>().join(" ")))
+            let start: Vec<&str> = t.by_ref().take(5).collect();
+            let name = t.collect::<Vec<_>>().join(" ");
+            (start.len() == 5 && !name.is_empty()).then(|| (pid, ppid, name, start.join(" ")))
         })
         .collect()
 }
 
 /// The processes below `root` in the process table (children, their children, ...), `root` not included.
-fn process_tree(table: &[(i32, i32, String)], root: i32) -> Vec<i32> {
+fn process_tree(table: &[Proc], root: i32) -> Vec<i32> {
     let mut below = vec![root];
     let mut k = 0;
     while k < below.len() {
@@ -588,7 +604,7 @@ fn process_tree(table: &[(i32, i32, String)], root: i32) -> Vec<i32> {
 /// The pids of the SU2 processes of the run started as `root` (the MPI launcher, or SU2 itself when `single`): the processes below
 /// `root` that are the executable `exe`; for a single process `root` itself when none is found. Never the launcher: a signal to
 /// `mpirun` makes it abort the job, which kills SU2 while it writes its files.
-fn su2_processes(table: &[(i32, i32, String)], root: i32, exe: &str, single: bool) -> Vec<i32> {
+fn su2_processes(table: &[Proc], root: i32, exe: &str, single: bool) -> Vec<i32> {
     let mut below = process_tree(table, root);
     below.push(root);
     let found: Vec<i32> = table.iter().filter(|t| below.contains(&t.0) && same_executable(&t.2, exe)).map(|t| t.0).collect();
@@ -1138,8 +1154,8 @@ pub fn rans_stop_candidate(h: &History, r: &RansStopRule) -> Option<RansVerdict>
 
 /// The RANS early stop. A `Converged` verdict stops the case when the classification of the history so far is `converged`
 /// as well; a `Stalled` verdict stops it (the case ends as not converged) unless that classification is `diverged` or
-/// `unknown`: the stall stop waits, as the converged stop waits for `converged`, and the case runs on, to the iteration limit or
-/// the time limit, where [`rans_end`] decides. A case that stalled while it looks diverged is a transient or a failure, and the
+/// `unknown`: the stall stop waits, as the converged stop waits for `converged`, and the case runs on, to the iteration limit,
+/// the time limit or SU2's own stop, where [`rans_end`] decides. A case that stalled while it looks diverged is a transient or a failure, and the
 /// stop would only spend the iterations that tell which.
 pub fn rans_stop(h: &History, r: &RansStopRule) -> Option<RansVerdict> {
     let v = rans_stop_candidate(h, r)?;
@@ -1546,7 +1562,7 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
         let cfg = su2_config_case(opt, &spec, &setup.dims, &setup.atm, &files);
         // Stop when converged, or early when the solution diverges (instead of running into the iteration limit). A
         // `Converged` verdict stops the case once the classification of the history so far is `converged` as well, a
-        // `Stalled` one as it is ([`rans_stop`]). The decision (rows then, verdict) is what the case is judged on (see
+        // `Stalled` one unless that classification is `diverged` or `unknown` ([`rans_stop`]). The decision (rows then, verdict) is what the case is judged on (see
         // `judged_at_stop`).
         let decision: std::cell::RefCell<Option<(usize, RansVerdict)>> = std::cell::RefCell::new(None);
         // The cold-start peaks of the chain the stage descends from (its own first-order stage, or the neighbour's).
@@ -3880,16 +3896,16 @@ exit $?
     }
 
     #[test]
-    fn what_is_left_below_a_launcher_that_has_died_is_found_beforehand_and_killed_by_name_and_number() {
+    fn what_is_left_below_a_launcher_that_has_died_is_found_beforehand_and_killed_by_name_number_and_start_time() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         if !have_setsid() || !std::path::Path::new("/proc/self").exists() {
             return;
         }
         let dir = TempDir::new("runner_below");
         std::fs::create_dir_all(&dir).unwrap();
-        // A launcher with a rank that ignores SIGTERM and lives in a session of its own; the launcher itself is killed, as the
-        // runner does on `StopAction::Now` once the launcher has aborted the job, or in `Group::kill`.
-        let rank = format!("trap '' TERM; echo $$ > {}/rank.pid; while :; do sleep 0.2; done", dir.display());
+        // A launcher with a rank that lives in a session of its own; the launcher itself is killed, as the runner does on
+        // `StopAction::Now` once the launcher has aborted the job, or in `Group::kill`.
+        let rank = format!("echo $$ > {}/rank.pid; while :; do sleep 0.2; done", dir.display());
         let mut cmd = std::process::Command::new("sh");
         cmd.args(["-c", &format!("setsid sh -c '{rank}' & wait")]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         sys::own_group(&mut cmd);
@@ -3903,17 +3919,21 @@ exit $?
         }
         let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
         let below = g.below();
-        assert!(below.iter().any(|(p, n)| *p == pid && n == "sh"), "{below:?} does not hold the rank {pid}");
-        // The group signal reaches the launcher only; the rank is in a session of its own and ignores SIGTERM anyway.
+        let rank_entry = below.iter().find(|p| p.0 == pid && p.2 == "sh").unwrap_or_else(|| panic!("{below:?} does not hold the rank {pid}")).clone();
+        assert!(!rank_entry.3.is_empty(), "the process table gives the start time: {rank_entry:?}");
+        // The group signal reaches the launcher only; the rank is in a session of its own.
         let launcher = g.child.id() as i32;
         g.signal_group(sys::SIGKILL);
         let _ = g.child.wait();
         assert!(alive(pid), "the rank outlives its launcher");
-        // The processes found below the launcher beforehand are killed, and the name guards the number: a list that names the pid
-        // of the rank as another program kills nothing.
-        Group::kill_left(&[(pid, "not_a_shell".to_string()), (launcher, "sh".to_string())]);
+        // The processes found below the launcher beforehand are killed, and name, number and start time guard each other: an entry
+        // that names the pid of the rank as another program, or with another start time, kills nothing (nor does the reaped launcher,
+        // under a name that no program has).
+        let other_name = (pid, 1, "not_a_shell".to_string(), rank_entry.3.clone());
+        let other_start = (pid, 1, "sh".to_string(), format!("{}0", rank_entry.3));
+        Group::kill_left(&[other_name, other_start, (launcher, 1, "no_program_has_this_name".to_string(), String::new())]);
         std::thread::sleep(Duration::from_millis(300));
-        assert!(alive(pid), "a process that has another name than the listed one is left alone");
+        assert!(alive(pid), "a process that has another name or another start time than the listed one is left alone");
         Group::kill_left(&below);
         for _ in 0..30 {
             if !alive(pid) {
@@ -3922,6 +3942,44 @@ exit $?
             std::thread::sleep(Duration::from_millis(100));
         }
         assert!(!alive(pid), "the rank {pid} was not killed");
+    }
+
+    #[test]
+    fn a_rank_started_after_the_first_note_is_found_by_the_second_and_killed_with_the_launcher() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        if !have_setsid() || !std::path::Path::new("/proc/self").exists() {
+            return;
+        }
+        let dir = TempDir::new("runner_second_note");
+        std::fs::create_dir_all(&dir).unwrap();
+        // A launcher that ignores SIGTERM (it stays until the SIGKILL of the group) and starts one rank at once and a second one
+        // 1.5 s later, each in a session of its own. `Group::kill` notes the processes before the SIGTERM (the first rank, and the
+        // second only on a machine so slow that it is up by then), waits 3 s (the second rank starts in between) and notes again
+        // before the SIGKILL.
+        let rank = |n: u32| format!("echo $$ > {}/rank{n}.pid; while :; do sleep 0.2; done", dir.display());
+        let script = format!("trap '' TERM; setsid sh -c '{}' & sleep 1.5; setsid sh -c '{}' & wait", rank(1), rank(2));
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", &script]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        sys::own_group(&mut cmd);
+        let mut g = Group { child: cmd.spawn().unwrap(), exe: "sh".into(), single: false };
+        for _ in 0..50 {
+            if dir.join("rank1.pid").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        g.kill(Duration::from_millis(3000));
+        let pid = |n: u32| -> i32 { std::fs::read_to_string(dir.join(format!("rank{n}.pid"))).expect("the rank wrote its pid").trim().parse().unwrap() };
+        for n in [1, 2] {
+            let p = pid(n);
+            for _ in 0..30 {
+                if !alive(p) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(!alive(p), "rank {n} (pid {p}) outlived the launcher");
+        }
     }
 
     #[test]
@@ -4027,11 +4085,11 @@ exit $?
 
     #[test]
     fn the_su2_processes_of_a_run_are_found_by_name_below_the_launcher_and_the_launcher_is_never_one_of_them() {
-        // (pid, parent, name)
-        let table: Vec<(i32, i32, String)> =
+        // (pid, parent, name, start time)
+        let table: Vec<Proc> =
             [(1, 0, "systemd"), (100, 1, "bash"), (200, 100, "mpirun"), (201, 200, "SU2_CFD"), (202, 200, "SU2_CFD"), (203, 201, "sleep"), (300, 1, "SU2_CFD")]
                 .iter()
-                .map(|(p, q, n)| (*p, *q, n.to_string()))
+                .map(|(p, q, n)| (*p, *q, n.to_string(), "7".to_string()))
                 .collect();
         // the ranks below mpirun; the SU2_CFD of another job is not one of them
         assert_eq!(su2_processes(&table, 200, "SU2_CFD", false), vec![201, 202]);
@@ -4046,12 +4104,24 @@ exit $?
         assert!(same_executable("SU2_CFD_really_", "SU2_CFD_really_long_name") && !same_executable("SU2_CFD_really", "SU2_CFD_really_long_name"));
         assert!(!same_executable("SU2_DEF", "SU2_CFD") && !same_executable("mpirun", "SU2_CFD"));
         // the lines of /proc/<pid>/stat and of ps
-        assert_eq!(parse_stat(201, "201 (SU2_CFD) S 200 200 100 0 -1 4194304 1 0"), Some((201, 200, "SU2_CFD".to_string())));
-        assert_eq!(parse_stat(7, "7 (a (b) c) R 6 1 1 0 -1 0"), Some((7, 6, "a (b) c".to_string())));
+        // (field 22, the start time, is the 20th after the name)
+        let tail = "S 200 200 100 0 -1 4194304 1 0 0 0 0 0 0 0 20 0 1 0 38724723 18210816 1866";
+        assert_eq!(parse_stat(201, &format!("201 (SU2_CFD) {tail}")), Some((201, 200, "SU2_CFD".to_string(), "38724723".to_string())));
+        assert_eq!(parse_stat(7, &format!("7 (a (b) c) {tail}")), Some((7, 200, "a (b) c".to_string(), "38724723".to_string())));
+        assert_eq!(
+            parse_stat(7, "7 (short) R 6 1 1 0 -1 0"),
+            Some((7, 6, "short".to_string(), String::new())),
+            "a line without the start time is still a process"
+        );
         assert_eq!(parse_stat(7, "garbage"), None);
         assert_eq!(
-            parse_ps("  201   200 /opt/su2/bin/SU2_CFD\n  1 0 launchd\nbad line\n"),
-            vec![(201, 200, "/opt/su2/bin/SU2_CFD".to_string()), (1, 0, "launchd".to_string())]
+            parse_ps(
+                "  201   200 Sun Oct 18 02:35:11 2026 /opt/su2/bin/SU2_CFD\n  1 0 Tue Oct 13 17:24:10 2026 launchd\nbad line\n  5 1 Sun Oct 18 02:35:11 2026\n"
+            ),
+            vec![
+                (201, 200, "/opt/su2/bin/SU2_CFD".to_string(), "Sun Oct 18 02:35:11 2026".to_string()),
+                (1, 0, "launchd".to_string(), "Tue Oct 13 17:24:10 2026".to_string())
+            ]
         );
         // the process table of the system lists this process under its parent
         let me = std::process::id() as i32;

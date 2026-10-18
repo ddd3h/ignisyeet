@@ -1,0 +1,45 @@
+---
+// Search dialog of the top bar: Pagefind over the website and the manual (index built by scripts/build_site.sh).
+const top = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+---
+<dialog class="iy-search" id="iy-search" aria-label="サイトを検索">
+  <div class="iy-search-head">
+    <form method="dialog"><button type="submit" class="iy-search-close" aria-label="閉じる">Esc</button></form>
+  </div>
+  <div id="iy-search-ui"></div>
+</dialog>
+<script is:inline define:vars={{ top }}>
+  (function () {
+    var dialog = document.getElementById("iy-search");
+    var opener = document.getElementById("iy-search-open");
+    if (!dialog || !opener || typeof dialog.showModal !== "function") { return; }
+    var loaded = null;
+    var load = function () {
+      if (loaded) { return loaded; }
+      loaded = new Promise(function (resolve, reject) {
+        var css = document.createElement("link");
+        css.rel = "stylesheet"; css.href = top + "pagefind/pagefind-ui.css";
+        document.head.appendChild(css);
+        var s = document.createElement("script");
+        s.src = top + "pagefind/pagefind-ui.js";
+        s.onload = function () {
+          new PagefindUI({ element: "#iy-search-ui", baseUrl: top, showSubResults: true, resetStyles: false,
+                           translations: { placeholder: "サイトを検索", zero_results: "見つからない: [SEARCH_TERM]" } });
+          resolve();
+        };
+        s.onerror = reject;
+        document.body.appendChild(s);
+      });
+      return loaded;
+    };
+    opener.addEventListener("click", function (e) {
+      e.preventDefault();
+      dialog.showModal();
+      load().then(function () {
+        var input = dialog.querySelector("input");
+        if (input) { input.focus(); input.select(); }
+      }, function () { location.href = opener.href; });
+    });
+    dialog.addEventListener("click", function (e) { if (e.target === dialog) { dialog.close(); } });
+  })();
+</script>

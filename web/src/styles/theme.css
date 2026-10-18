@@ -22,3 +22,7 @@ body {
     }
   }
 }
+
+/* Rules of the manual's doc/source/_static/custom.css that the website pages relied on. */
+figure img, .figure img { background: #ffffff; border-radius: 4px; padding: 4px; }
+.math { overflow-x: auto; }

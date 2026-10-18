@@ -1,26 +1,7 @@
-{# The R&D pages (research/): their own top bar and landing.css (no footer). All other pages use Furo's page.html unchanged. #}
+{# Marks the article for the website search (Pagefind, scripts/build_site.sh). Otherwise Furo's page.html. #}
 {% extends "!page.html" %}
-{% block extrahead %}
-{{ super() }}
-{%- if pagename.startswith("research/") %}
-{#- A page published in several languages names each version with a field :hreflang-<lang>: <URL> at its top. #}
-{%- for key, value in (meta or {}).items() if key.startswith("hreflang-") %}
-<link rel="alternate" hreflang="{{ key[9:] }}" href="{{ value|striptags|e }}" />
-{%- endfor %}
-{%- endif %}
-{% endblock %}
-{% block htmltitle %}
-{%- if pagename.startswith("research/") %}
-<title>{{ title|striptags|e }} - IgnisYeet</title>
-{%- else %}
-{{ super() }}
-{%- endif %}
-{% endblock %}
 {% block content %}
-{%- if pagename.startswith("research/") %}
-<div class="iy iy-nav-wrap">{% include "iy-nav.html" %}</div>
-{{ body }}
-{%- else %}
+<div data-pagefind-body>
 {{ super() }}
-{%- endif %}
+</div>
 {% endblock %}

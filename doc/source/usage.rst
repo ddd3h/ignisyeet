@@ -527,7 +527,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    飛翔計算は全迎角を :math:`\min(\alpha_t,\,180^\circ-\alpha_t)` に折り返して表を引くので（:ref:`sec-aero-table`）、軸対称の表では ``aero.alpha_max_deg = 90`` で迎角の範囲を超えない。
 
 収束していない CFD のケースに依存するノードの使用
-   係数を引くときに補間に使ったノードの中に、収束していない CFD のケース（``unfinished``、``stalled``、``limit_cycle``、``diverged``）に依存するものがあり、その引き出しの動圧が、飛行（``dispersion`` は全実行）の最大動圧の 5 % 以上に達したこと。空気力が小さい発進直後や遅い降下だけで使ったときは数えない（:ref:`sec-aero-quality`）。
+   係数を引くときに補間に使ったノードの中に、収束していない CFD のケース（``unfinished``、``stalled``、``limit_cycle``、``diverged``。結果が得られず、履歴がこれらに分類されたケースを含む）に依存するものがあり、その引き出しの動圧が、飛行（``dispersion`` は全実行）の最大動圧の 5 % 以上に達したこと。空気力が小さい発進直後や遅い降下だけで使ったときは数えない（:ref:`sec-aero-quality`）。
    ノードがケースに依存するかは、付随ファイルの記録で決まる（:ref:`sec-aero-quality`）。記録のない表（外部の表など）には適用しない。収束の状態が ``unknown`` のケースは、終了ステータスを変えず、警告だけにする（:ref:`IY-O552`）。
 
 着地しなかった飛翔
@@ -739,8 +739,9 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
        収束の状態ごとの回数 ``by_status``\ （``none``\ （CFD のケースに依存しない）と、``converged`` ``unfinished`` ``stalled`` ``limit_cycle`` ``diverged`` ``unknown``）、
        全引き出しの Mach 数の範囲と最大の迎角 ``extent``\ （``mach`` に最小と最大、``alpha_deg_max``）を持つ。
        そのほか、計算した Mach 数の範囲の外のノードを使った引き出し ``extrapolated``、収束していないケースに依存するノードを使った引き出し ``unconverged``、収束の状態が ``unknown`` のケースに依存するノードを使った引き出し ``unverified`` が、それぞれ回数 ``lookups`` と Mach 数の範囲 ``mach``、最大の迎角 ``alpha_deg_max`` を持つ（なければ ``null``）。
+       結果が得られなかったケースに依存するノードが表にあるときは、``bridged`` が、その表のノードの数 ``nodes`` と、それを使った引き出しの回数 ``lookups`` を持ち（表にそのノードがなければ ``null``）、使った引き出しがあれば、その Mach 数の範囲 ``mach`` と最大の迎角 ``alpha_deg_max`` も持つ。この引き出しは、``unconverged`` か ``unverified`` にも数える。
        ``nodes_converged``\ （収束していないケースに依存するノードを、空力の効く引き出しで使わなかったか。``false`` のときは結果を使えず、終了ステータス 3 で終わる）と ``within_mach_range``\ （計算した Mach 数の範囲の外のノードを、空力の効く引き出しで使わなかったか）は真偽値である。
-       空力の効く引き出しとは、動圧が最大の 5 % 以上に達した分類の引き出しである。``q_max_pa``\ （引き出しの最大の動圧 [Pa]）、``q_significance``\ （5 % を表す 0.05）、``q_fraction``\ （``by_origin`` と ``by_status`` の分類ごとの最大動圧の比。引き出しのない分類は ``null``）を持ち、``extrapolated`` ``unconverged`` ``unverified`` は ``q_fraction`` と ``significant``\ （比が 5 % 以上か）も持つ。
+       空力の効く引き出しとは、動圧が最大の 5 % 以上に達した分類の引き出しである。``q_max_pa``\ （引き出しの最大の動圧 [Pa]）、``q_significance``\ （5 % を表す 0.05）、``q_fraction``\ （``by_origin`` と ``by_status`` の分類ごとの最大動圧の比。引き出しのない分類は ``null``）を持ち、``extrapolated`` ``unconverged`` ``unverified`` ``bridged`` は ``q_fraction`` と ``significant``\ （比が 5 % 以上か）も持つ。
        ``empirical`` は、解いた最大の迎角より大きい迎角のノードを使った引き出しの集計（回数、Mach 数と迎角の範囲）で、所見にはしない
 
 ``sim`` の実行が失敗したとき（積分の発散、``launch.elevation_deg`` が範囲外、ランチャを離れないなど）は、

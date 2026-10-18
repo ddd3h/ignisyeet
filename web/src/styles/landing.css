@@ -163,9 +163,17 @@ a.iy-badge:hover { border-color: var(--iy-accent); color: var(--iy-accent) !impo
 .iy-join-lead { margin: 1rem auto 0 !important; color: var(--color-foreground-secondary); }
 .iy-join .iy-cta { justify-content: center; margin-top: 1.8rem; }
 .iy-join .iy-btn { padding: 0.8rem 1.7rem; font-size: 1.05rem; }
-.iy-ways { margin-top: 3rem; }
-.iy-ways .iy-card { text-align: left; }
-.iy-join-lead, .iy-ways .iy-card p { word-break: auto-phrase; }
+.iy-join-lead { word-break: auto-phrase; }
+.iy-people-title { margin: 3.2rem 0 1.4rem !important; text-align: center; font-size: 0.8rem; font-weight: 700; letter-spacing: 0.14em; color: var(--color-foreground-secondary); }
+.iy-people { display: flex; flex-wrap: wrap; justify-content: center; gap: 26px 30px; }
+.iy-person { display: flex; flex-direction: column; align-items: center; width: 104px; text-align: center; text-decoration: none !important; color: var(--color-foreground-primary) !important; }
+.iy .iy-avatar { display: flex; align-items: center; justify-content: center; flex: none; width: 76px; height: 76px; border: 2px solid var(--color-background-border); border-radius: 50%; background: #fff; object-fit: cover; box-shadow: 0 6px 16px -8px rgba(20, 20, 30, 0.4); }
+.iy-person:hover .iy-avatar { border-color: var(--iy-accent); }
+.iy-person:hover .iy-person-name { color: var(--iy-accent); }
+.iy .iy-avatar-logo img { width: auto; height: auto; max-width: 52px; max-height: 40px; }
+.iy .iy-avatar-plus { border-style: dashed; background: transparent; box-shadow: none; color: var(--iy-accent); font-size: 2rem; font-weight: 300; line-height: 1; }
+.iy-person-name { margin-top: 0.7rem; font-size: 0.9rem; font-weight: 700; line-height: 1.4; }
+.iy-person-role { font-size: 0.78rem; line-height: 1.4; color: var(--color-foreground-secondary); }
 .iy-join h2, .iy-join-lead { text-wrap: balance; }
 .iy-more { display: block; margin-top: 0.8rem; font-size: 0.85rem; font-weight: 700; color: var(--iy-accent); }
 .iy-more::after { content: " \2192"; }

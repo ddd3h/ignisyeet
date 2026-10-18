@@ -1236,14 +1236,24 @@ impl Assessment {
     /// The uncertainty of the finest level to take, by the precedence of the two estimators: where both are computed, the
     /// larger of the reported GCI and the least-squares uncertainty; otherwise the one that is computed.
     pub fn preferred(&self, key: &QuantityKey) -> Option<Preferred> {
-        let gci = self
-            .finest_rows()
-            .find(|r| r.key == *key)
-            .and_then(|r| r.triplet.gci_fine.map(|g| Preferred { source: PreferredSource::Gci, fraction: g, abs: g * r.triplet.values[0].abs() }));
+        let gci = self.finest_rows().find(|r| r.key == *key).and_then(|r| {
+            let t = &r.triplet;
+            let g = t.gci_fine?;
+            // the safety factor of the basis whose GCI is reported (the larger of the two)
+            let fs = std::iter::once(&t.nominal)
+                .chain(t.measured.as_ref())
+                .filter_map(|b| b.estimate.as_ref())
+                .max_by(|a, b| a.conservative.gci_fine.total_cmp(&b.conservative.gci_fine))
+                .map_or(f64::NAN, |e| e.conservative.fs);
+            Some(Preferred { source: PreferredSource::Gci, fraction: Some(g), abs: g * t.values[0].abs(), fs, poor_fit: false, poor_fit_factor: None })
+        });
         let ls = self.least_squares_of(key).filter(|l| l.computed).and_then(|l| l.estimate.as_ref()).map(|e| Preferred {
             source: PreferredSource::LeastSquares,
             fraction: e.u_fine_relative(),
             abs: e.u_fine(),
+            fs: e.fs,
+            poor_fit: !e.good_fit,
+            poor_fit_factor: e.poor_fit_factor,
         });
         match (gci, ls) {
             (Some(g), Some(l)) => Some(if l.abs > g.abs { l } else { g }),
@@ -1391,6 +1401,14 @@ impl Default for LsCriteria {
     }
 }
 
+impl LsCriteria {
+    /// The levels the estimate needs: `min_levels`, and never fewer than 4 (with three levels the three-parameter fits pass
+    /// through the data and have no standard deviation).
+    pub fn levels_needed(&self) -> usize {
+        self.min_levels.max(4)
+    }
+}
+
 /// The error expansions of the paper, Eqs. (1), (5), (6), (7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -1440,7 +1458,8 @@ pub struct LsFit {
     pub p: Option<f64>,
     /// Standard deviation of the fit (Appendix B), in the units of the values.
     pub sigma: f64,
-    /// Power law only: the minimum of the sum of squares lies on the outer edge of the orders searched.
+    /// Power law only: the minimum of the sum of squares lies on the edge of the orders searched (the outer end of the scan, or
+    /// next to an order whose fit cannot be solved).
     pub at_bound: bool,
 }
 
@@ -1528,11 +1547,19 @@ impl LsEstimate {
         self.u[0]
     }
 
-    /// The uncertainty of the finest level as a fraction of `|phi_1|`.
-    pub fn u_fine_relative(&self) -> f64 {
-        self.u[0] / self.values[0].abs()
+    /// The uncertainty of the finest level as a fraction of `|phi_1|`; `None` when `phi_1 = 0`, where the relative form is not
+    /// defined (as for the GCI, whose relative differences need `f1 != 0`). The absolute uncertainty stands.
+    pub fn u_fine_relative(&self) -> Option<f64> {
+        (self.values[0] != 0.0).then(|| self.u[0] / self.values[0].abs())
     }
 }
+
+/// The flag of a least-squares estimate whose finest value is zero: the uncertainty has no relative form.
+pub const LS_ZERO_VALUE_FLAG: &str = "f1 is 0: no relative uncertainty";
+/// The flag of a least-squares uncertainty above `GciCriteria::gci_unresolved` of `|f1|` (`IY-F545`).
+pub const LS_UNRESOLVED_FLAG: &str = "U above 100 % of f1: not resolved";
+/// The flag of a poor fit, `sigma >= Delta` (`IY-F546`).
+pub const LS_POOR_FIT_FLAG: &str = "poor fit: sigma >= Delta";
 
 /// Why there is no least-squares estimate.
 #[derive(Debug, Clone, PartialEq)]
@@ -1642,12 +1669,29 @@ fn ls_fixed_fit(kind: LsKind, weighted: bool, h: &[f64], phi: &[f64]) -> Option<
     Some(fit)
 }
 
-/// `phi_0`, `alpha` and the weighted sum of squares `S(p)` of the power law at a fixed order.
+/// `phi_0`, `alpha` and the weighted sum of squares `S(p)` of the power law at a fixed order: the closed form of Appendix B.2
+/// (`sum w = 1`) in its centred form, `alpha = cov_w(phi, h^p) / var_w(h^p)`, `phi_0 = mean_w(phi) - alpha mean_w(h^p)`, with
+/// `h^p` divided by its largest value so that the column stays in (0, 1] for every order searched (a wide range of `h` at a
+/// high order would otherwise lose the constant column against `h^{2p}`).
 fn ls_power_at(h: &[f64], phi: &[f64], w: &[f64], p: f64) -> Option<(f64, f64, f64)> {
-    let hp: Vec<f64> = h.iter().map(|x| x.powf(p)).collect();
-    let x = ls_linear(phi, &[vec![1.0; h.len()], hp.clone()], w)?;
-    let s = (0..h.len()).map(|i| w[i] * (phi[i] - x[0] - x[1] * hp[i]).powi(2)).sum();
-    Some((x[0], x[1], s))
+    let raw: Vec<f64> = h.iter().map(|x| x.powf(p)).collect();
+    let scale = raw.iter().copied().fold(0.0f64, f64::max);
+    if !(scale.is_finite() && scale > 0.0) {
+        return None;
+    }
+    let x: Vec<f64> = raw.iter().map(|v| v / scale).collect();
+    let n = h.len();
+    let (mx, mphi) = ((0..n).map(|i| w[i] * x[i]).sum::<f64>(), (0..n).map(|i| w[i] * phi[i]).sum::<f64>());
+    let var: f64 = (0..n).map(|i| w[i] * (x[i] - mx).powi(2)).sum();
+    let cov: f64 = (0..n).map(|i| w[i] * (x[i] - mx) * (phi[i] - mphi)).sum();
+    if !(var > 0.0 && var.is_finite()) {
+        return None;
+    }
+    let a = cov / var;
+    let phi0 = mphi - a * mx;
+    let s: f64 = (0..n).map(|i| w[i] * (phi[i] - phi0 - a * x[i]).powi(2)).sum();
+    let alpha = a / scale;
+    (phi0.is_finite() && alpha.is_finite() && s.is_finite()).then_some((phi0, alpha, s))
 }
 
 /// The power-law fit (Eqs. (8), (12)). For a fixed order `phi_0` and `alpha` are linear; the order minimises the sum of squares
@@ -1661,7 +1705,10 @@ fn ls_power_fit(weighted: bool, h: &[f64], phi: &[f64], c: &LsCriteria) -> Optio
     let s_of = |p: f64| ls_power_at(h, phi, &w, p).map_or(f64::INFINITY, |r| if r.2.is_finite() { r.2 } else { f64::INFINITY });
     let scan: Vec<f64> = grid.iter().map(|&p| s_of(p)).collect();
     let best = (0..grid.len()).filter(|&j| scan[j].is_finite()).min_by(|&a, &b| scan[a].total_cmp(&scan[b]))?;
-    let at_bound = best == 0 || best == grid.len() - 1;
+    // the edge of the search: the outer end of the scan, or a point next to an order whose fit could not be solved (the search
+    // stops there short of the end)
+    let next_to_unsolved = (best > 0 && !scan[best - 1].is_finite()) || (best + 1 < grid.len() && !scan[best + 1].is_finite());
+    let at_bound = best == 0 || best == grid.len() - 1 || next_to_unsolved;
     let pb = grid[best];
     let (mut lo, mut hi) = (if best > 0 { grid[best - 1] } else { pb }, if best + 1 < grid.len() { grid[best + 1] } else { pb });
     // the bracket stays on the side of zero of the best point
@@ -1750,9 +1797,23 @@ fn ls_smallest(fits: &[LsFit]) -> Option<LsFit> {
 ///
 /// Where the paper's two descriptions of step 1 differ (section 2.4 takes the power-law fit with the smaller `sigma` first and then
 /// checks its order; Appendix A takes a fit in 0.5 to 2 whatever the other one does), Appendix A is followed.
+///
+/// Three readings of the paper, marked here because the printed equations leave them open:
+///
+/// * **The bars on the error estimate.** Eq. (20) prints `Fs eps_phi(phi_i)` without bars; the introduction ("we will estimate
+///   uncertainties as the absolute value of an error estimator multiplied by a factor of safety") and section 3 after Eq. (21)
+///   ("the absolute value of the estimated discretization error times a safety factor") say absolute value: `|delta(h_i)|`.
+/// * **The error estimate is the fitted expansion** `delta(h_i) = phi_fit(h_i) - phi_0` of the selected fit (Eqs. (1), (5) to (7)),
+///   not `phi_i - phi_0`: the difference `|phi_i - phi_fit(h_i)|` is the third term of `U`, and `phi_i - phi_0` would count it twice.
+/// * **The order that sets `Fs` when `p > 2`** is the observed order of the power-law fit that decided the branch, not the fixed
+///   exponent 1 or 2 of the selected fit: footnote 4 calls 2.1 "a tolerance for the change in the safety factor" although "the
+///   error estimation does not allow p > 2". A good fit with `2 < p < 2.1` therefore has `Fs = 1.25`.
+///
+/// The values are fitted relative to `phi_1` (the fits are the same, `phi_0` is shifted back), which keeps the digits of a value
+/// with a large offset.
 pub fn least_squares(values: &[f64], h: &[f64], c: &LsCriteria) -> Result<LsEstimate, LsError> {
     let n = values.len();
-    let need = c.min_levels.max(4);
+    let need = c.levels_needed();
     if n < need || h.len() != n {
         return Err(LsError::TooFewLevels(n.min(h.len()), need));
     }
@@ -1768,14 +1829,23 @@ pub fn least_squares(values: &[f64], h: &[f64], c: &LsCriteria) -> Result<LsEsti
     if data_range.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         return Err(LsError::NoChange);
     }
-    let power_law: Vec<LsFit> = [false, true].iter().filter_map(|&wt| ls_power_fit(wt, &h, values, c)).collect();
+    // fit phi_i - phi_1 and shift phi_0 back
+    let offset = values[0];
+    let centred: Vec<f64> = values.iter().map(|v| v - offset).collect();
+    let shift = |mut f: LsFit| {
+        f.phi0 += offset;
+        f
+    };
+    let power_law: Vec<LsFit> = [false, true].iter().filter_map(|&wt| ls_power_fit(wt, &h, &centred, c)).map(shift).collect();
     let with_order: Vec<LsFit> = power_law.iter().copied().filter(|f| !f.at_bound && f.p.is_some_and(|p| p > 0.0)).collect();
     let in_range: Vec<LsFit> = with_order
         .iter()
         .copied()
         .filter(|f| f.p.is_some_and(|p| p >= c.order_min * (1.0 - LS_ORDER_TOL) && p <= c.order_max * (1.0 + LS_ORDER_TOL)))
         .collect();
-    let fixed = |kinds: &[LsKind]| -> Vec<LsFit> { kinds.iter().flat_map(|&k| [false, true].map(|wt| ls_fixed_fit(k, wt, &h, values))).flatten().collect() };
+    let fixed = |kinds: &[LsKind]| -> Vec<LsFit> {
+        kinds.iter().flat_map(|&k| [false, true].map(|wt| ls_fixed_fit(k, wt, &h, &centred))).flatten().map(shift).collect()
+    };
     let singles = [LsKind::FirstOrder, LsKind::SecondOrder];
     let all_three = [LsKind::FirstOrder, LsKind::SecondOrder, LsKind::FirstAndSecondOrder];
     let (branch, p, candidates) = if !in_range.is_empty() {
@@ -1826,14 +1896,23 @@ impl PreferredSource {
     }
 }
 
-/// The uncertainty of the finest level by the precedence of the two estimators.
+/// The uncertainty of the finest level by the precedence of the two estimators, with what a conversion to a standard uncertainty
+/// needs: the estimator, its safety factor and whether the least-squares fit was poor.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Preferred {
+    /// The estimator: the three-level GCI or the least-squares estimate.
     pub source: PreferredSource,
-    /// A fraction of `|f1|`.
-    pub fraction: f64,
+    /// A fraction of `|f1|` (`None` when `f1 = 0`, least-squares only).
+    pub fraction: Option<f64>,
     /// In the units of the quantity.
     pub abs: f64,
+    /// The safety factor that was used: for the GCI the factor of the conservative rule on the ratio basis whose GCI is reported,
+    /// for the least-squares estimate `Fs` of Appendix A (1.25 or 3).
+    pub fs: f64,
+    /// Least squares only: the fit is poor (`sigma >= Delta`), and the uncertainty is `poor_fit_factor` (`3 sigma / Delta`) times
+    /// the error estimate, `sigma` and the scatter of the finest level, in place of `fs` times the error estimate (Eq. (21)).
+    pub poor_fit: bool,
+    pub poor_fit_factor: Option<f64>,
 }
 
 /// The least-squares estimate of one quantity over all levels, with the gates that apply to it.
@@ -1848,6 +1927,10 @@ pub struct LsQuantity {
     pub error: Option<String>,
     /// Every gate passed and there is an estimate.
     pub computed: bool,
+    /// Remarks that go with a computed estimate: [`LS_UNRESOLVED_FLAG`], [`LS_POOR_FIT_FLAG`], [`LS_ZERO_VALUE_FLAG`].
+    pub flags: Vec<String>,
+    /// The warnings of a computed estimate, each starting with its `[IY-Fnnn]` code.
+    pub warnings: Vec<String>,
 }
 
 impl LsQuantity {
@@ -1870,9 +1953,9 @@ impl LsQuantity {
         self.estimate.as_ref().filter(|_| self.computed).map(LsEstimate::u_fine)
     }
 
-    /// The uncertainty of the finest level as a fraction of `|f1|`, when computed.
+    /// The uncertainty of the finest level as a fraction of `|f1|`, when computed and `f1 != 0`.
     pub fn u_fine_relative(&self) -> Option<f64> {
-        self.estimate.as_ref().filter(|_| self.computed).map(LsEstimate::u_fine_relative)
+        self.estimate.as_ref().filter(|_| self.computed).and_then(LsEstimate::u_fine_relative)
     }
 }
 
@@ -1931,7 +2014,7 @@ fn assess_least_squares(
 ) -> LsQuantity {
     let lc = &c.least_squares;
     let n = sorted.len();
-    let need = lc.min_levels.max(4);
+    let need = lc.levels_needed();
     let triplet_label = |f: &TripletFamily| format!("L{}-L{}", f.first_level + 1, f.first_level + 3);
     let g1 = if n < need {
         GateResult::fail(Gate::G1, "too_few_levels", format!("the least-squares estimate needs at least {need} levels, got {n}"))
@@ -1982,7 +2065,29 @@ fn assess_least_squares(
     };
     let gates = vec![g1, g2, g3, g4];
     let computed = estimate.is_some() && gates.iter().all(GateResult::passed);
-    LsQuantity { key, gates, estimate, error, computed }
+    // flags, not gates: the estimate stays computed
+    let (mut flags, mut warnings) = (Vec::new(), Vec::new());
+    if let Some(e) = estimate.as_ref().filter(|_| computed) {
+        match e.u_fine_relative() {
+            None => flags.push(LS_ZERO_VALUE_FLAG.to_string()),
+            Some(u) if u > c.gci_unresolved => {
+                flags.push(LS_UNRESOLVED_FLAG.to_string());
+                warnings.push(format!(
+                    "[IY-F545] the least-squares uncertainty is {:.0} % of |f1|: the discretisation uncertainty exceeds the value itself, so this family does not establish even the sign of the quantity; refine further or treat the quantity as unresolved",
+                    100.0 * u
+                ));
+            }
+            Some(_) => {}
+        }
+        if let Some(k) = e.poor_fit_factor {
+            flags.push(LS_POOR_FIT_FLAG.to_string());
+            warnings.push(format!(
+                "[IY-F546] the least-squares fit is poor (sigma = {:.3e} is not below the data range parameter Delta = {:.3e}): the values scatter as much as they change between the levels, so the uncertainty is {k:.3} (3 sigma/Delta) times the error estimate, sigma and the scatter; check the similarity of the meshes and the iterative error",
+                e.selected.sigma, e.data_range
+            ));
+        }
+    }
+    LsQuantity { key, gates, estimate, error, computed, flags, warnings }
 }
 
 #[cfg(test)]
@@ -2837,6 +2942,87 @@ mod tests {
         let l = &a.least_squares[0];
         assert!(!l.computed && l.estimate.is_none() && l.gates[2].verdict == Verdict::NotTested);
         assert!(l.error.as_deref().unwrap().contains("cell counts"));
+        // G1 of a triplet: the two coarsest levels are only 5 % apart
+        let (mut levels, q) = ls_study(5);
+        let sf = levels[3].size_factor * 1.05;
+        levels[4] = level("L5", sf, (1.0e7 / sf.powi(3)) as u64);
+        let a = assess_study(levels, q, &GciCriteria::default());
+        let l = &a.least_squares[0];
+        assert!(a.levels_gate.passed() && !l.computed);
+        assert_eq!(l.gates[0].reason, "ratio_too_small", "{}", l.gates[0].detail);
+        assert!(l.gates[0].detail.starts_with("triplet L3-L5: refinement ratio"), "{}", l.gates[0].detail);
+        assert!(l.status().starts_with("not computed: G1 levels: triplet L3-L5"), "{}", l.status());
+        // G1 of the series: four levels with two distinct size factors
+        let (mut levels, q) = ls_study(4);
+        levels[1].size_factor = levels[0].size_factor;
+        levels[3].size_factor = levels[2].size_factor;
+        let a = assess_study(levels, q, &GciCriteria::default());
+        let l = &a.least_squares[0];
+        assert!(!a.levels_gate.passed() && !l.computed);
+        assert_eq!(l.gates[0].reason, "too_few_levels");
+        assert!(l.gates[0].detail.contains("a GCI needs at least 3 levels with distinct size_factor"), "{}", l.gates[0].detail);
+    }
+
+    #[test]
+    fn the_order_search_reaches_its_edge_for_a_wide_range_of_cell_sizes() {
+        // cell sizes over a factor 32: an exact law of order 9.5 is found, not cut short by the solver
+        let h = sizes(6, 2.0);
+        let f: Vec<f64> = h.iter().map(|x| 1.0 + 1e-12 * (x / h[0]).powf(9.5)).collect();
+        let e = ls(&f, &h);
+        assert!(e.power_law.iter().all(|x| !x.at_bound && (x.p.unwrap() - 9.5).abs() < 1e-6), "{:?}", e.power_law);
+        assert_eq!(e.branch, LsBranch::OrderAbove);
+        // a step on the coarsest level: the sum of squares falls up to the end of the search, no order is established
+        let e = ls(&[1.0, 1.0, 1.0, 1.0, 1.0, 2.0], &h);
+        assert!(e.power_law.iter().all(|x| x.at_bound && x.p.unwrap() > 9.9), "{:?}", e.power_law);
+        assert_eq!((e.branch, e.p, e.candidates.len(), e.fs), (LsBranch::Anomalous, None, 6, 3.0));
+        // a large offset keeps its digits: the values are fitted relative to the finest one
+        let h = sizes(5, 1.3);
+        let f: Vec<f64> = h.iter().map(|x| 1.0e6 + 0.01 * (x / h[0]).powi(2)).collect();
+        let e = ls(&f, &h);
+        assert_eq!(e.branch, LsBranch::PowerLaw);
+        assert!((e.p.unwrap() - 2.0).abs() < 1e-4, "{:?}", e.p);
+        assert!((e.u_fine() - 1.25 * 0.01).abs() < 1e-4 * 0.0125, "U {}", e.u_fine());
+        assert!((e.selected.phi0 - 1.0e6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_finest_value_of_zero_has_an_absolute_but_no_relative_uncertainty() {
+        let (levels, mut q) = ls_study(4);
+        set_values(&mut q, &[0.0, 0.1, 0.25, 0.45]);
+        let a = assess_study(levels, q, &GciCriteria::default());
+        let l = &a.least_squares[0];
+        assert!(l.computed, "{}", l.status());
+        assert!(l.u_fine().unwrap().is_finite() && l.u_fine().unwrap() > 0.0);
+        assert_eq!(l.u_fine_relative(), None);
+        assert_eq!(l.flags, [LS_ZERO_VALUE_FLAG]);
+        // the GCI refuses f1 = 0 (its relative differences are undefined): the least-squares estimate is the one to take
+        assert!(!first_row(&a).triplet.computed);
+        let p = a.preferred(&l.key).unwrap();
+        assert_eq!((p.source, p.fraction, p.abs), (PreferredSource::LeastSquares, None, l.u_fine().unwrap()));
+    }
+
+    #[test]
+    fn an_uncertainty_above_the_value_and_a_poor_fit_are_flagged_and_stay_computed() {
+        let (levels, mut q) = ls_study(4);
+        set_values(&mut q, &[1.0, 1.3, 0.8, 1.25]);
+        let a = assess_study(levels, q, &GciCriteria::default());
+        let l = &a.least_squares[0];
+        assert!(l.computed, "{}", l.status());
+        let e = l.estimate.as_ref().unwrap();
+        assert!(!e.good_fit && l.u_fine_relative().unwrap() > 1.0);
+        assert_eq!(l.flags, [LS_UNRESOLVED_FLAG, LS_POOR_FIT_FLAG]);
+        assert!(
+            l.warnings[0].starts_with("[IY-F545] the least-squares uncertainty is ")
+                && l.warnings[0].contains("% of |f1|: the discretisation uncertainty exceeds the value itself")
+        );
+        assert!(l.warnings[1].starts_with("[IY-F546] the least-squares fit is poor (sigma = "), "{}", l.warnings[1]);
+        // the precedence carries the poor fit and its factor
+        let p = a.preferred(&l.key).unwrap();
+        assert_eq!((p.source, p.fs, p.poor_fit, p.poor_fit_factor), (PreferredSource::LeastSquares, 3.0, true, e.poor_fit_factor));
+        // an ordinary family has neither
+        let (levels, q) = ls_study(4);
+        let a = assess_study(levels, q, &GciCriteria::default());
+        assert!(a.least_squares[0].flags.is_empty() && a.least_squares[0].warnings.is_empty());
     }
 
     #[test]
@@ -2895,6 +3081,9 @@ mod tests {
         let p = a.preferred(&row.key).unwrap();
         assert_eq!(p.abs, g.max(u));
         assert_eq!(p.source, if u > g { PreferredSource::LeastSquares } else { PreferredSource::Gci });
+        // an exact law of order 2: both estimators use the safety factor 1.25, and the fit is good
+        assert_eq!((p.fs, p.poor_fit, p.poor_fit_factor), (1.25, false, None));
+        assert!((p.fraction.unwrap() * row.triplet.values[0].abs() - p.abs).abs() < 1e-15);
         // neither: no preferred value
         let (levels, mut q) = ls_study(5);
         q[0].samples[0].state = CaseState::NotConverged("stalled".into());

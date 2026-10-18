@@ -207,7 +207,7 @@ def cases():
             h = sizes(n, r)
             out.append((f"oscillatory_n{n}_r{r}", [1.0 + 0.3 * (-1) ** i * x * x for i, x in enumerate(h)], h))
     out.append(("poor_fit", [1.0, 1.3, 0.8, 1.25], sizes(4, 1.3)))
-    # the cone of task 1d (size factors 0.453, 0.59, 0.768, 1.0): h from the cell counts
+    # a 10 deg cone at M 2.35, Euler, unstructured meshes of size factors 0.453, 0.59, 0.768, 1.0: h from the cell counts
     cells = [2070060, 956362, 446964, 209052]
     flat = [1652798, 759944, 354544, 165662]
     hc = [(cells[0] / c) ** (1 / 3) for c in cells]

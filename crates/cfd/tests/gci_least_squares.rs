@@ -8,7 +8,8 @@
 //!   holds 61 series with the transcription's branch, order, selected fit, standard deviation, safety factor and uncertainty.
 //! * The coverage tests build synthetic families (smooth order 2, order 1, mixed first and second order, noisy, oscillatory)
 //!   with a fixed seed and count where `U(phi_1) >= |phi_1 - phi_0|`, beside the three-level GCI of the finest triplet.
-//! * The real four-level cone family of task 1d (Taylor-Maccoll, M 2.35, 10 deg) against its exact value, every level.
+//! * A real four-level family of a 10 deg cone at M 2.35 (Euler, unstructured tetrahedral meshes) against the Taylor-Maccoll
+//!   value, every level.
 //!
 //! Run with `--nocapture` to print the tables.
 
@@ -272,7 +273,7 @@ fn the_uncertainty_covers_the_true_error_of_the_synthetic_families() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The real cone family of task 1d
+// A real four-level cone family: 10 deg half angle, M 2.35, Euler, against Taylor-Maccoll
 
 struct Cone {
     quantity: &'static str,
@@ -281,8 +282,12 @@ struct Cone {
     exact: f64,
 }
 
-/// Level values of task 1d (FINDINGS section 3.3; the cone Cp is the node mean in windows of x / L_cone from the surface
-/// solution, the flat-base axial force from the last 60 rows of the history), finest first: size factors 0.453, 0.59, 0.768, 1.0.
+/// Level values of a 10 deg cone with a 0.3 m cylinder at M 2.35 (Euler, unstructured tetrahedral meshes of size factors 0.453,
+/// 0.59, 0.768 and 1.0, finest first): the cone Cp is the mean over the wall nodes in windows of x / L_cone of the surface solution,
+/// the flat-base axial force (wall marker only, the cone and the cylinder) the mean of the last 60 rows of the force history. The
+/// exact values are the Taylor-Maccoll Cp and that Cp times the junction area ratio. The alpha = 0 cases of these levels are not
+/// classified `converged`, and the two finer flat-base levels stopped at the iteration limit: the product would refuse the rows on
+/// G4; the values check the estimator on real three-dimensional data with an exact value.
 fn cone() -> [Cone; 3] {
     let fair = [2_070_060.0, 956_362.0, 446_964.0, 209_052.0];
     let flat = [1_652_798.0, 759_944.0, 354_544.0, 165_662.0];

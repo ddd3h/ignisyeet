@@ -404,17 +404,24 @@ fn a_ratio_below_1_3_warns() {
     let (out, err) = text(&o);
     assert_eq!(o.status.code(), Some(0), "{out}\n{err}");
     assert!(out.contains("warning[IY-F540]") && out.contains("1.26"), "{out}");
-    // the factors of the recipe in cfd_usage.rst: both ratios are 1.302 and the cell counts follow the cube of the sizes: no warning
+    // the factors of the recipe in cfd_usage.rst (1, 0.75, 0.5625, and 0.421875 as a fourth level): the nominal ratio of every
+    // pair is 4/3. The meshes of a real family have a measured ratio about 1 % below the nominal one (the cell counts grow by
+    // 0.99^3 less than the cube of the ratio); with that shortfall the measured ratio is 1.32 and nothing is warned about.
     let td2 = TempDir::new("gci_recipe");
-    let dirs: Vec<PathBuf> = [0.59, 0.768, 1.0]
+    let measured: f64 = 4.0 / 3.0 * 0.99;
+    let dirs: Vec<PathBuf> = [0.421875, 0.5625, 0.75, 1.0]
         .iter()
         .enumerate()
-        .map(|(i, &sf)| level_dir(&td2, &format!("l{i}"), &Spec { size_factor: sf, cells: (2.0e6 * (0.59f64 / sf).powi(3)).round() as u64, ..spec(0) }))
+        .map(|(i, &sf)| level_dir(&td2, &format!("l{i}"), &Spec { size_factor: sf, cells: (2.0e6 / measured.powi(3 * i as i32)).round() as u64, ..spec(0) }))
         .collect();
     let o = run(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>());
     let (out, err) = text(&o);
     assert_eq!(o.status.code(), Some(0), "{out}\n{err}");
-    assert!(!out.contains("IY-F540") && out.contains("nominal 1.302 1.302"), "{out}");
+    assert!(!out.contains("IY-F540") && out.contains("nominal 1.333 1.333"), "{out}");
+    assert!(out.contains("measured 1.320"), "{out}");
+    // the first three levels of the recipe alone
+    let o = run(&dirs[1..].iter().map(|d| d.as_path()).collect::<Vec<_>>());
+    assert!(!text(&o).0.contains("IY-F540"), "{}", text(&o).0);
 }
 
 #[test]
@@ -700,6 +707,52 @@ fn the_csv_of_failed_missing_and_oscillating_families_is_aligned_with_its_header
     let o = run_with(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>(), &["--out", csv3.to_str().unwrap(), "--json", js3.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(3));
     assert_csv_matches_json(&csv3, &js3);
+}
+
+#[test]
+fn a_failed_case_in_the_table_of_the_runner_is_a_failed_case_for_the_gci() {
+    use cfd::case::{CaseResult, CaseSpec};
+    use cfd::config::AlphaMode;
+    use cfd::convergence::{Classification, Status};
+    use cfd::runner::{write_cases_csv, CaseOutcome};
+    // The coarsest level of the family lost its case at alpha 4 (diverged). Its cfd_cases.csv is written by the writer of
+    // the runner, with the failed row the product gives: no values, the classification of the history the case left.
+    let td = TempDir::new("gci_runner_failed");
+    let dirs = family(&td, |_, _| {});
+    let level = &dirs[2];
+    let done0: CaseResult = serde_json::from_str(&std::fs::read_to_string(level.join("cfd/m2.000_a00.00/done.json")).unwrap()).unwrap();
+    let diverged = Classification { status: Status::Diverged, reason: "rms[Rho] is not finite at iteration 91".into(), rows_judged: 91, ..Default::default() };
+    let outcomes = vec![
+        CaseOutcome { spec: CaseSpec::new(2.0, 0.0), result: Some(done0), error: None, cached: false, warm: false, assessment: Classification::default() },
+        CaseOutcome {
+            spec: CaseSpec::new(2.0, 4.0),
+            result: None,
+            error: Some("[IY-F119] not converged".into()),
+            cached: false,
+            warm: true,
+            assessment: diverged,
+        },
+    ];
+    write_cases_csv(&level.join("cfd_cases.csv"), &outcomes, &[], AlphaMode::Single).unwrap();
+    std::fs::remove_file(level.join("cfd/m2.000_a04.00/done.json")).unwrap();
+    let (csv, js) = (td.join("g.csv"), td.join("g.json"));
+    let paths: Vec<&Path> = dirs.iter().map(|d| d.as_path()).collect();
+    let o = run_with(&paths, &["--out", csv.to_str().unwrap(), "--json", js.to_str().unwrap()]);
+    let (out, err) = text(&o);
+    assert_eq!(o.status.code(), Some(3), "stdout:\n{out}\nstderr:\n{err}");
+    assert_csv_matches_json(&csv, &js);
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
+    // Every quantity of the failed case fails G4 with the status the case was classified in; the axial force at alpha 0, whose
+    // case finished on every level, is not affected.
+    for q in ["cn", "ca_cfd", "nose_moment"] {
+        let r = find(&j, q, "alpha 4");
+        assert_eq!(r["gates"][3]["verdict"], "fail", "{q}: {r}");
+        let detail = r["gates"][3]["detail"].as_str().unwrap();
+        assert!(detail.contains("has no result") && detail.contains("classified diverged"), "{q}: {detail}");
+        assert_eq!(r["computed"], false);
+    }
+    let ca0 = find(&j, "ca_cfd", "alpha 0");
+    assert_eq!(ca0["computed"], true, "{ca0}");
 }
 
 #[test]

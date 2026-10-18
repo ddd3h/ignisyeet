@@ -23,6 +23,7 @@ pub mod gci;
 pub mod general;
 pub mod history;
 pub mod mesh;
+pub mod outputs;
 pub mod quality;
 pub mod runner;
 pub mod size_bands;
@@ -203,6 +204,57 @@ pub struct CfdReport {
     /// [`forces::AxialRow`]); not part of `cfd_report.json`.
     #[serde(skip)]
     pub axial: Vec<forces::AxialRow>,
+}
+
+/// The error of a run whose cases were solved but whose table could not be built (for example `IY-F004`: every case at an edge
+/// Mach number failed), with the report of the run up to the table: the cases, their classification (failed cases included),
+/// the meshes and the warnings. The caller writes it as `cfd_report.json` (`cfd_cases.csv` is written by the run itself), so
+/// that a failed run leaves the same record of its cases as a finished one. Find it with
+/// `anyhow::Error::downcast_ref::<TableFailure>()`; its `Display` is the message of the error.
+#[derive(Debug)]
+pub struct TableFailure {
+    pub message: String,
+    pub report: Box<CfdReport>,
+}
+
+impl std::fmt::Display for TableFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for TableFailure {}
+
+/// The warnings of the run for the cases that ran past their stop decision (IY-F530: the SU2 processes could not be asked to
+/// finish): first a count with the iterations beyond the decisions in all, then a line per case. They add up the extra
+/// core-hours that would otherwise show only in the log of each case. Empty when there is none.
+pub fn ran_on_warnings(results: &[runner::CaseOutcome]) -> Vec<String> {
+    let cases: Vec<(String, usize, usize)> = results
+        .iter()
+        .filter_map(|o| {
+            let r = o.result.as_ref()?;
+            r.warnings.iter().any(|w| w.starts_with("[IY-F530]")).then(|| (o.spec.dir_name(), r.convergence.rows_judged, r.iterations))
+        })
+        .collect();
+    if cases.is_empty() {
+        return Vec::new();
+    }
+    let extra: usize = cases.iter().map(|c| c.2.saturating_sub(c.1)).sum();
+    let mut out = vec![format!(
+        "[IY-F530] {} of {} cases ran past their stop decision because the SU2 processes could not be found among the children of the MPI launcher: {extra} iterations more than decided in all",
+        cases.len(),
+        results.len()
+    )];
+    out.extend(cases.iter().map(|(case, decided, ended)| format!("[IY-F530] case {case}: decided at iteration {decided}, ran to iteration {ended}")));
+    out
+}
+
+/// `error` as a [`TableFailure`] carrying `report` with the warnings the run would have ended with.
+fn table_failure(error: anyhow::Error, report: &CfdReport) -> anyhow::Error {
+    let mut report = report.clone();
+    report.warnings.extend(stalled_warning(&report.stalled_cases));
+    report.warnings.extend(convergence::not_converged_warning(&report.convergence));
+    anyhow::Error::new(TableFailure { message: format!("{error:#}"), report: Box::new(report) })
 }
 
 /// Message of the missing-tools error.
@@ -785,9 +837,13 @@ pub fn build_table_with_progress(
         parallel_cases: plan.parallel,
         bytes_per_case: plan.bytes_per_case,
         est_wall_yplus: (cfd.model == FlowModel::Rans).then(|| mesh::wall_yplus(cfd, geom.length, &atm, mesh.mach.unwrap_or_default())),
+        // Known before the table is built: the report of a run whose table cannot be built has it as well.
+        table_kind: if cfd.general_table() { "general" } else { "axisymmetric" }.into(),
         shape_symmetry: format!("{shape:?}").to_lowercase(),
         domain: if cfd.symmetry { "half" } else { "full" }.into(),
         betas_deg: cfd.betas_deg.clone(),
+        // The reference cant of the table (set again from the table below): a general table of the rebuilt geometry has none.
+        fin_cant_ref_deg: if cfd.general_table() && !cfd.surface_is_user_shape() { 0.0 } else { geom.fins.as_ref().map_or(0.0, |f| f.cant_deg) },
         clp_source: if clp.is_empty() {
             "barrowman"
         } else if clp.iter().all(|e| e.source == "cfd") {
@@ -804,6 +860,7 @@ pub fn build_table_with_progress(
         ..Default::default()
     };
     report.warnings.extend(quality);
+    report.warnings.extend(ran_on_warnings(&results));
     if let Some(info) = &mesh.stl {
         report.base_treatment = Some(info.base_treatment.clone());
         report.warnings.extend(info.warnings.clone());
@@ -864,8 +921,13 @@ pub fn build_table_with_progress(
             fin_edges_in_cfd: cfd.surface_is_user_shape(),
             base_from_cfd,
         };
-        let (tab, fill) = general::build_general(&inp).map_err(first_error)?;
+        // The record of the cases is written before the table is built: a run whose table cannot be built (every case at an
+        // edge Mach number failed) leaves it as well.
         runner::write_cases_csv(&out_dir.join("cfd_cases.csv"), &results, &[], AlphaMode::Single)?;
+        let (tab, fill) = match general::build_general(&inp) {
+            Ok(built) => built,
+            Err(e) => return Err(table_failure(first_error(e), &report)),
+        };
         let usable: Vec<f64> = fill.slopes.iter().map(|s| s.mach).collect();
         let cols = quality::general_columns(&results_raw, &usable, shape);
         // The cases a node depends on, measured through the builder.
@@ -874,7 +936,6 @@ pub fn build_table_with_progress(
         let status = quality::dependence(&tab, &points, &ranks, quality::POINT6_COMPONENTS, &quality::perturb_point6, &build);
         records = quality::general_map(&tab.meta.machs, &tab.meta.alphas_deg, &tab.meta.betas_deg, &cols, &status);
         report.axial = fill.axial.clone();
-        report.table_kind = "general".into();
         report.filled = fill.filled.iter().map(|f| (f.0, f.1)).collect();
         report.cfd_region = Some(fill.region);
         report.model_outside_cfd_region = true;
@@ -890,9 +951,13 @@ pub fn build_table_with_progress(
             .map(|r| table::SolvedPoint { mach: r.spec.mach, alpha_deg: r.spec.alpha_deg, coeffs: r.result.as_ref().map(|x| x.coeffs) })
             .collect();
         let (points, asymmetry) = table::apply_alpha_mode(&raw_points, cfd.alpha_mode);
-        let (tab, mut fill) = table::build_from_points_roll(&points, &model, cfd.model, hash, extrapolation, &clp, base_from_cfd, cfd.surface_is_user_shape())
-            .map_err(first_error)?;
+        // The record of the cases is written before the table is built (see above).
         runner::write_cases_csv(&out_dir.join("cfd_cases.csv"), &results, &points, cfd.alpha_mode)?;
+        let (tab, mut fill) =
+            match table::build_from_points_roll(&points, &model, cfd.model, hash, extrapolation, &clp, base_from_cfd, cfd.surface_is_user_shape()) {
+                Ok(built) => built,
+                Err(e) => return Err(table_failure(first_error(e), &report)),
+            };
         let usable: Vec<f64> = fill.slopes.iter().map(|s| s.0).collect();
         let cols = quality::axisym_columns(&points, &usable);
         // The cases a node depends on, measured through the builder (the alpha mode included).
@@ -905,7 +970,6 @@ pub fn build_table_with_progress(
         let status = quality::dependence(&tab, &raw_points, &ranks, quality::POINT_COMPONENTS, &quality::perturb_point, &build);
         records = quality::axisym_map(&tab.meta.machs, &tab.meta.alphas_deg, &cols, &status);
         report.axial = std::mem::take(&mut fill.axial);
-        report.table_kind = "axisymmetric".into();
         report.filled = fill.filled;
         report.asymmetry = asymmetry;
         report.diagnostics =
@@ -1164,11 +1228,74 @@ mod tests {
     }
 
     #[test]
+    fn a_table_that_cannot_be_built_leaves_the_report_of_the_run_in_its_error() {
+        let report = CfdReport {
+            cases: 4,
+            failed: vec![(2.0, 0.0)],
+            failed_cases: vec!["m2.000_a00.00".into()],
+            table_kind: "axisymmetric".into(),
+            ..Default::default()
+        };
+        let e = table_failure(anyhow::anyhow!("[IY-F004] all CFD cases at the lowest Mach number (2) failed\nfirst failed case"), &report);
+        // The message is the one of the error; the report comes along for the caller that writes `cfd_report.json`.
+        assert_eq!(format!("{e:#}"), "[IY-F004] all CFD cases at the lowest Mach number (2) failed\nfirst failed case");
+        let f = e.downcast_ref::<TableFailure>().expect("the error carries the report");
+        assert_eq!((f.report.cases, f.report.failed.len(), f.report.table_kind.as_str()), (4, 1, "axisymmetric"));
+        assert_eq!(f.report.failed_cases, ["m2.000_a00.00"]);
+    }
+
+    #[test]
     fn stalled_cases_are_named_with_their_residual_drop() {
         assert_eq!(stalled_warning(&[]), None);
         let w = stalled_warning(&[StalledCase { case: "m2.000_a00.00".into(), residual_drop: Some(0.94) }]).unwrap();
         assert!(w.starts_with("[IY-F508] 1 RANS case accepted with a stalled residual, not converged"), "{w}");
         assert!(w.contains("needs only 0.5 orders below the reference, convergence 3") && w.contains("m2.000_a00.00 (0.9 orders below the reference)"), "{w}");
+    }
+
+    #[test]
+    fn the_cases_that_ran_past_their_stop_decision_are_counted_and_named_for_the_report() {
+        let result = |decided: usize, ended: usize, warn: bool| case::CaseResult {
+            input_hash: "h".into(),
+            mach: 2.0,
+            alpha_deg: 0.0,
+            coeffs: forces::BodyCoeffs { cn: 0.0, ca: 0.3, mom: 0.0 },
+            coeffs6: None,
+            beta_deg: 0.0,
+            roll_hat: 0.0,
+            iterations: ended,
+            converged: true,
+            residual_first: None,
+            residual_last: None,
+            wall_seconds: 1.0,
+            reference_peak: None,
+            limit_cycle: false,
+            stalled: false,
+            residual_drop: None,
+            yplus_p95: None,
+            axial: None,
+            warnings: if warn { vec!["[IY-F530] stopped at iteration 120 by the stop rule".into()] } else { vec![] },
+            convergence: convergence::Classification { rows_judged: decided, ..Default::default() },
+        };
+        let outcome = |alpha: f64, r: Option<case::CaseResult>| runner::CaseOutcome {
+            spec: case::CaseSpec::new(2.0, alpha),
+            result: r,
+            error: None,
+            cached: false,
+            warm: false,
+            assessment: Default::default(),
+        };
+        // No case ran on: nothing to report (a failed case and a case that stopped as decided are not listed).
+        assert!(ran_on_warnings(&[outcome(0.0, Some(result(120, 122, false))), outcome(4.0, None)]).is_empty());
+        // Two of three ran on: one line with the count and the extra iterations, then one line per case.
+        let w = ran_on_warnings(&[
+            outcome(0.0, Some(result(120, 3000, true))),
+            outcome(4.0, Some(result(100, 101, false))),
+            outcome(8.0, Some(result(90, 400, true))),
+        ]);
+        assert_eq!(w.len(), 3, "{w:?}");
+        assert!(w[0].starts_with("[IY-F530] 2 of 3 cases ran past their stop decision") && w[0].contains("3190 iterations more than decided"), "{}", w[0]);
+        assert_eq!(w[1], "[IY-F530] case m2.000_a00.00: decided at iteration 120, ran to iteration 3000");
+        assert_eq!(w[2], "[IY-F530] case m2.000_a08.00: decided at iteration 90, ran to iteration 400");
     }
 
     #[test]

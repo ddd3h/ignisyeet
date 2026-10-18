@@ -167,6 +167,7 @@ RANS の 1 ケースの見積もりは、そのケースの Mach 数のメッシ
 
 ケースが順に解かれ、終わると ``out_cfd/`` に ``aero_table.csv`` と付随ファイル ``aero_table.json``、``cfd_cases.csv``、``cfd_report.json`` が書かれる。
 失敗したケースと未収束のケースがあれば、最後にまとめて表示される。
+表が作れずにエラーで終わる実行（最小または最大の Mach 数のケースがすべて失敗した場合など）でも、``cfd_cases.csv`` と ``cfd_report.json`` は書かれ、失敗したケースの行とその分類が載る。
 続けて ``ignisyeet sim`` や ``ignisyeet dispersion`` を実行すると、この表が使われる。作った表を別の設定でも使うときは、``aero.method = "table"`` で読み込む。
 
 所要時間の目安は :ref:`sec-cost-cfd` にある。
@@ -174,6 +175,8 @@ RANS の 1 ケースの見積もりは、そのケースの Mach 数のメッシ
 途中で止めた（Ctrl-C、SIGTERM、時間切れ）あと、同じ設定で ``ignisyeet aero`` をもう一度実行すると、終わったケースは解き直さず、残りだけが解かれる。
 最初からやり直すには、出力先の下の ``cfd`` ディレクトリ（``workdir`` で変えられる）を削除する。
 一部のケースだけを解き直すには、そのケースのディレクトリ（``m0.600_a04.00`` の形の名前）の ``done.json`` を削除して、``ignisyeet aero`` を実行し直す。
+失敗したケースは ``done.json`` を持たず、理由と、残した履歴の分類を ``failed.json`` に残す。このファイルは再開には使われないので、失敗したケースは次の実行でいつも解き直される。
+リスタートファイルが途中で切れた結果は再利用せず、そのケースを解き直す。
 RANS では、Mach 数を足して実行し直すと、足した Mach 数のメッシュだけが作られ、ほかの Mach 数のメッシュとケースの結果は使い回される。
 
 解いたケースを確かめる
@@ -198,11 +201,11 @@ RANS では、Mach 数を足して実行し直すと、足した Mach 数のメ�
    * - ``converged``
      - 残差が下がり、係数も落ち着いた。そのまま使える
    * - ``accepted``
-     - Euler で、残差の目標には達しないが、係数が落ち着いているので受け入れた。使えるが、``cfd_report.json`` の警告を読む
+     - 残差の目標には達しないが受け入れた。Euler で、密度の残差が 3 桁下がり、係数が落ち着き、分類が ``converged`` になって止めたか、反復の上限や時間の上限まで走って、分類が ``converged``、``unfinished``、``stalled``、``limit_cycle`` のいずれかだった。RANS で、受け入れの条件を満たさないまま反復の上限まで走ったケースもこうなる。使えるが、``convergence`` の列と ``cfd_report.json`` の警告（``IY-F529``）を読む。``converged`` 以外の分類は、係数に反復の誤差が残る
    * - ``unconverged``
      - RANS で、係数の振動か残差の停滞のまま、直近の窓の平均を受け入れた。係数のばらつきを確かめてから使う
    * - ``failed``
-     - SU2 のエラーや発散。表の作成では、失敗したケースを飛ばして補間する。原因は実行の最後の ``error[IY-F1nn]`` の行にある
+     - SU2 のエラー、履歴の分類が ``diverged`` か ``unknown``、出力ファイルの途中での切れ。表の作成では、失敗したケースを飛ばして補間する。原因は実行の最後の ``error[IY-F1nn]`` の行と、ケースの ``failed.json`` にある
 
 受け入れの条件は :ref:`sec-cfd-int-convergence` と :ref:`sec-cfd-int-rans-accept` にある。
 次に ``cfd_report.json`` で、失敗と未収束のケース（``failed``、``unconverged``、``filled``）、``warnings``、:math:`\alpha=\beta=0` の横方向の力 ``zero_angle``、
@@ -224,7 +227,7 @@ RANS では、Mach 数を足して実行し直すと、足した Mach 数のメ�
    サンプル機体の収束の履歴（Euler、``wall_size`` 2 mm、フィンの面 1 mm、142 万セル、一様流からの開始、300 反復）。左は密度の残差、右は :math:`\alpha=4^\circ` の揚力係数。残差が下がっても係数が落ち着くまで反復が続くことを見る。最初の 15 反復ほどの大きな振れは縦軸の範囲の外である。
 
 計算で起きる主な失敗は、メモリ不足（SU2 がシグナルで止められる。``parallel_cases`` か ``ranks_per_case`` を減らす）、
-ケースの発散や未収束（メッセージの理由を読む。平らな底面の Euler は収束しないことがある）、
+ケースの発散（メッセージの理由を読む。残差が下がりきらないだけの未収束は失敗にならず、分類つきで受け入れられる。平らな底面の Euler は収束しないことがある）、
 最小または最大の Mach 数のケースがすべて失敗して表を補間できない場合（そのケースの失敗の理由を直す）である。
 コードごとの説明は :ref:`page-reference-error-codes` にある。
 
@@ -630,7 +633,7 @@ CFD の出力ファイル
    * - ``cx`` ``cy`` ``cz`` ``cl`` ``cm`` ``cn_yaw``
      - 機体軸の 6 成分 :math:`C_X,C_Y,C_Z,C_l,C_m,C_n`\ （``cn_yaw`` が :math:`C_n`。法線力係数の ``cn`` と区別する）。結果のないケースは空
    * - ``residual_reference`` / ``residual_drop`` / ``rans_verdict``
-     - RANS の受け入れの記録（:ref:`sec-cfd-int-rans-accept`）。``residual_reference`` は基準の最大値（密度の残差。対数）、``residual_drop`` は判定の根拠にした密度の残差の下がり [桁]、``rans_verdict`` は ``converged``、``limit_cycle``、``stalled`` のいずれか。Euler のケース、失敗したケース、``combined`` の行では空
+     - RANS の受け入れの記録（:ref:`sec-cfd-int-rans-accept`）。``residual_reference`` は基準の最大値（密度の残差。対数）、``residual_drop`` は判定の根拠にした密度の残差の下がり [桁]、``rans_verdict`` は ``converged``、``limit_cycle``、``stalled``、``not_converged``（受け入れの条件を満たさないまま走りきり、分類つきで受け入れたケース）のいずれか。Euler のケース、失敗したケース、``combined`` の行では空
    * - ``convergence``
      - 収束の分類（:ref:`sec-cfd-int-classification`）。``converged``、``unfinished``、``stalled``、``limit_cycle``、``diverged``、``unknown`` のいずれか。失敗したケースも、残された履歴だけから分類される。そのため ``status`` が ``failed`` のケースで ``convergence`` が ``converged`` になることがある。履歴は収束を示していても、SU2 が異常終了した、係数を作れなかったなど、収束以外の理由で失敗したケースである。このケースの係数は使われない。``combined`` の行では空
    * - ``worst_equation`` / ``worst_equation_drop``
@@ -739,7 +742,7 @@ CFD の実行の要約である。項目は次のとおりである。
    * - パス
      - 内容
    * - ``m0.800_a04.00/`` のようなケースごとのディレクトリ
-     - SU2 の設定、履歴、解、そのケースの結果 ``done.json``。ケースの条件（Mach 数、迎角、横滑り角）はディレクトリ名に入る
+     - SU2 の設定、履歴、解、壁面の出力、そのケースの結果 ``done.json``（失敗したケースは、理由と分類を持つ ``failed.json``）。ケースの条件（Mach 数、迎角、横滑り角）はディレクトリ名に入る
    * - ``mesh/mesh.su2``
      - 体積メッシュ。RANS は Mach 数ごとに別のディレクトリに置き、``mesh-M0.8/mesh.su2``、``mesh-M1.832/mesh.su2`` のように Mach 数をディレクトリ名に入れる（Mach 数 2 は ``mesh-M2``）。Euler は 1 つで、すべての Mach 数に使う
    * - ``mesh/mesh_stats.json``

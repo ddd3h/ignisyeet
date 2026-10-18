@@ -274,16 +274,6 @@ impl QualityMap {
         Self { codes: Arc::new(Vec::new()), problem: Some(why.into()) }
     }
 
-    /// The map with the nodes `flags` marks as resting on a failed case ([`NodeQuality::bridged`]); a flag list of the
-    /// wrong length leaves the map as it is.
-    pub fn with_bridged(self, flags: &[bool]) -> Self {
-        if flags.len() != self.codes.len() {
-            return self;
-        }
-        let codes = self.codes.iter().zip(flags).map(|(&c, &b)| if b { c | BRIDGED_BIT } else { c & !BRIDGED_BIT }).collect();
-        Self { codes: Arc::new(codes), problem: self.problem }
-    }
-
     /// Number of nodes that rest on a failed case.
     pub fn bridged_count(&self) -> usize {
         self.codes.iter().filter(|&&c| code_bridged(c)).count()
@@ -552,11 +542,6 @@ mod tests {
         let old: QualityMap =
             serde_json::from_value(serde_json::json!({"states": [{"origin": "computed", "convergence": "stalled"}], "runs": [[0, 4]]})).unwrap();
         assert_eq!(old.bridged_count(), 0);
-        // The marks set from a list of flags.
-        let flagged = old.with_bridged(&[false, true, true, false]);
-        assert_eq!(flagged.bridged_count(), 2);
-        assert_eq!(flagged.node(1), Some(NodeQuality::new(Origin::Computed, Some(Convergence::Stalled)).with_bridged(true)));
-        assert_eq!(flagged.clone().with_bridged(&[true]).bridged_count(), 2, "a list of the wrong length changes nothing");
     }
 
     #[test]

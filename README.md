@@ -5,7 +5,7 @@
 
 **A rocket simulator that estimates aerodynamics from the rocket's CAD data, flies the rocket in 6 degrees of freedom, and computes the landing dispersion**
 
-[![Docs](https://github.com/ddd3h/ignisyeet/actions/workflows/docs.yml/badge.svg?branch=main)](https://github.com/ddd3h/ignisyeet/actions/workflows/docs.yml)
+[![Site](https://github.com/ddd3h/ignisyeet/actions/workflows/site.yml/badge.svg?branch=main)](https://github.com/ddd3h/ignisyeet/actions/workflows/site.yml)
 [![Documentation](https://img.shields.io/badge/docs-www.ddd3h.com%2Fignisyeet-1f6feb?logo=readthedocs&logoColor=white)](https://www.ddd3h.com/ignisyeet/docs/)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-0.4.0-informational)](CITATION.cff)

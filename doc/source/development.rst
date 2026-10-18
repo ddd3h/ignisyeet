@@ -256,7 +256,7 @@ clippy は ``-D warnings``、rustfmt は ``--check`` で実行し、違反があ
 ShellCheck（``install.sh`` と ``scripts/*.sh``）も、指摘があるとジョブが失敗する。誤検出は、理由を書いた ``# shellcheck disable=SCxxxx`` の行で個別に除く。
 別のジョブが、必要な最低の Rust の版 1.87 で ``cargo build --locked`` を実行する。
 
-ワークフロー ``docs.yml`` は、プルリクエストと ``main`` への push で HTML のドキュメントを警告をエラーとして（``-W``）ビルドする。
+ワークフロー ``site.yml`` は、プルリクエストと ``main`` への push で ``scripts/build_site.sh`` を実行する。ドキュメントは警告をエラーとして（``-W``）ビルドし、転送ページとリンクの切れも調べる。
 GitHub Pages への公開は ``main`` への push（と手動の実行）のときだけで、プルリクエストではビルドだけを行う。
 ワークフローが使う Action は、コミットの SHA で固定している。
 

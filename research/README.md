@@ -85,9 +85,9 @@ Tests:
     cd research/IY-TR-2026-01 && uv run --project nasa_vv --group dev python -m pytest nasa_vv/tests/ -q
 
 The Japanese report `IY-TR-2026-01/nasa_vv/report/ja/report.md` is the study's long-form record
-and is not published. The papers are published on the R&D page of the documentation, in English
+and is not published. The papers are published on the R&D page of the website, in English
 at `/research/IY-TR-2026-01/` and in Japanese at `/research/IY-TR-2026-01/ja/`; those pages, their
-PDFs and figures are written by `../doc/scripts/make_tr_page.py` (see its docstring).
+PDFs and figures are written by `../web/scripts/make_tr_page.py` (see its docstring).
 
 The papers (`IY-TR-2026-01/paper/en/main.pdf` in English, `IY-TR-2026-01/paper/ja/main.pdf` in Japanese; two-column
 format of `IY-TR-2026-01/paper/labreport.cls`; need `latexmk` with LuaLaTeX and `rsvg-convert` or `inkscape`,

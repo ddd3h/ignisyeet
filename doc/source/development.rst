@@ -203,8 +203,9 @@ PDF の組版中に LaTeX がエラーで止まったときは、``doc/build/lat
 
 上のドキュメントのビルドに必要なソフトウェアに加えて、Node.js（版は ``web/.nvmrc``）が要る。
 R&D の報告書は ``web/src/content/research/<番号>/`` に置く。論文の HTML は ``web/scripts/make_tr_page.py`` で作り、生成物をコミットする。
-トップページの回る機体（``web/public/landing/rocket.gif`` と ``rocket.webp``）は ``web/scripts/make_rocket_gif.sh`` で作り、生成物をコミットする。
-``examples/sample_rocket.stl`` を Blender で描き、ffmpeg でまとめる（どちらも要る。描画に数分かかる）。
+トップページの回る機体（``web/public/landing/`` の ``rocket.mp4``、``rocket.webm``、``rocket-poster.webp``）は ``web/scripts/make_rocket_loop.sh`` で作り、生成物をコミットする。
+``examples/sample_rocket.stl`` を、作り物の気流（計算結果ではない）のなかで回る姿として Blender で描き、ffmpeg で動画にまとめる（どちらも要る。描画に 10 分ほどかかる）。
+環境変数 ``ROCKET_GIF`` にファイル名を渡すと、サイトの外で使う GIF（約 5 MB）も作る。
 
 .. _sec-dev-doc-scripts:
 

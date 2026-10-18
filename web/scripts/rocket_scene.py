@@ -18,7 +18,11 @@ import sys
 from pathlib import Path
 
 import bpy
+import numpy as np
 from mathutils import Matrix, Vector
+
+sys.path.insert(0, str(Path(sys.argv[sys.argv.index("-P") + 1] if "-P" in sys.argv else __file__).resolve().parent))
+import rocket_flow as rf  # noqa: E402  (next to this script)
 
 # ---- arguments (after "--") ----
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
@@ -30,6 +34,8 @@ ap.add_argument("--only", default="", help="render only these frame indices (com
 ap.add_argument("--roll", type=float, default=360.0, help="rotation about the rocket's axis per loop, degrees")
 ap.add_argument("--sway", type=float, default=26.0, help="amplitude of the slow left-right swing, degrees")
 ap.add_argument("--floor", type=int, default=0)
+ap.add_argument("--flow", type=int, default=1, help="draw the made-up airflow (rocket_flow.py)")
+ap.add_argument("--flow-cycles", type=int, default=10, help="how many dash periods the flow patterns move in one loop")
 ap.add_argument("--width", type=int, default=960)
 ap.add_argument("--height", type=int, default=400)
 ap.add_argument("--samples", type=int, default=64)
@@ -192,6 +198,136 @@ softbox("rim", (3.4, 2.8, 1.0), (1.2, 3.0), (math.radians(90), 0.0, math.radians
 softbox("rim2", (-3.0, 3.2, 0.6), (1.0, 3.0), (math.radians(90), 0.0, math.radians(45)), (0.35, 0.55, 1.0), 14.0)
 softbox("front", (0.0, -4.5, 0.5), (3.0, 0.9), (math.radians(90), 0.0, 0.0), (1.0, 1.0, 1.0), 0.9)
 
+# ---- airflow: made-up streamlines (rocket_flow.py) as glowing dashes, turning with the rocket ----
+FLOW_AZIMUTHS = [math.radians(60.0 * k) for k in range(6)]    # between the fins (at 45 deg and its multiples of 90)
+FLOW_RADII = [0.066, 0.092, 0.13, 0.19, 0.28]
+FLOW_PERIOD = 0.45          # length of one dash period, in metres of free stream
+FLOW_GAIN = 7.0             # colour change per unit of speed relative to the free stream
+flow_shift_nodes = []
+
+
+def flow_mesh(name, tube_radius, strength):
+    """One mesh holding every line as a thin tube; point attributes tau (travel time) and spd (speed)."""
+    a, r, spd, tau, phi = rf.streamlines(np.array(FLOW_RADII))
+    sel = slice(None, None, 2)
+    a, r, spd, tau, phi = a[:, sel], r[:, sel], spd[:, sel], tau[:, sel], phi[:, sel]
+    sides = 5
+    verts, faces, att_tau, att_spd = [], [], [], []
+    base = 0
+    for az0 in FLOW_AZIMUTHS:
+        for i in range(len(FLOW_RADII)):
+            ang = az0 + phi[i]
+            # rocket frame: nose at z = +0.75 m, tail at -0.75 m, the air moves towards -z
+            pts = np.column_stack([r[i] * np.cos(ang), r[i] * np.sin(ang), 0.75 - a[i]])
+            t = np.gradient(pts, axis=0)
+            t /= np.linalg.norm(t, axis=1)[:, None]
+            nrm = np.cross(t, np.array([1.0, 0.0, 0.0]))
+            nrm /= np.linalg.norm(nrm, axis=1)[:, None]
+            bin_ = np.cross(t, nrm)
+            th = np.linspace(0.0, 2.0 * np.pi, sides, endpoint=False)
+            ring = (np.cos(th)[None, :, None] * nrm[:, None, :] + np.sin(th)[None, :, None] * bin_[:, None, :]) * tube_radius
+            verts.append((pts[:, None, :] + ring).reshape(-1, 3))
+            n = pts.shape[0]
+            j = np.arange(n - 1)[:, None]
+            k = np.arange(sides)[None, :]
+            q = np.stack([base + j * sides + k, base + j * sides + (k + 1) % sides,
+                          base + (j + 1) * sides + (k + 1) % sides, base + (j + 1) * sides + k], axis=-1)
+            faces.append(q.reshape(-1, 4))
+            att_tau.append(np.repeat(tau[i], sides))
+            att_spd.append(np.repeat(spd[i], sides))
+            base += n * sides
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(np.concatenate(verts).tolist(), [], np.concatenate(faces).tolist())
+    for key, values in (("tau", att_tau), ("spd", att_spd)):
+        attr = mesh.attributes.new(name=key, type="FLOAT", domain="POINT")
+        attr.data.foreach_set("value", np.concatenate(values).astype(np.float32))
+    obj = bpy.data.objects.new(name, mesh)
+    scene.collection.objects.link(obj)
+    obj.parent = roll
+    obj.visible_shadow = False
+    obj.data.materials.append(flow_material(name, strength))
+    return obj
+
+
+def flow_material(name, strength):
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    mt = m.node_tree
+    for n in list(mt.nodes):
+        mt.nodes.remove(n)
+    nn, ll = mt.nodes, mt.links
+    tau_n = nn.new("ShaderNodeAttribute")
+    tau_n.attribute_name = "tau"
+    spd_n = nn.new("ShaderNodeAttribute")
+    spd_n.attribute_name = "spd"
+    shift = nn.new("ShaderNodeValue")
+    flow_shift_nodes.append(shift)
+    sub = nn.new("ShaderNodeMath")
+    sub.operation = "SUBTRACT"
+    ll.new(tau_n.outputs["Fac"], sub.inputs[0])
+    ll.new(shift.outputs[0], sub.inputs[1])
+    div = nn.new("ShaderNodeMath")
+    div.operation = "DIVIDE"
+    ll.new(sub.outputs[0], div.inputs[0])
+    div.inputs[1].default_value = FLOW_PERIOD
+    fract = nn.new("ShaderNodeMath")
+    fract.operation = "FRACT"
+    ll.new(div.outputs[0], fract.inputs[0])
+    dash = nn.new("ShaderNodeValToRGB")          # a comet: fades in over the dash, ends sharply at its head
+    ll.new(fract.outputs[0], dash.inputs["Fac"])
+    dash.color_ramp.interpolation = "LINEAR"
+    dash.color_ramp.elements[0].position = 0.0
+    dash.color_ramp.elements[0].color = (0, 0, 0, 1)
+    dash.color_ramp.elements[1].position = 0.52
+    dash.color_ramp.elements[1].color = (0, 0, 0, 1)
+    e = dash.color_ramp.elements.new(0.96)
+    e.color = (1, 1, 1, 1)
+    e = dash.color_ramp.elements.new(0.985)
+    e.color = (0, 0, 0, 1)
+    sep = nn.new("ShaderNodeSeparateColor")
+    ll.new(dash.outputs["Color"], sep.inputs["Color"])
+    lvl = nn.new("ShaderNodeMath")                # a faint line between the dashes, a bright dash
+    lvl.operation = "MULTIPLY_ADD"
+    ll.new(sep.outputs["Red"], lvl.inputs[0])
+    lvl.inputs[1].default_value = 0.9
+    lvl.inputs[2].default_value = 0.10
+    gain = nn.new("ShaderNodeMath")
+    gain.operation = "MULTIPLY_ADD"
+    ll.new(spd_n.outputs["Fac"], gain.inputs[0])
+    gain.inputs[1].default_value = FLOW_GAIN
+    gain.inputs[2].default_value = 0.5 - FLOW_GAIN
+    clamp = nn.new("ShaderNodeClamp")
+    ll.new(gain.outputs[0], clamp.inputs["Value"])
+    cmap = nn.new("ShaderNodeValToRGB")            # slow: violet, free stream: cyan, fast: yellow to orange
+    ll.new(clamp.outputs["Result"], cmap.inputs["Fac"])
+    stops = [(0.0, (0.20, 0.06, 0.45)), (0.30, (0.10, 0.30, 0.95)), (0.50, (0.10, 0.80, 0.95)),
+             (0.72, (0.98, 0.85, 0.20)), (1.0, (0.98, 0.25, 0.05))]
+    cmap.color_ramp.elements[0].position, cmap.color_ramp.elements[0].color = stops[0][0], (*stops[0][1], 1)
+    cmap.color_ramp.elements[1].position, cmap.color_ramp.elements[1].color = stops[-1][0], (*stops[-1][1], 1)
+    for pos, col in stops[1:-1]:
+        el = cmap.color_ramp.elements.new(pos)
+        el.color = (*col, 1)
+    em = nn.new("ShaderNodeEmission")
+    ll.new(cmap.outputs["Color"], em.inputs["Color"])
+    mul = nn.new("ShaderNodeMath")
+    mul.operation = "MULTIPLY"
+    ll.new(lvl.outputs[0], mul.inputs[0])
+    mul.inputs[1].default_value = strength
+    ll.new(mul.outputs[0], em.inputs["Strength"])
+    tr = nn.new("ShaderNodeBsdfTransparent")
+    add = nn.new("ShaderNodeAddShader")
+    ll.new(tr.outputs["BSDF"], add.inputs[0])
+    ll.new(em.outputs["Emission"], add.inputs[1])
+    out = nn.new("ShaderNodeOutputMaterial")
+    ll.new(add.outputs["Shader"], out.inputs["Surface"])
+    return m
+
+
+if args.flow:
+    scene.cycles.transparent_max_bounces = 32
+    flow_mesh("flow", 0.0020, 1.6)
+    flow_mesh("flow_halo", 0.0075, 0.10)
+
 # ---- floor: a dark glossy plane that only shows reflections of the rocket and the soft boxes ----
 if args.floor:
     bpy.ops.mesh.primitive_plane_add(size=60.0, location=(0.0, 0.0, -0.62))
@@ -226,6 +362,8 @@ for n, i in enumerate(indices):
     t = i / args.frames
     yaw.rotation_euler = (0.0, 0.0, math.radians(args.sway * math.sin(2.0 * math.pi * t)))
     roll.rotation_euler = (0.0, 0.0, math.radians(args.roll * t))
+    for node in flow_shift_nodes:
+        node.outputs[0].default_value = t * args.flow_cycles * FLOW_PERIOD
     scene.render.filepath = str(out / f"frame_{i:03d}.png")
     bpy.ops.render.render(write_still=True)
     print(f"rendered {n + 1}/{len(indices)} frame={i}", flush=True)

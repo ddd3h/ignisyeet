@@ -1880,11 +1880,11 @@ IY-F119
 メッセージ::
 
     error[IY-F119]: not converged (<timeout|iteration limit|SU2 convergence stop>): classified <diverged|unknown>: <reason>
-    error[IY-F119]: not converged (<timeout|iteration limit|SU2 convergence stop|early stop>): <reason of the verdict>; classified <diverged|unknown>: <reason>
+    error[IY-F119]: not converged (<timeout|iteration limit|SU2 convergence stop>): <reason of the verdict>; classified <diverged|unknown>: <reason>
     error[IY-F119]: not converged (timeout during the first-order startup)
 
 意味
-    上の 2 行は Euler と RANS のケースで、履歴が発散と分類された（残差や係数が有限でない、残差が上がり戻った、力が桁違いに大きい）か、判断できなかった（履歴が短すぎる）。RANS では、収束、停滞、振動のどの判定で終わったケースも、分類が発散か判断不能ならこのエラーになり、RANS の判定の理由が前に付く。暖機起動のケースは、一様流から解き直してからこの判断を受ける。係数が使えないので、ケースは失敗扱いで、テーブルの穴は周囲から補われる。残差が下がりきらないだけのケースは、失敗にならず、分類（``unfinished`` など）を持って受け入れられる（:ref:`IY-F529 <IY-F529>`）。3 行目は、RANS の第 1 段（一次精度の起動）が時間の上限に達したケースである。
+    上の 2 行は Euler と RANS のケースで、履歴が発散と分類された（残差や係数が有限でない、残差が上がり戻った、力が桁違いに大きい）か、判断できなかった（履歴が短すぎる）。RANS では、収束、停滞、振動のどの判定で終わったケースも、分類が発散か判断不能ならこのエラーになり、RANS の判定の理由が前に付く（停滞の判定は、分類が発散か判断不能の間は計算を止めないので、このエラーは反復の上限、時間の上限、または SU2 自身の停止で出る）。暖機起動のケースは、判定にかかわらず（時間の上限で終わったときを除き）、一様流から解き直してからこの判断を受ける。係数が使えないので、ケースは失敗扱いで、テーブルの穴は周囲から補われる。残差が下がりきらないだけのケースは、失敗にならず、分類（``unfinished`` など）を持って受け入れられる（:ref:`IY-F529 <IY-F529>`）。3 行目は、RANS の第 1 段（一次精度の起動）が時間の上限に達したケースである。
 
 主な原因
     解が発散した。履歴が 20 行に満たない。RANS の第 1 段が ``timeout_minutes`` に達した。
@@ -2661,7 +2661,7 @@ IY-F531
     SU2 が最後の書き込みの後でエラーになった。MPI の終了処理が失敗した。ファイルの書き込みが遅く、待つ時間（300 秒）に収まらなかった。
 
 対処
-    ``su2.log`` の終わりを読む。強制的に止めたケースは、``restart.dat`` を後続のケースの初期値に使うので、そのケースを解き直す（``done.json`` を削除して再実行する）。
+    ``su2.log`` の終わりを読む。強制的に止めたケースは、そのケースの ``done.json`` を削除して再実行し、解き直す。同じ実行の中でそのケースの ``restart.dat`` から暖機起動した後続のケース（結果の表の ``warm_start`` が真で、同じ Mach 数の隣の迎角や横滑り角のケース）はそのリスタートファイルを読んでいて、その結果を残しているので、それらの ``done.json`` も削除する。
 
 関連
     :ref:`sec-cfd-int-convergence`

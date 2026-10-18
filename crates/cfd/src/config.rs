@@ -452,10 +452,14 @@ pub struct CfdOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limiter: Option<Limiter>,
     /// RANS: solve in the non-dimensional formulation of SU2 (`REF_DIMENSIONALIZATION= FREESTREAM_PRESS_EQ_ONE`, pressure,
-    /// density and temperature of the freestream are 1) instead of SI units, in every stage of every case. The converged
-    /// flow and the coefficients are the same; the thresholds of the solver that carry a unit (the Venkatakrishnan limiter)
-    /// then refer to the freestream values. Restart files of the two formulations are never mixed. Euler and
-    /// `scheme = "jst"`: an error. `false` writes the file of the SI formulation; it is not part of the cache key.
+    /// density and temperature of the freestream are 1) instead of SI units, in every stage of every case. The equations
+    /// and the boundary conditions are the same; what changes is the reference of the thresholds of the solver that carry a
+    /// unit. The Venkatakrishnan threshold then refers to the freestream values, so with that limiter the converged solution
+    /// differs slightly from the SI one; the edge-based Van Albada limiter has no such threshold of consequence, and with it
+    /// the units change only. The force coefficients, `Cp`, `Cf` and `y+` are the same quantities in both formulations;
+    /// the residuals and the raw flow variables of the output files are in the units of the formulation. Restart files of
+    /// the two formulations are never mixed. Euler and `scheme = "jst"`: an error. `false` writes the file of the SI
+    /// formulation and is not part of the cache key.
     #[serde(skip_serializing_if = "is_default")]
     pub nondimensional: bool,
     /// Installation prefix of the CFD tools (`<prefix>/bin/SU2_CFD`, `mpirun`, `python` with gmsh).

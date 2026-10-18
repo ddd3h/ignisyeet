@@ -1988,6 +1988,52 @@ IY-F123
 関連
     :ref:`sec-cfd-native`
 
+.. _IY-F124:
+
+IY-F124
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-F124]: restart.dat is incomplete: <reason>; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run
+
+意味
+    ケースの最後に SU2 が残したリスタートファイル（``restart.dat``、RANS の初期段階では ``restart_startup.dat``）が途中で切れている。ファイルは、変数の数と点の数が先頭に書かれ、それから決まる大きさと一致しなければならない。切れたファイルは、次のケースの初期値にも、再開にも使わない。ケースは失敗扱いで、結果の表は周囲のケースで補われる。前の実行が残した結果のリスタートファイルが切れていたときは、そのケースを解き直す。
+
+主な原因
+    SU2 が書き込みの途中で止められた。ディスクの空きがなくなった。
+
+対処
+    ディスクの空きを確かめて再実行する。切れたケースだけが解き直される。繰り返すときは、``su2.log`` の終わりを添えて報告する。
+
+関連
+    :ref:`sec-cfd-int-convergence`
+
+.. _IY-F125:
+
+IY-F125
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-F125]: <surface_flow.vtk|surface_flow.csv> is incomplete: <reason>; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run
+
+意味
+    ケースの最後に SU2 が残した壁面の出力（``surface_flow.vtk`` または ``surface_flow.csv``）が途中で切れている。VTK は点、セル、各量の値の数が先頭に書かれ、それと実際の数が一致しなければならない。CSV は VTK の点の数だけの行を持ち、最後が改行で終わらなければならない。切れたファイルは壁面の :math:`y^+` の確認にも、:math:`C_p` の読み取りにも使わない。ケースは失敗扱いで、結果の表は周囲のケースで補われる。
+
+主な原因
+    SU2 が書き込みの途中で止められた。ディスクの空きがなくなった。
+
+対処
+    ディスクの空きを確かめて再実行する。切れたケースだけが解き直される。
+
+関連
+    :ref:`sec-cfd-int-convergence`
+
 .. _IY-F501:
 
 IY-F501
@@ -2566,6 +2612,29 @@ IY-F529
 
 関連
     :ref:`sec-cfd-int-convergence`、:ref:`sec-cfd-int-classification`
+
+.. _IY-F530:
+
+IY-F530
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F530]: stopped at iteration <n> by the stop rule, but the SU2 processes could not be found among the children of the MPI launcher to ask them to finish; SU2 ran on to iteration <m>. The case is judged at iteration <n>; its restart and surface files are those of the end of the run
+
+意味
+    早期終了の条件を満たしたが、SU2 に終了を頼めなかった。SU2 に終わりを頼むときは、MPI の起動プログラム（``mpirun``）ではなく、SU2 のプロセスだけに知らせる。起動プログラムに知らせると、ジョブ全体が中断され、SU2 が出力ファイルを書いている途中で止められるからである。SU2 のプロセスが起動プログラムの下に見つからなかったので、SU2 は反復の上限まで走った。ケースは判断した反復の係数で扱い、リスタートファイルと壁面の出力ファイルは走りきったときのものになる。
+
+主な原因
+    SU2 の実行ファイルの名前が、設定した ``aero.cfd.su2`` のファイル名と違う（起動用のスクリプトを挟んでいる）。プロセスの一覧を読めない環境である。
+
+対処
+    ``aero.cfd.su2`` に SU2_CFD の実行ファイルそのものを指定する。
+
+関連
+    :ref:`sec-cfd-int-convergence`
 
 .. _IY-F540:
 

@@ -34,11 +34,11 @@
 //!   flat over `stable_window`, see `History::coefficients_stable`), each with the coefficients settled, **and** the
 //!   classification of the history so far ([`crate::convergence::classify`]) is `converged`. The classifier takes the
 //!   level of an equation as the largest residual of the last 20 rows, so a residual that has just crossed the target does
-//!   not satisfy it yet; the case runs on until it does, or to the iteration limit. SU2 is stopped after its next periodic
-//!   output (restart file of the warm successor, surface file); the case is judged on the history and the verdict of that
-//!   decision (the rows written until the output cannot overturn it). Target reached: `converged`, coefficients of the
-//!   last row; practically converged: accepted, `converged = false`, coefficients averaged over the last `n / 4` rows
-//!   (2 to 100).
+//!   not satisfy it yet; the case runs on until it does, or to the iteration limit. SU2 is then asked to finish (see
+//!   "Stopping SU2" below): it writes its restart and surface files and exits, and the case is judged on the history and the
+//!   verdict of that decision (the rows SU2 writes until it exits cannot overturn it). Target reached: `converged`,
+//!   coefficients of the last row; practically converged: accepted, `converged = false`, coefficients averaged over the last
+//!   `n / 4` rows (2 to 100).
 //! * No early stop (the iteration limit, a timeout, SU2's own stop at its residual floor): the history is classified and
 //!   [`limit_outcome`] decides. A case whose status is `converged`, `unfinished`, `stalled` or `limit_cycle` is *kept*,
 //!   with that status in `done.json`: `converged = true`, coefficients of the last row, when the target was reached, the
@@ -86,9 +86,8 @@
 //!
 //! The runner checks the verdict once a second after `min_iterations` and stops SU2 at `Stalled`, and at `Converged` once
 //! the classification of the history so far is `converged` as well ([`rans_stop`]; it stops at a stall as it is, the case
-//! ends as not converged), after its next periodic output; the case is judged on the history and verdict of that
-//! decision. Without a stop the
-//! verdict is taken at the end. Stalled and limit-cycle cases are listed as unconverged (`status = unconverged` in
+//! ends as not converged); SU2 is asked to finish, and the case is judged on the history and verdict of that decision.
+//! Without a stop the verdict is taken at the end. Stalled and limit-cycle cases are listed as unconverged (`status = unconverged` in
 //! `cfd_cases.csv`). After acceptance the wall y+ of `surface_flow.vtk` is checked: a 95th percentile above 3
 //! (resolved wall) is recorded as a warning in `done.json`.
 //!
@@ -114,12 +113,27 @@
 //! coefficient above 100). A diverged first-order stage is repeated once with the adaptive CFL capped at `4 cfl`
 //! (normally `40 cfl`) and the SA equation at 0.2 of the flow CFL; the second-order stage keeps those settings. A
 //! diverged second-order stage of a cold case is repeated once from the startup solution with the same settings.
-//! Every repeat is recorded as a warning; a second divergence fails the case. SU2 writes nothing when it is
-//! stopped by SIGTERM, so an early stop waits for the next periodic output (every 50 iterations) and one more history
-//! row, at most 105 rows, so that the warm-start solution and the wall `y+` distribution are those of the accepted
-//! state. Failed cases are reported together at the end as `error[IY-F1nn]: aero.cfd: case ... failed: <reason>`;
+//! Every repeat is recorded as a warning; a second divergence fails the case. Failed cases are reported together at the
+//! end as `error[IY-F1nn]: aero.cfd: case ... failed: <reason>`;
 //! a kill by signal 9 adds the memory estimate per case to the reason. Case directories are named
 //! `m0.800_a04.00` (negative angles `a-04.00`, sideslip `_b04.00`, roll cases `_r+0.0100` and `_r-0.0100`).
+//!
+//! # Stopping SU2
+//!
+//! An early stop and the timeout ask SU2 to finish ([`StopAction::Finish`]): SIGTERM goes to the SU2 processes alone (never to
+//! the MPI launcher or the process group) and the runner waits for SU2 to exit by itself. SU2 8.3.0 turns SIGTERM into a
+//! convergence flag; the iteration that follows ends the run, and SU2 writes every output file anew (restart, surface CSV and VTK:
+//! each file is deleted and created again) before it exits. The files are then those of the last history row, and a run that is
+//! killed in the middle of that write leaves a cut file in place of a good one, which is what `mpirun` does to the ranks when it
+//! gets the signal ("Abort is in progress"). The source (`SU2_CFD/src/...` of SU2 8.3.0): the order of an iteration is
+//! `Iterate`, `Monitor` (the history row, flushed: `CFluidIteration.cpp:412`, `COutput.cpp:211`, `:1127`), `Output` (the
+//! periodic files for `Iter > 0` and `Iter % OUTPUT_WRT_FREQ == 0`, `COutput.cpp:2056`) and the next iteration, so a history row
+//! N + 1 exists only after the files of iteration N are closed. If the SU2 processes cannot be found by name below the launcher
+//! the case is not stopped: SU2 runs to its end and the case is judged where the decision was taken (warning `IY-F530`).
+//! Whatever ended SU2, the files it left are checked before anything reads them ([`crate::outputs`]): a restart whose size is not
+//! the one its header gives, a VTK whose counts do not hold, or a CSV with too few rows is an error of the case (`IY-F124`,
+//! `IY-F125`), and a result found on disk with a cut restart file is solved again. The runner terminates a diverged solution with
+//! SIGTERM to the whole group instead (its files are not used).
 //!
 //! # Verification record
 //!
@@ -255,6 +269,32 @@ mod sys {
             libc::kill(-(child.id() as i32), sig);
         }
     }
+
+    /// Sends `sig` to the process `pid` alone, not to its group.
+    pub fn signal(pid: i32, sig: i32) {
+        unsafe {
+            libc::kill(pid, sig);
+        }
+    }
+
+    /// The running processes as `(pid, parent pid, name)`: from `/proc` (Linux), else from `ps` (macOS and other systems
+    /// without it).
+    pub fn process_table() -> Vec<(i32, i32, String)> {
+        let from_proc: Vec<(i32, i32, String)> = std::fs::read_dir("/proc")
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| {
+                        let pid: i32 = e.file_name().to_str()?.parse().ok()?;
+                        super::parse_stat(pid, &std::fs::read_to_string(e.path().join("stat")).ok()?)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !from_proc.is_empty() {
+            return from_proc;
+        }
+        Command::new("ps").args(["-A", "-o", "pid=,ppid=,comm="]).output().map(|o| super::parse_ps(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+    }
 }
 
 #[cfg(not(unix))]
@@ -282,6 +322,12 @@ mod sys {
     pub fn kill_group(child: &Child, _sig: i32) {
         // Not reachable in practice: `run_all` refuses to start. Best effort only.
         let _ = child.id();
+    }
+
+    pub fn signal(_pid: i32, _sig: i32) {}
+
+    pub fn process_table() -> Vec<(i32, i32, String)> {
+        Vec::new()
     }
 }
 
@@ -397,26 +443,96 @@ fn command(setup: &RunSetup, dir: &Path, cfg: &str, log: &str) -> Result<std::pr
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StopAction {
     Continue,
-    /// Stop now (SU2 exits on SIGTERM without writing its output files).
+    /// Stop now, the files do not matter (a diverged solution): SIGTERM to the whole process group.
     Now,
-    /// Stop once SU2 has written its next periodic output (`OUTPUT_WRT_FREQ`): the restart file of a warm start
-    /// and the surface file of the y+ check are then those of the accepted solution. At most this many more rows.
-    AfterOutput(usize),
+    /// Ask SU2 to finish: it completes the iteration it is in, writes its restart and surface files, and exits by itself. The
+    /// files are then those of the last history row, and complete (see [`solve`]).
+    Finish,
 }
 
-/// Files whose rewrite [`StopAction::AfterOutput`] waits for.
-const OUTPUT_FILES: [&str; 2] = ["restart.dat", "surface_flow.vtk"];
+/// How long SU2 is given to finish and exit after it was asked to (the final write of a large case takes some seconds); after
+/// that it is killed and its files are checked like any other.
+const FINISH_GRACE: Duration = Duration::from_secs(300);
 
 /// One SU2 process of a case.
 struct Solve {
-    /// `None`: stopped by the runner (early stop or timeout).
+    /// `None`: the runner asked SU2 to finish (an early stop, the deadline); whether it exited cleanly does not matter, its
+    /// files are checked ([`crate::outputs`]).
     status: Option<std::process::ExitStatus>,
     timed_out: bool,
+    /// An early stop was asked for but the SU2 processes could not be told apart from their MPI launcher, so SU2 was left to run
+    /// to its own end (the decision of the runner stands: the case is judged where it was taken).
+    ran_on: bool,
+}
+
+/// Name of the SU2 executable as the kernel keeps it for a process (the file name of the command).
+fn su2_exe_name(setup: &RunSetup) -> String {
+    setup.tools.su2.path.as_ref().and_then(|p| p.file_name()).map_or_else(|| "SU2_CFD".to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// `comm`, the name the system keeps for a process (Linux: the first 15 characters of the file name; macOS: the path), is the
+/// executable `exe`.
+fn same_executable(comm: &str, exe: &str) -> bool {
+    let comm = Path::new(comm).file_name().map_or(comm, |n| n.to_str().unwrap_or(comm));
+    comm == exe || (comm.len() == 15 && exe.len() > 15 && exe.starts_with(comm))
+}
+
+/// `(pid, parent pid, name)` of a process from the line of `/proc/<pid>/stat`: `pid (name) state ppid ...`; the name may hold spaces
+/// and parentheses.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn parse_stat(pid: i32, stat: &str) -> Option<(i32, i32, String)> {
+    let (open, close) = (stat.find('(')?, stat.rfind(')')?);
+    let ppid = stat.get(close + 1..)?.split_whitespace().nth(1)?.parse().ok()?;
+    Some((pid, ppid, stat.get(open + 1..close)?.to_string()))
+}
+
+/// `(pid, parent pid, command)` of each line of `ps -A -o pid=,ppid=,comm=`.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn parse_ps(text: &str) -> Vec<(i32, i32, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let mut t = l.split_whitespace();
+            let (pid, ppid) = (t.next()?.parse().ok()?, t.next()?.parse().ok()?);
+            Some((pid, ppid, t.collect::<Vec<_>>().join(" ")))
+        })
+        .collect()
+}
+
+/// The pids of the SU2 processes of the run started as `root` (the MPI launcher, or SU2 itself when `single`): the processes below
+/// `root` that are the executable `exe`; for a single process `root` itself when none is found. Never the launcher: a signal to
+/// `mpirun` makes it abort the job, which kills SU2 while it writes its files.
+fn su2_processes(table: &[(i32, i32, String)], root: i32, exe: &str, single: bool) -> Vec<i32> {
+    let mut below = vec![root];
+    let mut k = 0;
+    while k < below.len() {
+        let parent = below[k];
+        below.extend(table.iter().filter(|t| t.1 == parent && !below.contains(&t.0)).map(|t| t.0).collect::<Vec<_>>());
+        k += 1;
+    }
+    let found: Vec<i32> = table.iter().filter(|t| below.contains(&t.0) && same_executable(&t.2, exe)).map(|t| t.0).collect();
+    if !found.is_empty() {
+        found
+    } else if single {
+        vec![root]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Writes `cfg_text` to `dir/cfg`, runs SU2 on it (log `dir/log`) and polls `dir/history` once a second for the
-/// progress and for `stop`, which ends the run gracefully (SU2 writes its restart and surface files on SIGTERM).
-/// Returns `Err` only when cancelled.
+/// progress and for `stop`. Returns `Err` only when cancelled.
+///
+/// **Stopping SU2 early.** SU2 8.3.0 catches SIGTERM (`COutput.cpp:56-59`, installed at `:173`): the handler only sets a flag, which
+/// the convergence check of the next iteration turns into convergence on every rank (`COutput.cpp:971`, then a reduction over
+/// the ranks). The solver then breaks out of its loop and the driver writes *all* output files (`CSinglezoneDriver.cpp:198`,
+/// forced), each by deleting the old file and creating a new one (`CParallelFileWriter.cpp:201-223`), and exits by itself. So
+/// the files of a stopped SU2 are complete when it is let alone for the few seconds that takes, and cut when it is killed in the
+/// middle: `mpirun`, given SIGTERM, aborts the job and kills the ranks a moment later ("Abort is in progress"), and the file it
+/// was rewriting, which replaced a good one, is the cut one. [`StopAction::Finish`] therefore sends SIGTERM to the SU2 processes
+/// alone and waits for SU2 to exit by itself ([`FINISH_GRACE`]); the launcher is never signalled. The order of one iteration (the
+/// history row, flushed, then the periodic files `CFluidIteration.cpp:404-422`: `Iterate`, `Monitor` with
+/// `COutput::SetHistoryOutput`, `Output`) means a history row N + 1 exists only after the files of iteration N are closed. The
+/// files of a stopped run are checked all the same ([`crate::outputs`]) before anything reads them.
 #[allow(clippy::too_many_arguments)]
 fn solve(
     setup: &RunSetup,
@@ -436,10 +552,17 @@ fn solve(
         Ok(c) => Group(c),
         Err(e) => return Ok(Err(format!("[IY-F110] cannot start SU2: {e}"))),
     };
+    let exe = su2_exe_name(setup);
+    // When SU2 was asked to finish, and whether the deadline did it.
+    let mut finishing: Option<Instant> = None;
+    let (mut timed_out, mut ran_on) = (false, false);
+    // Asks SU2 to finish: SIGTERM to its own processes. `false`: they cannot be told apart from the launcher.
+    let finish = |child: &Group| -> bool {
+        let pids = su2_processes(&sys::process_table(), child.0.id() as i32, &exe, setup.ranks <= 1);
+        pids.iter().for_each(|&p| sys::signal(p, sys::SIGTERM));
+        !pids.is_empty()
+    };
     let mut last_poll = Instant::now() - Duration::from_secs(10);
-    // AfterOutput: (time of the decision, rows then, row limit, rows when the new output was first seen)
-    let mut pending: Option<(std::time::SystemTime, usize, usize, Option<usize>)> = None;
-    let written_after = |t: std::time::SystemTime| OUTPUT_FILES.iter().all(|f| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).is_ok_and(|m| m > t));
     loop {
         if CANCEL.load(Ordering::SeqCst) {
             child.kill(sys::SIGTERM);
@@ -449,51 +572,56 @@ fn solve(
             bail!("[IY-F111] interrupted");
         }
         if let Some(st) = child.0.try_wait()? {
-            return Ok(Ok(Solve { status: Some(st), timed_out: false }));
+            return Ok(Ok(Solve { status: finishing.is_none().then_some(st), timed_out, ran_on }));
         }
-        if deadline.is_some_and(|d| Instant::now() > d) {
+        if deadline.is_some_and(|d| Instant::now() > d) && finishing.is_none() {
+            timed_out = true;
+            if finish(&child) {
+                finishing = Some(Instant::now());
+            } else {
+                child.kill(sys::SIGTERM);
+                std::thread::sleep(Duration::from_millis(500));
+                child.kill(sys::SIGKILL);
+                let _ = child.0.wait();
+                return Ok(Ok(Solve { status: None, timed_out, ran_on }));
+            }
+        }
+        if finishing.is_some_and(|t| t.elapsed() > FINISH_GRACE) {
+            // SU2 did not exit in time: killed, and its files checked like any other.
             child.kill(sys::SIGTERM);
             std::thread::sleep(Duration::from_millis(500));
             child.kill(sys::SIGKILL);
             let _ = child.0.wait();
-            return Ok(Ok(Solve { status: None, timed_out: true }));
+            return Ok(Ok(Solve { status: None, timed_out, ran_on }));
         }
         if last_poll.elapsed() >= Duration::from_secs(1) {
             last_poll = Instant::now();
-            // Checked before the history is read: the row count read next then includes the row of the output
-            // iteration (SU2 writes the history row before the output files), so "one more row" is a row SU2 wrote
-            // after finishing the files. Checked after the read, a rewrite that lands in between would be paired with
-            // the stale count, and the stop could come while the files are still being written.
-            let output_seen = matches!(pending, Some((t, _, _, None)) if written_after(t));
             if let Ok(h) = History::read(&dir.join(history)) {
                 if let Some(r) = h.last_residual() {
                     let _ = tx.send(Event::Progress { i, iter: h.last_iteration(), residual: r });
                 }
-                let now = match pending {
-                    None => match stop(&h) {
-                        StopAction::Continue => false,
-                        StopAction::Now => true,
-                        StopAction::AfterOutput(extra) => {
-                            pending = Some((std::time::SystemTime::now(), h.rows.len(), extra, None));
-                            false
+                if finishing.is_none() {
+                    match stop(&h) {
+                        StopAction::Continue => {}
+                        StopAction::Now => {
+                            child.kill(sys::SIGTERM);
+                            let t = Instant::now();
+                            while t.elapsed() < Duration::from_secs(30) && child.0.try_wait()?.is_none() {
+                                std::thread::sleep(Duration::from_millis(100));
+                            }
+                            return Ok(Ok(Solve { status: None, timed_out, ran_on }));
                         }
-                    },
-                    Some((t, rows, extra, seen)) => {
-                        // One more history row after the rewrite was seen: the files are complete.
-                        let done = seen.is_some_and(|r| h.rows.len() > r);
-                        if seen.is_none() && output_seen {
-                            pending = Some((t, rows, extra, Some(h.rows.len())));
+                        // After the decision the rule is asked again only for a divergence; `ran_on` keeps it from asking SU2
+                        // to finish a second time.
+                        StopAction::Finish if !ran_on => {
+                            if finish(&child) {
+                                finishing = Some(Instant::now());
+                            } else {
+                                ran_on = true;
+                            }
                         }
-                        done || h.rows.len() > rows + extra
+                        StopAction::Finish => {}
                     }
-                };
-                if now {
-                    child.kill(sys::SIGTERM);
-                    let t = Instant::now();
-                    while t.elapsed() < Duration::from_secs(30) && child.0.try_wait()?.is_none() {
-                        std::thread::sleep(Duration::from_millis(100));
-                    }
-                    return Ok(Ok(Solve { status: None, timed_out: false }));
                 }
             }
         }
@@ -502,8 +630,8 @@ fn solve(
 }
 
 /// The history a finished run is judged on and its verdict. With an early-stop `decision` (rows of the history then,
-/// the verdict then): the history up to that row and that verdict, so that the rows SU2 runs on until its next periodic
-/// output cannot overturn the decision the runner stopped it on. Without one: the whole history and `judge` of it.
+/// the verdict then): the history up to that row and that verdict, so that the rows SU2 runs on until it has finished cannot
+/// overturn the decision the runner stopped it on. Without one: the whole history and `judge` of it.
 fn judged_at_stop<V>(h: &History, decision: Option<(usize, V)>, judge: impl FnOnce(&History) -> V) -> (History, V) {
     match decision {
         Some((rows, v)) if rows >= 1 && rows <= h.rows.len() => (h.prefix(rows), v),
@@ -799,6 +927,15 @@ pub fn limit_outcome(c: &Classification) -> std::result::Result<(), String> {
     }
 }
 
+/// Warning of a case whose stop decision was taken at row `decided` but whose SU2 processes could not be told apart from their MPI
+/// launcher: SU2 was left to run to its own end (`ended` rows) and the case is judged where the decision was taken.
+fn ran_on_warning(decided: usize, ended: usize) -> String {
+    format!(
+        "[IY-F530] stopped at iteration {decided} by the stop rule, but the SU2 processes could not be found among the children of the MPI launcher to ask them to finish; \
+         SU2 ran on to iteration {ended}. The case is judged at iteration {decided}; its restart and surface files are those of the end of the run"
+    )
+}
+
 /// Warning of a case that is kept after the end of the run without the stop rule being met.
 fn limit_warning(ended: &str, c: &Classification, window: usize) -> String {
     format!(
@@ -998,8 +1135,8 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
     let budget = setup.opt.iterations;
     // Post-run only for the solver; the stop rule asks the same classification (this `Run`) as the one stored.
     let run_of = assessed_run(setup, &spec, ratio, chain_peaks, false);
-    // SU2 runs to a floor far below the target (see `su2cfg`); the runner stops it, after its next periodic output
-    // (the restart file of the warm starts), when ([`euler_stop`])
+    // SU2 runs to a floor far below the target (see `su2cfg`); the runner asks it to finish (it writes the restart file of
+    // the warm starts and exits, see `solve`) when ([`euler_stop`])
     // * the residual reached the target and the coefficient trend has settled ([`History::euler_trend_settled`]), or
     // * practically converged (typical for Euler wake limit cycles): residual down 3 orders, the coefficients flat over
     //   `stable_window` iterations and their trend settled,
@@ -1010,8 +1147,11 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
         EulerStopRule { window: setup.opt.stable_window, min_iterations: setup.opt.min_iterations, minval, kind, length_ratio: ratio, budget, run: &run_of };
     let stop = |h: &History| match euler_stop(h, &rule) {
         Some(reached) => {
-            decision.set(Some((h.rows.len(), reached)));
-            StopAction::AfterOutput(2 * crate::su2cfg::OUTPUT_FREQ + 5)
+            // The first decision stands, also when SU2 cannot be asked to finish and runs on.
+            if decision.get().is_none() {
+                decision.set(Some((h.rows.len(), reached)));
+            }
+            StopAction::Finish
         }
         None => StopAction::Continue,
     };
@@ -1028,6 +1168,10 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
         }
     }
     note_multigrid(setup.opt, &log);
+    // The files SU2 left are those of a write that was finished: a stop that cut one is an error of the case, not data.
+    if let Err(e) = crate::outputs::check_case_outputs(&dir) {
+        return Ok(fail(e));
+    }
     let h = match History::read(&dir.join("history.csv")) {
         Ok(h) if !h.rows.is_empty() => h,
         _ => return Ok(fail(format!("[IY-F113] SU2 produced no history.csv; end of su2.log:\n{}", tail(&log, 8)))),
@@ -1062,6 +1206,9 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
     // is kept is accepted with its coefficients averaged over the last rows.
     let converged = reached && settled && class.status == Status::Converged;
     let mut warnings = Vec::new();
+    if run.ran_on {
+        warnings.push(ran_on_warning(n, full.rows.len()));
+    }
     if !stopped && !settled {
         warnings.push(format!(
             "[IY-F524] the coefficients still trend or oscillate at the end ({} iterations): their range over the last \
@@ -1186,6 +1333,10 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
                 if !dir.join(STARTUP_RESTART).exists() {
                     return Ok(fail(format!("[IY-F116] the first-order startup wrote no {STARTUP_RESTART}")));
                 }
+                // The second-order stage starts from it: a restart that was cut is an error, not a start.
+                if let Err(e) = crate::outputs::check_outputs(&dir, STARTUP_RESTART) {
+                    return Ok(fail(e));
+                }
                 startup = Some(r);
                 startup_was_conservative = conservative;
                 (r, STARTUP_RESTART.to_string())
@@ -1221,8 +1372,9 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             }
             match rans_stop(h, &rule) {
                 Some(v) => {
-                    *decision.borrow_mut() = Some((h.rows.len(), v));
-                    StopAction::AfterOutput(2 * crate::su2cfg::OUTPUT_FREQ + 5)
+                    // The first decision stands, also when SU2 cannot be asked to finish and runs on.
+                    decision.borrow_mut().get_or_insert((h.rows.len(), v));
+                    StopAction::Finish
                 }
                 None => StopAction::Continue,
             }
@@ -1268,6 +1420,10 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             return Ok(fail(msg));
         }
         note_multigrid(opt, &log);
+        // The files SU2 left are those of a write that was finished: a stop that cut one is an error of the case, not data.
+        if let Err(e) = crate::outputs::check_case_outputs(&dir) {
+            return Ok(fail(e));
+        }
         let full = match History::read(&dir.join("history.csv")) {
             Ok(h) if !h.rows.is_empty() => h,
             _ => return Ok(fail(format!("[IY-F113] SU2 produced no history.csv; end of su2.log:\n{}", tail(&log, 8)))),
@@ -1323,6 +1479,9 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             Err(e) => return Ok(fail(e)),
         };
         let mut warnings = notes.clone();
+        if run.ran_on {
+            warnings.push(ran_on_warning(h.rows.len(), full.rows.len()));
+        }
         if let Some(why) = &stalled {
             warnings.push(format!("[IY-F520] unconverged: {why}; coefficients averaged over the last {avg} iterations"));
         } else if limit_cycle {
@@ -1397,7 +1556,15 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
     for i in 0..n {
         // Results stored before the six coefficients existed cannot feed a general table or the roll pair.
         let need6 = cases[i].is_roll() || setup.opt.general_table();
-        if let Some(r) = read_done(&cases[i].dir(&setup.work), &hashes[i]).filter(|r| !need6 || r.coeffs6.is_some()) {
+        let finished = read_done(&cases[i].dir(&setup.work), &hashes[i]).filter(|r| !need6 || r.coeffs6.is_some());
+        // A result whose restart file is still there but cut (a stop that was cut short) is not reused: its warm successors would
+        // read the cut file. The case is solved again.
+        let restart = cases[i].dir(&setup.work).join("restart.dat");
+        let whole = finished.as_ref().is_none() || !restart.exists() || crate::outputs::restart_incomplete(&restart).is_none();
+        if !whole {
+            eprintln!("note: aero.cfd: case {}: its restart.dat is incomplete; the case is solved again", cases[i].dir_name());
+        }
+        if let Some(r) = finished.filter(|_| whole) {
             progress(CfdStage::CaseDone { index: i, total: n, mach: cases[i].mach, alpha: cases[i].alpha_deg, converged: r.converged });
             outcomes[i] = Some(CaseOutcome { spec: cases[i], result: Some(r), error: None, cached: true, warm: false, assessment: Classification::default() });
             state[i] = St::Finished;
@@ -1631,9 +1798,44 @@ mod tests {
         assert_eq!(multigrid_levels_built(two), 2);
     }
 
+    /// Shell functions of both mock solvers: the output files as SU2 8.3 writes them, valid ones (the runner checks them), and
+    /// written in two halves with a pause between, so that a writer that is killed in the middle leaves a cut file.
+    /// `write_files NVAR PAUSE YPLUS ITERATION`: the restart (a binary SU2 restart of two points and NVAR variables: Density
+    /// and, with 2, Nu_Tilde), `surface_flow.csv` and `surface_flow.vtk` (three points, one triangle, Density, and a Y_Plus
+    /// section with YPLUS when given), in the order SU2 writes them; `restart.iter` and the title of the VTK name the iteration.
+    const MOCK_FILES: &str = r#"
+nul() { n=$1; while [ $n -gt 0 ]; do printf '\000'; n=$((n-1)); done; }
+restart_head() {
+  printf '\354\053\010\000'
+  if [ "$1" = 2 ]; then printf '\002\000\000\000'; else printf '\001\000\000\000'; fi
+  printf '\002\000\000\000\000\000\000\000\000\000\000\000'
+  printf Density; nul 26
+  [ "$1" = 2 ] && { printf Nu_Tilde; nul 25; }
+}
+write_files() {
+  rf=${rf:-restart.dat}
+  restart_head $1 > $rf; sleep $2; nul $(( $1 * 16 )) >> $rf; echo $4 > restart.iter
+  printf '"PointID","x","Density"\n0, 0, 1\n1, 0.5, 1\n2, 1, 1\n' > surface_flow.csv
+  printf '# vtk DataFile Version 3.0\nvtk output %s\nASCII\nDATASET UNSTRUCTURED_GRID\nPOINTS 3 double\n0\t0\t0\t5e-1\t0\t0\t1\t0\t0\t\nCELLS 1\t4\n3\t0\t1\t2\t\nCELL_TYPES 1\n5\t\nPOINT_DATA 3\n\nSCALARS Density double 1\nLOOKUP_TABLE default\n' $4 > surface_flow.vtk
+  sleep $2
+  printf '1\t1\t1\t' >> surface_flow.vtk
+  [ -n "$3" ] && printf '\nSCALARS Y_Plus double 1\nLOOKUP_TABLE default\n%s\t%s\t0.1\t' $3 $3 >> surface_flow.vtk
+  case "$mode" in cutrestart) head -c 40 $rf > cut.part; mv cut.part $rf;; cutvtk) head -c 150 surface_flow.vtk > cut.part; mv cut.part surface_flow.vtk;; cutcsv) head -c 30 surface_flow.csv > cut.part; mv cut.part surface_flow.csv;; esac
+}
+"#;
+
+    fn mock(script: &str) -> String {
+        script.replacen("#FILES#", MOCK_FILES, 1)
+    }
+
     /// Mock SU2: parses MACH_NUMBER / AOA / RESTART_SOL from case.cfg, writes a fake history.csv.
     /// MODE (first line of `mode` file next to the script): ok | fail | stall | slow | ewarm (100 rows: a cold start falls from
-    /// -1 to -10.9, a warm start from -4 to -6.5)
+    /// -1 to -10.9, a warm start from -4 to -6.5) | nan | trend | trendlimit | writeslow (as slow, and the final write after a
+    /// SIGTERM takes 2 s) | cutrestart | cutvtk | cutcsv (a file of the end of the run is cut).
+    ///
+    /// The live modes (slow, trend, trendlimit, writeslow) behave like SU2 8.3: the history grows row by row, the files of an
+    /// iteration are written after its history row when the iteration is a positive multiple of OUTPUT_WRT_FREQ, and a SIGTERM
+    /// only sets a flag: the next iteration ends the run after writing every file anew.
     const MOCK: &str = r#"#!/bin/sh
 cfg=$1
 mach=$(grep '^MACH_NUMBER' $cfg | cut -d' ' -f2)
@@ -1643,17 +1845,17 @@ mode=$(cat "$(dirname "$0")/mode")
 echo "$mach $aoa $restart" >> "$(dirname "$0")/calls"
 echo "mock su2 $mode"
 [ "$mode" = fail ] && { echo "boom" >&2; exit 1; }
-case "$mode" in slow|trend|trendlimit) live=1;; *) live=0;; esac
+#FILES#
+case "$mode" in slow|trend|trendlimit|writeslow) live=1;; *) live=0;; esac
 if [ $live = 1 ]; then
-  # Like SU2 8.3: the history grows row by row, the output files are written every OUTPUT_WRT_FREQ iterations,
-  # and SIGTERM ends the run without writing anything.
-  trap 'exit 1' TERM
+  stop=0; trap 'stop=1' TERM
+  pause=0; [ "$mode" = writeslow ] && pause=1
   sol=$(grep '^SOLUTION_FILENAME' $cfg | cut -d' ' -f2)
-  [ -n "$sol" ] && { [ -f "$sol" ] && echo "$mach $aoa $sol $(cat $sol)" || echo "$mach $aoa $sol missing"; } >> "$(dirname "$0")/solutions"
+  [ -n "$sol" ] && { [ -f "$sol" ] && echo "$mach $aoa $sol $(cat $(dirname $sol)/restart.iter)" || echo "$mach $aoa $sol missing"; } >> "$(dirname "$0")/solutions"
   freq=$(grep '^OUTPUT_WRT_FREQ' $cfg | cut -d' ' -f2)
   echo '"Inner_Iter","rms[Rho]","CFx","CFz","CMy"' > history.csv
-  # Rows are written by shell builtins only: the runner's SIGTERM goes to the whole process group, and a child
-  # killed inside a row (e.g. bc) would leave an empty field, which SU2 never writes.
+  # Rows are written by shell builtins only: a child killed inside a row (e.g. bc) would leave an empty field, which SU2 never
+  # writes.
   fz=$(echo "$aoa * 0.05" | bc -l); my=$(echo "0 - $aoa * 0.08" | bc -l)
   iters=$(grep '^ITER' $cfg | cut -d' ' -f2); [ $iters -gt 1000 ] && iters=1000
   i=0
@@ -1669,22 +1871,25 @@ if [ $live = 1 ]; then
       c=$((200000000 + 30000 * d))
       printf '%d,-%d.%02d,0.3,%d.%09d,-0.32\n' $i $((r / 100)) $((r % 100)) $((c / 1000000000)) $((c % 1000000000)) >> history.csv
     fi
-    [ $(( (i + 1) % freq )) -eq 0 ] && { echo "restart $i" > restart.dat; echo "surface $i" > surface_flow.vtk; }
+    [ $i -gt 0 ] && [ $(( i % freq )) -eq 0 ] && write_files 1 0 "" $i
+    [ $stop = 1 ] && { write_files 1 $pause "" $i; exit 0; }
     sleep 0.005
     i=$((i+1))
   done
-  echo "restart end" > restart.dat; echo "surface end" > surface_flow.vtk
+  write_files 1 0 "" $((i - 1))
   exit 0
 fi
 if [ "$mode" = eflip ]; then
-  # converged rows at once (the runner decides to stop), then rows that would fail the acceptance on their own
+  # converged rows at once (the runner decides to stop), then rows that would fail the acceptance on their own: SU2 goes on
+  # until it is sent SIGTERM (6 s at most), writes the rows of the iterations it still runs, and ends
+  stop=0; trap 'stop=1' TERM
   echo '"Inner_Iter","rms[Rho]","CFx","CFz","CMy"' > history.part
   i=0
   while [ $i -lt 80 ]; do echo "$i,-$((10 + i / 10)).$((i % 10)),0.3,0.2,-0.32" >> history.part; i=$((i+1)); done
   mv history.part history.csv
-  sleep 3
+  t=0; while [ $stop = 0 ] && [ $t -lt 60 ]; do sleep 0.1; t=$((t+1)); done
   while [ $i -lt 100 ]; do echo "$i,-3.0,0.3,0.$((2 + 3 * (i % 2))),-0.32" >> history.csv; i=$((i+1)); done
-  echo restart > restart.dat
+  write_files 1 0 "" 99
   exit 0
 fi
 n=100; case $mode in stall|unstable) n=30;; esac
@@ -1704,7 +1909,7 @@ awk -v mode="$mode" -v aoa="$aoa" -v restart="$restart" -v n="$n" 'BEGIN {
     printf "%d,%s,0.3,%.12g,%.12g\n", i, rs, fz, my
   }
 }' > history.part
-echo restart > restart.dat
+write_files 1 0 "" $((n - 1))
 # published at once, so that the early-stop poll never judges a part of it
 mv history.part history.csv
 exit 0
@@ -1725,7 +1930,7 @@ exit 0
         let dir = TempDir::new(&format!("runner_{name}"));
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("su2_mock.sh");
-        std::fs::write(&script, MOCK).unwrap();
+        std::fs::write(&script, mock(MOCK)).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(dir.join("mode"), mode).unwrap();
         std::fs::write(dir.join("mesh.su2"), "x").unwrap();
@@ -2083,14 +2288,17 @@ exit 0
     const MOCK_RANS: &str = r#"#!/bin/sh
 cfg=$1
 rf=$(grep '^RESTART_FILENAME' $cfg | cut -d' ' -f2)
-# Like SU2 8.3: SIGTERM ends the run without writing any output.
-trap 'exit 1' TERM
+mode=$(cat "$(dirname "$0")/mode")
+#FILES#
+# SIGTERM: the runner ends a diverged run with it (the run ends at once). The slow mode behaves like SU2 8.3: a flag, and the
+# next iteration ends the run after writing every file anew.
+stop=0
+if [ "$mode" = slow ] || [ "$mode" = flip ]; then trap 'stop=1' TERM; else trap 'exit 1' TERM; fi
 freq=$(grep '^OUTPUT_WRT_FREQ' $cfg | cut -d' ' -f2)
 mach=$(grep '^MACH_NUMBER' $cfg | cut -d' ' -f2)
 aoa=$(grep '^AOA' $cfg | cut -d' ' -f2)
 sol=$(grep '^SOLUTION_FILENAME' $cfg | cut -d' ' -f2)
 conv=$(grep '^CONV_FILENAME' $cfg | cut -d' ' -f2)
-mode=$(cat "$(dirname "$0")/mode")
 echo "$mach $aoa $conv ${sol:-none}" >> "$(dirname "$0")/calls"
 case "$sol" in ../*) warm=1;; *) warm=0;; esac
 cons=0; grep -q '^CFL_ADAPT_PARAM=.*, 20.0 )' $cfg && cons=1
@@ -2140,7 +2348,8 @@ while [ $i -lt $n ]; do
   fi
   if [ "$mode" = slow ] && [ "$conv" = history ]; then
     # periodic output (OUTPUT_WRT_FREQ) after the history row of the iteration, then the next iteration
-    [ $(( (i + 1) % freq )) -eq 0 ] && { printf "Density Nu_Tilde restart %s" $i > $rf; printf '# vtk %s\n' $i > surface_flow.vtk; }
+    [ $i -gt 0 ] && [ $(( i % freq )) -eq 0 ] && write_files 2 0 1.0 $i
+    [ $stop = 1 ] && { write_files 2 0 1.0 $i; exit 0; }
     sleep 0.02
   fi
   i=$((i+1))
@@ -2148,12 +2357,11 @@ done
 if [ "$mode" = flip ] && [ "$conv" = history ] && [ $warm = 0 ]; then
   # converged rows at once (the runner decides to stop), then rows that would be rejected on their own
   mv $hf $conv.csv; hf=$conv.csv
-  sleep 3
+  t=0; while [ $stop = 0 ] && [ $t -lt 60 ]; do sleep 0.1; t=$((t+1)); done
   while [ $i -lt 70 ]; do echo "$i,$r,$nu,0.3$((5 * (i % 2))),$fz,$my" >> $hf; i=$((i+1)); done
 fi
-printf 'Density Nu_Tilde restart' > $rf
 yp=1.0; [ "$mode" = thick ] && yp=4.0
-printf '# vtk DataFile Version 3.0\nvtk output\nASCII\nDATASET UNSTRUCTURED_GRID\nPOINTS 3 double\n0 0 0 0.5 0 0\n1 0 0\nPOINT_DATA 3\nSCALARS Y_Plus double 1\nLOOKUP_TABLE default\n%s %s 0.1\n' $yp $yp > surface_flow.vtk
+write_files 2 0 $yp $((i - 1))
 [ "$hf" != "$conv.csv" ] && mv $hf $conv.csv
 exit 0
 "#;
@@ -2161,7 +2369,7 @@ exit 0
     fn env_rans(name: &str, mode: &str) -> Env {
         let mut e = env(name, mode);
         let script = e.dir.join("su2_mock_rans.sh");
-        std::fs::write(&script, MOCK_RANS).unwrap();
+        std::fs::write(&script, mock(MOCK_RANS)).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         e.tools = tools_with(&script);
         e.opt = CfdOptions { min_iterations: 20, stable_window: 10, iterations: 100, ..CfdOptions { model: FlowModel::Rans, ..e.opt.clone() } };
@@ -2841,8 +3049,190 @@ exit 0
         assert!(matches!(&v, RansVerdict::Stalled(m) if m.contains("residual stalled 2.3 orders")), "{v:?}");
     }
 
+    /// The iteration a mock writes into the title of the surface file of a case directory.
+    fn written_iteration(dir: &Path) -> usize {
+        let vtk = std::fs::read_to_string(dir.join("surface_flow.vtk")).unwrap();
+        vtk.lines().nth(1).unwrap().rsplit(' ').next().unwrap().parse().unwrap()
+    }
+
+    /// Mock `mpirun`: runs the program after its own options (`-n N --oversubscribe --bind-to none`) as a child (`PROGRAM` of the
+    /// first line of the file `program` next to it, else the one it was given), and on SIGTERM aborts the job like Open MPI
+    /// does: it says so, and kills the child a moment later.
+    const MOCK_MPIRUN: &str = r#"#!/bin/sh
+shift 5
+prog=$1
+[ -f "$(dirname "$0")/program" ] && prog="$(dirname "$0")/$(cat "$(dirname "$0")/program")"
+shift
+"$prog" "$@" &
+child=$!
+trap 'echo "Abort is in progress...hit ctrl-c again to forcibly terminate"; sleep 0.3; kill -9 $child; exit 143' TERM
+wait $child
+exit $?
+"#;
+
+    /// The environment of a run on two ranks behind the mock `mpirun`.
+    fn env_two_ranks(name: &str, mode: &str) -> Env {
+        let mut e = env(name, mode);
+        let mpirun = e.dir.join("mpirun");
+        std::fs::write(&mpirun, MOCK_MPIRUN).unwrap();
+        std::fs::set_permissions(&mpirun, std::fs::Permissions::from_mode(0o755)).unwrap();
+        e.tools.mpi.path = Some(mpirun);
+        e.opt.ranks_per_case = 2;
+        e.opt.machs = vec![0.5];
+        e.opt.alphas_deg = vec![0.0, 4.0];
+        e.opt.iterations = 1000;
+        e.opt.convergence = 1e-30;
+        e
+    }
+
     #[test]
-    fn rans_early_stop_waits_for_the_periodic_output() {
+    fn behind_an_mpi_launcher_su2_is_asked_to_finish_and_not_aborted_with_its_files_half_written() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // The final write of the mock takes 2 s (each of the restart and the surface file in two halves with a pause of 1 s).
+        // `mpirun` kills its child 0.3 s after a SIGTERM it receives: signalled, it leaves the half-written restart behind. The
+        // runner signals the SU2 process alone, which finishes its files and exits, and `mpirun` returns its status.
+        let e = env_two_ranks("mpi_finish", "writeslow");
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        for o in &out {
+            let r = o.result.as_ref().unwrap_or_else(|| panic!("{:?}", o.error));
+            assert!(r.convergence.status == Status::Converged && !r.warnings.iter().any(|w| w.contains("IY-F530")), "{r:?}");
+            let dir = o.spec.dir(&e.dir.join("work"));
+            assert_eq!(crate::outputs::check_case_outputs(&dir), Ok(()));
+            assert_eq!(written_iteration(&dir) + 1, History::read(&dir.join("history.csv")).unwrap().rows.len());
+        }
+        // (the log of the launcher has no abort)
+        assert!(!std::fs::read_to_string(out[0].spec.dir(&e.dir.join("work")).join("su2.log")).unwrap().contains("Abort is in progress"));
+    }
+
+    #[test]
+    fn su2_that_cannot_be_told_apart_from_its_launcher_runs_to_its_end_and_the_case_is_judged_where_it_was_decided() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // The launcher runs a copy of the mock under another name: no process below it has the name of the SU2 executable, so
+        // none can be asked to finish (a signal to the launcher would abort the job). SU2 runs on to its end; the case is judged
+        // at the row of the decision, with a warning.
+        let e = env_two_ranks("mpi_ran_on", "trend");
+        std::fs::copy(e.dir.join("su2_mock.sh"), e.dir.join("su2_other_name.sh")).unwrap();
+        std::fs::set_permissions(e.dir.join("su2_other_name.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(e.dir.join("program"), "su2_other_name.sh").unwrap();
+        let mut e = e;
+        e.opt.alphas_deg = vec![0.0];
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
+        assert_eq!(r.iterations, 1000, "SU2 ran to the end of its history: {r:?}");
+        assert!(r.convergence.rows_judged < 1000 && r.convergence.status == Status::Converged, "{} rows judged", r.convergence.rows_judged);
+        assert!(r.warnings.iter().any(|w| w.starts_with("[IY-F530]") && w.contains("ran on to iteration 1000")), "{:?}", r.warnings);
+        assert_eq!(crate::outputs::check_case_outputs(&out[0].spec.dir(&e.dir.join("work"))), Ok(()));
+    }
+
+    #[test]
+    fn a_file_that_was_cut_is_an_error_of_the_case_and_not_data() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        for (mode, code, file) in
+            [("cutrestart", "IY-F124", "restart.dat"), ("cutvtk", "IY-F125", "surface_flow.vtk"), ("cutcsv", "IY-F125", "surface_flow.csv")]
+        {
+            let e = env(&format!("cut_{mode}"), mode);
+            let out = run_all(&e.setup(), &|_| {}).unwrap();
+            assert!(out.iter().all(|o| o.result.is_none()), "{mode}");
+            let msg = out[0].error.as_ref().unwrap();
+            assert!(msg.starts_with(&format!("[{code}] {file} is incomplete")), "{mode}: {msg}");
+            // no result, so the table builder bridges it; the record says why
+            let rec = crate::case::read_failed(&out[0].spec.dir(&e.dir.join("work"))).unwrap();
+            assert!(rec.error.starts_with(&format!("[{code}]")), "{mode}: {}", rec.error);
+            assert!(failure_summary(&out)[0].starts_with(&format!("error[{code}]: aero.cfd: case")), "{mode}");
+        }
+        // The same run with whole files: all converged.
+        let e = env("cut_none", "ok");
+        assert!(run_all(&e.setup(), &|_| {}).unwrap().iter().all(|o| o.result.is_some()));
+    }
+
+    #[test]
+    fn a_finished_case_whose_restart_file_is_cut_is_solved_again_and_not_reused() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut e = env("cut_cached", "ok");
+        e.opt.machs = vec![0.5];
+        e.opt.alphas_deg = vec![0.0, 4.0];
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        assert!(out.iter().all(|o| o.result.is_some()) && e.calls().len() == 2);
+        // A run that was interrupted leaves a result and a restart file that was cut (written by a run of an earlier version).
+        let dir = out[0].spec.dir(&e.dir.join("work"));
+        let whole = restart_file_of_mock();
+        std::fs::write(dir.join("restart.dat"), &whole[..whole.len() - 5]).unwrap();
+        let again = run_all(&e.setup(), &|_| {}).unwrap();
+        assert!(!again[0].cached && again[1].cached, "the case with the cut restart is solved again, the other is reused");
+        assert_eq!(e.calls().len(), 3);
+        // A whole restart file does not make a case run again.
+        std::fs::write(dir.join("restart.dat"), &whole).unwrap();
+        assert!(run_all(&e.setup(), &|_| {}).unwrap().iter().all(|o| o.cached) && e.calls().len() == 3);
+    }
+
+    /// The restart file the mocks write (one variable, two points).
+    fn restart_file_of_mock() -> Vec<u8> {
+        let mut b = Vec::new();
+        for v in [crate::outputs::RESTART_MAGIC, 1, 2, 0, 0] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        let mut name = b"Density".to_vec();
+        name.resize(33, 0);
+        b.extend(name);
+        b.extend([0u8; 16]);
+        b
+    }
+
+    #[test]
+    fn the_deadline_asks_su2_to_finish_too_and_the_case_keeps_whole_files() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // 0.6 s of the 6 s the mock needs; its SIGTERM handling is the one of an early stop. The case ends at the timeout, is
+        // classified, and is kept; its files are whole.
+        let mut e = env("timeout_finish", "trendlimit");
+        e.opt.machs = vec![0.5];
+        e.opt.alphas_deg = vec![0.0];
+        e.opt.iterations = 1000;
+        e.opt.convergence = 1e-30;
+        e.opt.timeout_minutes = 0.01;
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
+        assert!(!r.converged && r.iterations < 1000, "{r:?}");
+        assert!(r.warnings.iter().any(|w| w.starts_with("[IY-F529]") && w.contains("(timeout)")), "{:?}", r.warnings);
+        let dir = out[0].spec.dir(&e.dir.join("work"));
+        assert_eq!(crate::outputs::check_case_outputs(&dir), Ok(()));
+        assert_eq!(written_iteration(&dir) + 1, History::read(&dir.join("history.csv")).unwrap().rows.len());
+    }
+
+    #[test]
+    fn the_su2_processes_of_a_run_are_found_by_name_below_the_launcher_and_the_launcher_is_never_one_of_them() {
+        // (pid, parent, name)
+        let table: Vec<(i32, i32, String)> =
+            [(1, 0, "systemd"), (100, 1, "bash"), (200, 100, "mpirun"), (201, 200, "SU2_CFD"), (202, 200, "SU2_CFD"), (203, 201, "sleep"), (300, 1, "SU2_CFD")]
+                .iter()
+                .map(|(p, q, n)| (*p, *q, n.to_string()))
+                .collect();
+        // the ranks below mpirun; the SU2_CFD of another job is not one of them
+        assert_eq!(su2_processes(&table, 200, "SU2_CFD", false), vec![201, 202]);
+        // a single process is SU2 itself, found by name or, if no name matches, taken as it is
+        assert_eq!(su2_processes(&table, 300, "SU2_CFD", true), vec![300]);
+        assert_eq!(su2_processes(&table, 100, "other", true), vec![100]);
+        // behind a launcher without a match nothing is signalled
+        assert_eq!(su2_processes(&table, 200, "other", false), Vec::<i32>::new());
+        assert_eq!(su2_processes(&[], 200, "SU2_CFD", false), Vec::<i32>::new());
+        // names as the system keeps them: Linux truncates to 15 characters, macOS gives the path
+        assert!(same_executable("SU2_CFD", "SU2_CFD") && same_executable("/opt/su2/bin/SU2_CFD", "SU2_CFD"));
+        assert!(same_executable("SU2_CFD_really_", "SU2_CFD_really_long_name") && !same_executable("SU2_CFD_really", "SU2_CFD_really_long_name"));
+        assert!(!same_executable("SU2_DEF", "SU2_CFD") && !same_executable("mpirun", "SU2_CFD"));
+        // the lines of /proc/<pid>/stat and of ps
+        assert_eq!(parse_stat(201, "201 (SU2_CFD) S 200 200 100 0 -1 4194304 1 0"), Some((201, 200, "SU2_CFD".to_string())));
+        assert_eq!(parse_stat(7, "7 (a (b) c) R 6 1 1 0 -1 0"), Some((7, 6, "a (b) c".to_string())));
+        assert_eq!(parse_stat(7, "garbage"), None);
+        assert_eq!(
+            parse_ps("  201   200 /opt/su2/bin/SU2_CFD\n  1 0 launchd\nbad line\n"),
+            vec![(201, 200, "/opt/su2/bin/SU2_CFD".to_string()), (1, 0, "launchd".to_string())]
+        );
+        // the process table of the system lists this process under its parent
+        let me = std::process::id() as i32;
+        assert!(sys::process_table().iter().any(|t| t.0 == me), "this process is in the table");
+    }
+
+    #[test]
+    fn rans_early_stop_asks_su2_to_finish_and_ends_with_the_files_of_its_last_row() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let mut e = env_rans("rans_slow", "slow");
         e.opt.machs = vec![0.5];
@@ -2851,19 +3241,19 @@ exit 0
         let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
         assert!(r.converged);
         let dir = out[0].spec.dir(&e.dir.join("work"));
-        // Stopped early (400 rows available) but only after a periodic output following the decision: the output
-        // files are those written at a multiple of OUTPUT_WRT_FREQ = 50 iterations, at or after the stop decision.
+        // Stopped early (400 rows available). SU2 8.3 ends a run it is sent SIGTERM in by writing every file anew after the next
+        // iteration, and exiting: the files are those of its last history row, whole (the case would have failed on them
+        // otherwise), and the case is judged at the row of the decision, before them.
         let rows = History::read(&dir.join("history.csv")).unwrap().rows.len();
         assert!(rows < 400, "{rows}");
-        // (restart.dat itself is removed once no case needs it; the surface file is written with it.)
-        let vtk = std::fs::read_to_string(dir.join("surface_flow.vtk")).unwrap();
-        let written: usize = vtk.trim().rsplit(' ').next().unwrap().parse().unwrap();
-        assert_eq!((written + 1) % crate::su2cfg::OUTPUT_FREQ, 0);
-        assert!(written >= e.opt.min_iterations && rows > written + 1, "written {written}, rows {rows}");
+        let written = written_iteration(&dir);
+        assert_eq!(written + 1, rows, "the surface file is of the last row");
+        assert!(r.convergence.rows_judged > e.opt.min_iterations && r.convergence.rows_judged < rows, "{} judged of {rows}", r.convergence.rows_judged);
+        assert_eq!(crate::outputs::check_case_outputs(&dir), Ok(()));
     }
 
     #[test]
-    fn euler_early_stop_keeps_the_restart_file_for_the_warm_successor() {
+    fn euler_early_stop_hands_the_restart_file_of_the_last_row_to_the_warm_successor() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let mut e = env("euler_slow", "slow");
         e.opt.machs = vec![0.5];
@@ -2873,19 +3263,26 @@ exit 0
         let out = run_all(&e.setup(), &|_| {}).unwrap();
         for o in &out {
             let r = o.result.as_ref().unwrap_or_else(|| panic!("{:?}", o.error));
-            assert!(!r.converged && r.iterations < 1000, "{r:?}");
+            assert!(!r.converged && r.iterations < 1000 && r.convergence.status == Status::Converged, "{r:?}");
         }
-        // The successor started from the restart file the predecessor wrote at its last periodic output (a
-        // multiple of OUTPUT_WRT_FREQ = 50 iterations, after the stop decision at 150 iterations or later).
+        assert_converged_means_classified(&out);
+        // The successor started from the restart file of the last history row of the predecessor, which SU2 wrote on its way out
+        // (the whole file: the successor's case is what reads it).
         let sols = std::fs::read_to_string(e.dir.join("solutions")).unwrap();
         let line = sols.lines().find(|l| l.starts_with("0.500000 4.000000 ")).unwrap_or_else(|| panic!("{sols}"));
-        assert!(line.contains(" ../m0.500_a00.00/restart.dat restart "), "{line}");
+        assert!(line.contains(" ../m0.500_a00.00/restart.dat "), "{line}");
         let it: usize = line.rsplit(' ').next().unwrap().parse().unwrap();
-        assert!((it + 1).is_multiple_of(crate::su2cfg::OUTPUT_FREQ) && it >= 149, "{line}");
+        let first = &out[0];
+        let rows = History::read(&first.spec.dir(&e.dir.join("work")).join("history.csv")).unwrap().rows.len();
+        assert_eq!(it + 1, rows, "{line}");
+        assert!(first.result.as_ref().unwrap().convergence.rows_judged < rows);
         assert!(out[1].warm);
-        // The early-stopped case keeps its surface file of the same iteration.
-        let vtk = std::fs::read_to_string(out[1].spec.dir(&e.dir.join("work")).join("surface_flow.vtk")).unwrap();
-        assert!(vtk.starts_with("surface "), "{vtk}");
+        // Each early-stopped case keeps the surface file of its last row.
+        for o in &out {
+            let dir = o.spec.dir(&e.dir.join("work"));
+            assert_eq!(written_iteration(&dir) + 1, History::read(&dir.join("history.csv")).unwrap().rows.len());
+            assert_eq!(crate::outputs::check_case_outputs(&dir), Ok(()));
+        }
     }
 
     #[test]

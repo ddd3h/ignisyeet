@@ -23,6 +23,7 @@ pub mod gci;
 pub mod general;
 pub mod history;
 pub mod mesh;
+pub mod outputs;
 pub mod quality;
 pub mod runner;
 pub mod size_bands;

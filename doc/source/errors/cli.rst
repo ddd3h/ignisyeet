@@ -873,7 +873,7 @@ IY-O061
     不確かさの表の三つの列（``cn_rel``、``ca_rel``、``xcp_abs``）がすべて求まらなかったマッハ数がある（終了コード 3）。そのマッハ数は表に行を持たない。どのマッハ数でも求まらなかったときは、ファイルを書かない（すでにあるファイルはそのまま残る）。
 
 主な原因
-    格子収束指標を求められない量がある。たとえば ``cna``、``ca_cfd``、``xcp`` の収束の条件（G4）や漸近範囲（G7）が満たされていない。
+    3 段の GCI も最小二乗の不確かさも求められない量がある。たとえば ``cna``、``ca_cfd``、``xcp`` の収束の条件（G4）や漸近範囲（G7）が満たされず、段が 3 つしかなくて最小二乗の不確かさがない。
 
 対処
     画面に出るマッハ数ごとの理由（どの列の、どの量が、どの条件で求まらなかったか）を読み、``cfd-gci`` の結果を直す（:ref:`IY-O048`）。値を作り直せないときは、行を手で書き足す。表にないマッハ数の標準偏差は、近い行の値から補間され、端の外では端の値になる。
@@ -2096,10 +2096,10 @@ IY-O562
 
 メッセージ::
 
-    warning[IY-O562] Mach <mach>: <column> = <value> from <quantity>, its reported GCI is <percent> % of the value <value>, so the relative uncertainty is not resolved there; the row keeps this value, edit it if it is not what you want
+    warning[IY-O562] Mach <mach>: <column> = <value> from <quantity>, its reported uncertainty is <percent> % of the value <value>, so the relative uncertainty is not resolved there; the row keeps this value, edit it if it is not what you want
 
 意味
-    ``cfd-uncertainty`` が書く行の ``cn_rel`` か ``ca_rel`` が、相対では意味を持たない値の GCI から作られた。報告された GCI が値の 100 % を超えている（``cfd-gci`` が ``not resolved`` と記した量を含む）か、値そのものが 0 に近い（絶対値が 0.001 未満）。相対の標準偏差は値で割って求めるので、値が小さいと極端に大きくなる。値は書き換えず、そのまま行に書く。終了コードには影響しない。
+    ``cfd-uncertainty`` が書く行の ``cn_rel`` か ``ca_rel`` が、相対では意味を持たない値の不確かさから作られた。報告された不確かさ（3 段の GCI か最小二乗の不確かさ）が値の 100 % を超えている（``cfd-gci`` が ``not resolved`` と記した量を含む）か、値そのものが 0 に近い（絶対値が 0.001 未満）。相対の標準偏差は値で割って求めるので、値が小さいと極端に大きくなる。値は書き換えず、そのまま行に書く。終了コードには影響しない。
 
 主な原因
     軸力 ``ca_cfd`` が 0 に近い亜音速の Euler の解。離散化の誤差が値そのものより大きい量。
@@ -2109,3 +2109,26 @@ IY-O562
 
 関連
     :ref:`sec-cfd-uncertainty`
+
+.. _IY-O563:
+
+IY-O563
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O563] Mach <mach>: <column> from <quantity> rests on a poor least-squares fit, sigma of the fit not below the mean change between the levels (the uncertainty is <factor> times the error estimate and the scatter, in place of the factor of safety); the row is written, check the fit in the cfd-gci result
+
+意味
+    ``cfd-uncertainty`` が書く行の列が、当てはめの悪い最小二乗の不確かさから作られた。当てはめの標準偏差が段の間の平均の変化以上で（``poor_fit``）、不確かさは安全係数の代わりに :math:`3\sigma/\Delta_\phi` 倍で大きくしてある。行はその値のまま書く。終了コードには影響しない。
+
+主な原因
+    段の値のばらつきが大きく、誤差の式が列を表していない。
+
+対処
+    ``cfd-gci`` の結果（JSON の ``least_squares``）で当てはめを確かめる。段を作り直してばらつきを減らすか、その行の値を手で見直す。
+
+関連
+    :ref:`sec-cfd-uncertainty`、:ref:`sec-cfd-gci-ls`

@@ -41,7 +41,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - ``cfd-gci <dir> <dir> <dir>... [--out FILE] [--json FILE]``
      - ``size_factor`` だけが違う 3 つ以上の CFD の出力先から、格子収束指標（GCI）を求める。適用の条件（G1 から G7）が満たされた量だけ求め、満たされなければ、その条件を示す。4 つ以上では、すべての段に誤差の式を当てはめる最小二乗の不確かさ（:ref:`sec-cfd-gci-ls`）も求める。表を画面に出し、``--out`` で CSV、``--json`` で JSON に書く。どちらの見積もりも求められない量があると終了ステータス 3 で終わる（:ref:`sec-cfd-gci`）。
    * - ``cfd-uncertainty <gci.json> --out FILE``
-     - ``cfd-gci --json`` の結果から、落下分散で使う不確かさの表 ``aero_uncertainty.csv`` を書く。マッハ数ごとに、法線力の傾き ``cna``、軸力 ``ca_cfd``、圧力中心 ``xcp`` の GCI を標準偏差にする。三つがそろわないマッハ数は行を持たず、終了ステータス 3 で終わる（:ref:`sec-cfd-uncertainty`）。
+     - ``cfd-gci --json`` の結果から、落下分散で使う不確かさの表 ``aero_uncertainty.csv`` を書く。マッハ数ごとに、法線力の傾き ``cna``、軸力 ``ca_cfd``、圧力中心 ``xcp`` の不確かさ（3 段の GCI と最小二乗の不確かさの大きいほう）から標準偏差を求める。三つがそろわないマッハ数は行を持たず、終了ステータス 3 で終わる（:ref:`sec-cfd-uncertainty`）。
    * - ``sample-stl <path>``
      - 付属のサンプル機体の STL（mm 単位、ノーズ +z 向き）を ``<path>`` に書く。
 

@@ -6,12 +6,14 @@
 //!   `dispersion_summary.json` ([`json`]).
 //! * `ignisyeet cfd-uncertainty GCI.json --out FILE` writes it from the `--json` output of `cfd-gci` ([`convert`], [`run`]).
 //!
-//! # From a grid convergence index to a standard deviation
+//! # From an uncertainty of `cfd-gci` to a standard deviation
 //!
-//! The reported GCI of `cfd-gci` is an expanded uncertainty of the discretisation error: the conservative rule of
-//! Oberkampf and Roy reads it as a bound for about 95 % of the cases (the factor of safety is 3 where the observed order is
-//! not close to the formal order, 1.25 where it is). A 95 % interval of a normal distribution is two standard deviations
-//! wide on each side, so the standard deviation is `GCI / 2` ([`COVERAGE_FACTOR`]), whatever the factor of safety of the row.
+//! `cfd-gci` gives every quantity one uncertainty `U` of its finest level (`preferred_uncertainty` in the JSON): the larger of
+//! the reported GCI of the three finest levels (the conservative rule of Oberkampf and Roy) and, with four or more levels, the
+//! least-squares uncertainty of Eca and Hoekstra; where only one is computed, that one. `U` is an expanded uncertainty (about
+//! 95 %, a bound of two standard deviations) that was made with a factor of safety `Fs`, which the result records (3, or 1.25
+//! for a well-behaved sequence). The standard deviation is half of the uncertainty of the factor 3, scaled to the factor that was
+//! used ([`standard_deviation`]): `U / 2` for `Fs = 3` and `U / 1.25 / 2` for `Fs = 1.25`.
 //! The iterative uncertainty of the finest level, where `cfd-gci` has it, is added in quadrature: the two are magnitudes
 //! of independent errors.
 //!
@@ -20,12 +22,13 @@
 //! * `cn_rel` from `cna` (the normal-force slope at zero incidence; relative);
 //! * `ca_rel` from `ca_cfd` (the axial force the table takes from CFD, one quantity per computed angle; relative);
 //! * `xcp_abs` from `xcp_alpha0` and `xcp` (the centre of pressure at zero incidence and per computed angle; absolute, in
-//!   metres, `GCI x |f|`).
+//!   metres).
 //!
-//! Where several quantities of a family are computed at a Mach number, the largest standard deviation is taken (an envelope
-//! over the computed angles). Only quantities that passed their gates give a value; a Mach number where one of the three
-//! families has none gets no row, and nothing is made up for it. Of a study of four or more levels, the finest triplet of
-//! levels is used (the one that starts at the finest level, which the table takes its values from).
+//! Where several quantities of a family have an uncertainty at a Mach number, the largest standard deviation is taken (an
+//! envelope over the computed angles). A quantity that has neither a GCI nor a least-squares uncertainty (a gate failed) gives
+//! nothing; a Mach number where one of the three families has none gets no row, and nothing is made up for it. The rows are the
+//! ones based on the finest level: of a study of four or more levels, the finest triplet (the one that starts at the finest
+//! level, which the table takes its values from; the least-squares uncertainty is that of the finest level too).
 
 use crate::config::{self, Config};
 use aero::uncertainty::{AeroUncertainty, Row, FILE_NAME};
@@ -33,8 +36,12 @@ use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-/// The coverage factor that turns the reported GCI (an expanded uncertainty, about 95 %) into a standard deviation.
+/// The coverage factor that turns the reported uncertainty of the factor of safety 3 (an expanded uncertainty, about 95 %) into
+/// a standard deviation.
 pub const COVERAGE_FACTOR: f64 = 2.0;
+
+/// The factor of safety of a well-behaved sequence (observed order close to the formal one); the other one is 3.
+const FS_WELL_BEHAVED: f64 = 1.25;
 
 /// A reported GCI above this fraction of the value is not a resolved relative uncertainty.
 const UNRESOLVED_GCI: f64 = 1.0;
@@ -188,10 +195,12 @@ impl Family {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FamilyValue {
     pub sigma: f64,
-    /// Quantities that were computed at this Mach number (the value is the largest of them).
-    pub computed: usize,
-    /// The factor of safety of the GCI of the row the value comes from, when the result records it.
+    /// Quantities that gave a value at this Mach number (the value is the largest of them).
+    pub used: usize,
+    /// The factor of safety of the uncertainty of the row the value comes from, when the result records it.
     pub fs: Option<f64>,
+    /// The row's uncertainty is the least-squares estimate (not the GCI of the finest triplet).
+    pub least_squares: bool,
     pub triplet: String,
 }
 
@@ -208,7 +217,8 @@ pub struct Missing {
 pub struct Conversion {
     pub rows: Vec<Row>,
     pub missing: Vec<Missing>,
-    /// Rows whose relative standard deviation rests on an unresolved relative GCI or on a value near zero (`IY-O562`).
+    /// Rows whose relative standard deviation rests on an unresolved relative uncertainty or on a value near zero
+    /// (`IY-O562`) and rows that rest on a poor least-squares fit (`IY-O563`).
     pub warnings: Vec<String>,
     /// Mach numbers in the result with at least one quantity of the three families.
     pub machs: usize,
@@ -226,35 +236,102 @@ fn short_reason(result: &str) -> String {
     }
 }
 
-/// The standard deviation of a computed row, or None when the row does not hold the numbers.
-fn row_sigma(r: &Value, family: Family) -> Option<(f64, Option<f64>)> {
-    let f1 = r.get("values").and_then(Value::as_array).and_then(|v| v.first()).and_then(Value::as_f64).filter(|x| x.is_finite())?;
-    let gci = f64_of(r, "gci_fine")?;
-    let iter = r.get("iterative_uncertainty").and_then(Value::as_array).and_then(|v| v.first()).and_then(Value::as_f64).filter(|x| x.is_finite() && *x >= 0.0);
-    let (disc, iter) = match family {
-        Family::Xcp => (f64_of(r, "gci_fine_abs").unwrap_or(gci * f1.abs()) / COVERAGE_FACTOR, iter.unwrap_or(0.0)),
-        _ if f1 == 0.0 => return None,
-        _ => (gci / COVERAGE_FACTOR, iter.map_or(0.0, |u| u / f1.abs())),
-    };
-    let sigma = disc.hypot(iter);
-    // The factor of safety of the basis whose GCI is the reported one (the larger of the two).
-    let fs = ["nominal", "measured"]
-        .iter()
-        .filter_map(|b| r.get(*b))
-        .filter_map(|b| Some((f64_of(b, "gci_fine")?, f64_of(b, "fs")?)))
-        .max_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|x| x.1);
-    (sigma.is_finite() && sigma >= 0.0).then_some((sigma, fs))
+/// The standard deviation that goes with an expanded uncertainty `u` of the finest level computed with the factor of safety `fs`:
+/// `u / 2` for the factor 3 (the half of the GCI of the conservative rule) and `u / 1.25 / 2` for the factor 1.25. A result that
+/// does not record the factor (or records another one) is treated as the factor 3.
+pub fn standard_deviation(u: f64, fs: Option<f64>) -> f64 {
+    match fs {
+        Some(f) if (f - FS_WELL_BEHAVED).abs() < 1e-9 => u / FS_WELL_BEHAVED / COVERAGE_FACTOR,
+        _ => u / COVERAGE_FACTOR,
+    }
 }
 
-/// Why the relative standard deviation of a used row is not a resolved relative uncertainty, if it is not: the reported GCI
-/// is above the value (or `cfd-gci` flagged it as not resolved), or the value is near zero.
-fn unresolved(r: &Value) -> Option<String> {
-    let f1 = r.get("values").and_then(Value::as_array).and_then(|v| v.first()).and_then(Value::as_f64)?;
-    let gci = f64_of(r, "gci_fine")?;
-    let flagged = r.get("flags").and_then(Value::as_array).is_some_and(|f| f.iter().filter_map(Value::as_str).any(|s| s.contains("not resolved")));
-    if flagged || gci > UNRESOLVED_GCI {
-        Some(format!("its reported GCI is {:.0} % of the value {f1:.4}", 100.0 * gci))
+/// The uncertainty `cfd-gci` reports for the finest level of a row: its absolute value, factor of safety and estimator.
+struct Estimate {
+    u_abs: f64,
+    fs: Option<f64>,
+    least_squares: bool,
+    poor_fit: bool,
+    poor_fit_factor: Option<f64>,
+}
+
+/// The `preferred_uncertainty` of a row (the larger of the GCI of the finest triplet and the least-squares uncertainty, whichever
+/// is computed); None where neither is.
+fn estimate_of(r: &Value) -> Option<Estimate> {
+    match r.get("preferred_uncertainty") {
+        Some(p) if p.is_object() => Some(Estimate {
+            u_abs: f64_of(p, "abs").filter(|u| *u >= 0.0)?,
+            fs: f64_of(p, "fs"),
+            least_squares: p.get("source").and_then(Value::as_str) == Some("least_squares"),
+            poor_fit: p.get("poor_fit").and_then(Value::as_bool) == Some(true),
+            poor_fit_factor: f64_of(p, "poor_fit_factor"),
+        }),
+        Some(_) => None,
+        // A result that has the GCI only (no `preferred_uncertainty` field): the GCI of the finest triplet, where it is computed,
+        // with the factor of safety of the ratio basis whose GCI is the reported one.
+        None if r.get("computed").and_then(Value::as_bool) == Some(true) => {
+            let gci = f64_of(r, "gci_fine")?;
+            let fs = ["nominal", "measured"]
+                .iter()
+                .filter_map(|b| r.get(*b))
+                .filter_map(|b| Some((f64_of(b, "gci_fine")?, f64_of(b, "fs")?)))
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|x| x.1);
+            Some(Estimate {
+                u_abs: f64_of(r, "gci_fine_abs").unwrap_or_else(|| gci * first_value(r).unwrap_or(0.0).abs()),
+                fs,
+                least_squares: false,
+                poor_fit: false,
+                poor_fit_factor: None,
+            })
+        }
+        None => None,
+    }
+}
+
+/// The finest-level value of a row.
+fn first_value(r: &Value) -> Option<f64> {
+    r.get("values").and_then(Value::as_array).and_then(|v| v.first()).and_then(Value::as_f64).filter(|x| x.is_finite())
+}
+
+/// The standard deviation a row gives its family, with the estimate it rests on, or why it gives none.
+fn row_value(r: &Value, family: Family) -> Result<(f64, Estimate), String> {
+    let quantity = r.get("quantity").and_then(Value::as_str).unwrap_or(family.quantities());
+    let Some(est) = estimate_of(r) else {
+        let gci = short_reason(r.get("result").and_then(Value::as_str).unwrap_or("not computed"));
+        return Err(match r.get("ls_result").and_then(Value::as_str) {
+            Some(ls) if ls != "computed" => format!("{quantity} {gci}; least squares {}", short_reason(ls)),
+            _ => format!("{quantity} {gci}"),
+        });
+    };
+    let f1 = first_value(r).unwrap_or(0.0);
+    let iter = r.get("iterative_uncertainty").and_then(Value::as_array).and_then(|v| v.first()).and_then(Value::as_f64).filter(|x| x.is_finite() && *x >= 0.0);
+    let (disc, iter) = match family {
+        Family::Xcp => (standard_deviation(est.u_abs, est.fs), iter.unwrap_or(0.0)),
+        _ if f1 == 0.0 => return Err(format!("{quantity} has an uncertainty but no relative one (its value is zero)")),
+        _ => (standard_deviation(est.u_abs, est.fs) / f1.abs(), iter.map_or(0.0, |u| u / f1.abs())),
+    };
+    let sigma = disc.hypot(iter);
+    if sigma.is_finite() && sigma >= 0.0 {
+        Ok((sigma, est))
+    } else {
+        Err(format!("{quantity} has no finite uncertainty"))
+    }
+}
+
+/// Why the relative standard deviation of a used row is not a resolved relative uncertainty, if it is not: the uncertainty is
+/// above the value (or `cfd-gci` flagged it as not resolved), or the value is near zero.
+fn unresolved(r: &Value, est: &Estimate) -> Option<String> {
+    let f1 = first_value(r)?;
+    let fraction = est.u_abs / f1.abs();
+    let flagged = ["flags", "ls_flags"]
+        .iter()
+        .filter_map(|k| r.get(*k).and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|s| s.contains("not resolved"));
+    if flagged || fraction > UNRESOLVED_GCI {
+        Some(format!("its reported uncertainty is {:.0} % of the value {f1:.4}", 100.0 * fraction))
     } else if f1.abs() < NEAR_ZERO {
         Some(format!("the value {f1:e} is near zero"))
     } else {
@@ -263,7 +340,7 @@ fn unresolved(r: &Value) -> Option<String> {
 }
 
 /// Reads the `--json` output of `cfd-gci` and builds the rows of the uncertainty table: one per Mach number at which all
-/// three families have a computed quantity.
+/// three families have an uncertainty.
 pub fn convert(gci: &Value) -> Result<Conversion> {
     let results = gci
         .get("results")
@@ -293,42 +370,49 @@ pub fn convert(gci: &Value) -> Result<Conversion> {
         let mut reasons: Vec<(String, String)> = Vec::new();
         for family in [Family::Cn, Family::Ca, Family::Xcp] {
             let candidates = families.get(&family).map(Vec::as_slice).unwrap_or_default();
-            let usable: Vec<(f64, Option<f64>, &Value)> = candidates
-                .iter()
-                .filter(|r| r.get("computed").and_then(Value::as_bool) == Some(true))
-                .filter_map(|r| row_sigma(r, family).map(|(s, fs)| (s, fs, *r)))
-                .collect();
+            let mut usable: Vec<(f64, Estimate, &Value)> = Vec::new();
+            let mut first_reason = None;
+            for r in candidates {
+                match row_value(r, family) {
+                    Ok((sigma, est)) => usable.push((sigma, est, *r)),
+                    Err(why) => {
+                        first_reason.get_or_insert(why);
+                    }
+                }
+            }
             match usable.iter().max_by(|a, b| a.0.total_cmp(&b.0)) {
-                Some(&(sigma, fs, r)) => {
+                Some((sigma, est, r)) => {
+                    let quantity = r.get("quantity").and_then(Value::as_str).unwrap_or(family.quantities());
                     if family != Family::Xcp {
-                        if let Some(why) = unresolved(r) {
+                        if let Some(why) = unresolved(r, est) {
                             warnings.push(format!(
-                                "[IY-O562] Mach {mach}: {} = {sigma:.3} from {}, {why}, so the relative uncertainty is not resolved there; the row keeps this value, edit it if it is not what you want",
-                                family.column(),
-                                r.get("quantity").and_then(Value::as_str).unwrap_or(family.quantities())
+                                "[IY-O562] Mach {mach}: {} = {sigma:.3} from {quantity}, {why}, so the relative uncertainty is not resolved there; the row keeps this value, edit it if it is not what you want",
+                                family.column()
                             ));
                         }
                     }
+                    if est.poor_fit {
+                        let factor = est.poor_fit_factor.map_or(String::new(), |f| {
+                            format!(" (the uncertainty is {f:.1} times the error estimate and the scatter, in place of the factor of safety)")
+                        });
+                        warnings.push(format!(
+                            "[IY-O563] Mach {mach}: {} from {quantity} rests on a poor least-squares fit, sigma of the fit not below the mean change between the levels{factor}; the row is written, check the fit in the cfd-gci result",
+                            family.column()
+                        ));
+                    }
                     got.push((
                         family,
-                        FamilyValue { sigma, computed: usable.len(), fs, triplet: r.get("triplet").and_then(Value::as_str).unwrap_or("").to_string() },
+                        FamilyValue {
+                            sigma: *sigma,
+                            used: usable.len(),
+                            fs: est.fs,
+                            least_squares: est.least_squares,
+                            triplet: r.get("triplet").and_then(Value::as_str).unwrap_or("").to_string(),
+                        },
                     ));
                 }
                 None => {
-                    let why = match candidates.first() {
-                        None => format!("{} is not in the result", family.quantities()),
-                        Some(r) if r.get("computed").and_then(Value::as_bool) == Some(true) => {
-                            format!(
-                                "{} is computed but has no relative uncertainty (its value is zero)",
-                                r.get("quantity").and_then(Value::as_str).unwrap_or(family.quantities())
-                            )
-                        }
-                        Some(r) => format!(
-                            "{} {}",
-                            r.get("quantity").and_then(Value::as_str).unwrap_or(family.quantities()),
-                            short_reason(r.get("result").and_then(Value::as_str).unwrap_or("not computed"))
-                        ),
-                    };
+                    let why = first_reason.unwrap_or_else(|| format!("{} is not in the result", family.quantities()));
                     reasons.push((family.column().to_string(), why));
                 }
             }
@@ -336,12 +420,16 @@ pub fn convert(gci: &Value) -> Result<Conversion> {
         if reasons.is_empty() {
             let v = |f: Family| got.iter().find(|g| g.0 == f).map(|g| &g.1).unwrap();
             let safety: Vec<String> = [Family::Cn, Family::Ca, Family::Xcp].iter().filter_map(|&f| v(f).fs.map(|x| format!("{}={x}", f.short()))).collect();
+            let by_ls: Vec<&str> = [Family::Cn, Family::Ca, Family::Xcp].iter().filter(|&&f| v(f).least_squares).map(|f| f.short()).collect();
             let mut source = String::from("numerical (cfd-gci");
             if !v(Family::Cn).triplet.is_empty() {
                 source += &format!(" {}", v(Family::Cn).triplet);
             }
             if !safety.is_empty() {
                 source += &format!("; Fs {}", safety.join(" "));
+            }
+            if !by_ls.is_empty() {
+                source += &format!("; least squares {}", by_ls.join(" "));
             }
             source.push(')');
             rows.push(Row { mach, cn_rel: v(Family::Cn).sigma, ca_rel: v(Family::Ca).sigma, xcp_abs: v(Family::Xcp).sigma, source });
@@ -362,8 +450,8 @@ pub fn run(input: &Path, out: &Path) -> Result<Option<String>> {
     let quiet = crate::ui::ui().mode == crate::ui::Mode::Quiet;
     if !quiet {
         println!("Aero uncertainty from {} ({} Mach numbers with a normal-force, axial or centre-of-pressure quantity)", input.display(), c.machs);
-        println!("  standard deviation = GCI / {COVERAGE_FACTOR} (the reported GCI read as an expanded uncertainty, about 95 %) with the iterative uncertainty of the finest level added in quadrature;");
-        println!("  the largest over the computed quantities of a Mach number; a Mach number where a family has none gets no row");
+        println!("  standard deviation from the uncertainty U that cfd-gci prefers (the larger of the GCI and the least-squares uncertainty): U / {COVERAGE_FACTOR} for the factor of safety 3, U / {FS_WELL_BEHAVED} / {COVERAGE_FACTOR} for {FS_WELL_BEHAVED},");
+        println!("  with the iterative uncertainty of the finest level added in quadrature; the largest over the quantities of a Mach number; a Mach number where a family has none gets no row");
         if !c.rows.is_empty() {
             println!("  {:>8}  {:>10}  {:>10}  {:>12}  source", "mach", "cn_rel", "ca_rel", "xcp_abs [m]");
         }
@@ -430,9 +518,12 @@ mod tests {
             r["gci_fine_abs"] = (gci * f1.abs()).into();
             r["nominal"] = json!({ "fs": fs, "gci_fine": gci * 0.9 });
             r["measured"] = json!({ "fs": fs, "gci_fine": gci });
+            r["preferred_uncertainty"] =
+                json!({ "source": "gci", "percent": 100.0 * gci, "abs": gci * f1.abs(), "fs": fs, "poor_fit": false, "poor_fit_factor": null });
         } else {
             r["gci_fine"] = Value::Null;
             r["gci_fine_abs"] = Value::Null;
+            r["preferred_uncertainty"] = Value::Null;
         }
         r
     }
@@ -462,8 +553,8 @@ mod tests {
         assert_eq!(r.mach, 2.0);
         assert!((r.cn_rel - (0.02f64).hypot(3e-4 / 3.0)).abs() < 1e-15, "{}", r.cn_rel);
         assert!((r.ca_rel - (0.03f64).hypot(6e-4 / 0.12)).abs() < 1e-15, "{}", r.ca_rel);
-        // xcp: GCI x |f1| / 2 = 0.004 m for the angle, plus its iterative 2e-4 m
-        assert!((r.xcp_abs - (0.004f64).hypot(2e-4)).abs() < 1e-15, "{}", r.xcp_abs);
+        // xcp (factor of safety 1.25): U = GCI x |f1| = 0.008 m for the angle, sigma = U / 1.25 / 2 = 0.0032 m, plus its iterative 2e-4 m
+        assert!((r.xcp_abs - (0.0032f64).hypot(2e-4)).abs() < 1e-15, "{}", r.xcp_abs);
         assert_eq!(r.source, "numerical (cfd-gci L1-L3; Fs cn=3 ca=3 xcp=1.25)");
         // the rows are a valid table
         AeroUncertainty::new(c.rows).unwrap();
@@ -480,7 +571,7 @@ mod tests {
             r.as_object_mut().unwrap().remove("iterative_uncertainty");
         }
         let r = convert(&g).unwrap().rows.remove(0);
-        assert_eq!((r.cn_rel, r.ca_rel, r.xcp_abs), (0.04, 0.05, 0.05 * 0.3 / 2.0));
+        assert!((r.cn_rel - 0.04).abs() < 1e-15 && (r.ca_rel - 0.05).abs() < 1e-15 && (r.xcp_abs - 0.05 * 0.3 / 2.0).abs() < 1e-15, "{r:?}");
     }
 
     #[test]
@@ -578,7 +669,7 @@ mod tests {
         assert_eq!(run(&input, &out).unwrap(), None);
         let u = AeroUncertainty::load(&out).unwrap();
         assert_eq!(u.rows().len(), 2);
-        assert!((u.at(0.8).cn_rel - 0.02).abs() < 1e-15 && (u.at(2.0).ca_rel - 0.03).abs() < 1e-15 && (u.at(2.0).xcp_abs - 0.004).abs() < 1e-15);
+        assert!((u.at(0.8).cn_rel - 0.02).abs() < 1e-15 && (u.at(2.0).ca_rel - 0.03).abs() < 1e-15 && (u.at(2.0).xcp_abs - 0.0032).abs() < 1e-15);
         assert!(u.rows()[0].source.starts_with("numerical (cfd-gci L1-L3;"));
         // a third Mach number without the axial force: the file has the two rows, the exit status is 3
         v.push(row("cna", 3.0, None, true, 0.04, 3.0, 0.0, 3.0, S3, "L1-L3"));
@@ -619,7 +710,7 @@ mod tests {
         assert!((c.rows[0].ca_rel - 2.0).abs() < 1e-15, "the value is not changed: {}", c.rows[0].ca_rel);
         assert_eq!(c.warnings.len(), 1, "{:?}", c.warnings);
         let w = &c.warnings[0];
-        assert!(w.starts_with("[IY-O562] Mach 0.3: ca_rel = 2.000 from ca_cfd, its reported GCI is 400 % of the value 0.0300"), "{w}");
+        assert!(w.starts_with("[IY-O562] Mach 0.3: ca_rel = 2.000 from ca_cfd, its reported uncertainty is 400 % of the value 0.0300"), "{w}");
         // the flag of cfd-gci alone is enough
         let mut flagged = row("ca_cfd", 0.3, Some(0.0), true, 0.5, 0.2, 0.0, 3.0, S3, "L1-L3");
         flagged["flags"] = json!(["GCI above 100 % of f1: not resolved"]);
@@ -657,7 +748,173 @@ mod tests {
         ]);
         let c = convert(&g).unwrap();
         assert!(c.rows.is_empty());
-        assert_eq!(c.missing[0].reasons, vec![("ca_rel".to_string(), "ca_cfd is computed but has no relative uncertainty (its value is zero)".to_string())]);
+        assert_eq!(c.missing[0].reasons, vec![("ca_rel".to_string(), "ca_cfd has an uncertainty but no relative one (its value is zero)".to_string())]);
+    }
+
+    /// A row where the GCI of the finest triplet is not computed and the least-squares uncertainty is: `preferred_uncertainty` holds it.
+    #[allow(clippy::too_many_arguments)]
+    fn ls_row(quantity: &str, mach: f64, alpha: Option<f64>, u_abs: f64, f1: f64, iter: f64, fs: f64, poor: Option<f64>) -> Value {
+        let mut r = row(quantity, mach, alpha, false, 0.0, f1, iter, 3.0, S3, "L1-L3");
+        r["preferred_uncertainty"] = json!({
+            "source": "least_squares",
+            "percent": 100.0 * u_abs / f1.abs(),
+            "abs": u_abs,
+            "fs": fs,
+            "poor_fit": poor.is_some(),
+            "poor_fit_factor": poor,
+        });
+        r["ls_result"] = json!("computed");
+        r
+    }
+
+    #[test]
+    fn the_factor_of_safety_sets_the_standard_deviation_of_an_expanded_uncertainty() {
+        // factor 3: half of the uncertainty; factor 1.25: half of the uncertainty with the factor taken out
+        assert!((standard_deviation(0.1, Some(3.0)) - 0.05).abs() < 1e-15);
+        assert!((standard_deviation(0.1, Some(1.25)) - 0.04).abs() < 1e-15);
+        // a result that does not say, or says something else, is read as the factor 3
+        assert!((standard_deviation(0.1, None) - 0.05).abs() < 1e-15 && (standard_deviation(0.1, Some(2.0)) - 0.05).abs() < 1e-15);
+    }
+
+    #[test]
+    fn a_quantity_that_only_the_least_squares_estimate_covers_gives_a_row() {
+        // Mach 2: the GCI of the three finest levels is not computed for cna and ca_cfd (computed = false), the least-squares uncertainty is
+        let g = study(vec![
+            ls_row("cna", 2.0, None, 0.12, 3.0, 3e-4, 3.0, None),
+            ls_row("ca_cfd", 2.0, Some(0.0), 0.005, 0.1, 1e-4, 1.25, None),
+            row("xcp_alpha0", 2.0, None, true, 0.02, 0.4, 0.0, 1.25, S3, "L1-L3"),
+        ]);
+        let c = convert(&g).unwrap();
+        assert_eq!((c.rows.len(), c.missing.len(), c.warnings.len()), (1, 0, 0), "{:?} {:?}", c.missing, c.warnings);
+        let r = &c.rows[0];
+        // cna: U = 0.12 (factor 3), sigma = 0.06 of 3.0 = 0.02, iterative 3e-4 / 3.0 = 1e-4
+        assert!((r.cn_rel - (0.02f64).hypot(1e-4)).abs() < 1e-15, "{}", r.cn_rel);
+        // ca_cfd: U = 0.005 (factor 1.25), sigma = 0.005 / 1.25 / 2 = 0.002 of 0.1 = 0.02, iterative 1e-4 / 0.1 = 1e-3
+        assert!((r.ca_rel - (0.02f64).hypot(1e-3)).abs() < 1e-15, "{}", r.ca_rel);
+        assert!((r.xcp_abs - 0.0032).abs() < 1e-15);
+        assert_eq!(r.source, "numerical (cfd-gci L1-L3; Fs cn=3 ca=1.25 xcp=1.25; least squares cn ca)");
+    }
+
+    #[test]
+    fn the_estimate_that_cfd_gci_prefers_is_the_one_used() {
+        // the GCI of the triplet is computed, and the least-squares uncertainty is the larger: cfd-gci prefers it
+        let mut cna = row("cna", 1.0, None, true, 0.04, 3.0, 0.0, 3.0, S3, "L1-L3");
+        cna["preferred_uncertainty"] = json!({ "source": "least_squares", "percent": 8.0, "abs": 0.24, "fs": 3.0, "poor_fit": false, "poor_fit_factor": null });
+        let g = study(vec![
+            cna,
+            row("ca_cfd", 1.0, Some(0.0), true, 0.04, 0.1, 0.0, 3.0, S3, "L1-L3"),
+            row("xcp_alpha0", 1.0, None, true, 0.04, 0.4, 0.0, 3.0, S3, "L1-L3"),
+        ]);
+        let r = convert(&g).unwrap().rows.remove(0);
+        assert!((r.cn_rel - 0.04).abs() < 1e-15, "0.24 / 2 / 3.0, not the GCI 0.04 / 2: {}", r.cn_rel);
+        assert!((r.ca_rel - 0.02).abs() < 1e-15);
+    }
+
+    #[test]
+    fn a_poor_fit_still_gives_a_row_and_a_warning() {
+        let g = study(vec![
+            ls_row("cna", 1.0, None, 0.3, 3.0, 0.0, 3.0, Some(4.2)),
+            row("ca_cfd", 1.0, Some(0.0), true, 0.04, 0.1, 0.0, 3.0, S3, "L1-L3"),
+            row("xcp_alpha0", 1.0, None, true, 0.04, 0.4, 0.0, 3.0, S3, "L1-L3"),
+        ]);
+        let c = convert(&g).unwrap();
+        assert_eq!(c.rows.len(), 1);
+        assert!((c.rows[0].cn_rel - 0.05).abs() < 1e-15, "the value is not changed: {}", c.rows[0].cn_rel);
+        assert_eq!(c.warnings.len(), 1, "{:?}", c.warnings);
+        let w = &c.warnings[0];
+        assert!(w.starts_with("[IY-O563] Mach 1: cn_rel from cna rests on a poor least-squares fit") && w.contains("4.2 times"), "{w}");
+        // a good fit does not warn
+        let ok = study(vec![
+            ls_row("cna", 1.0, None, 0.3, 3.0, 0.0, 3.0, None),
+            row("ca_cfd", 1.0, Some(0.0), true, 0.04, 0.1, 0.0, 3.0, S3, "L1-L3"),
+            row("xcp_alpha0", 1.0, None, true, 0.04, 0.4, 0.0, 3.0, S3, "L1-L3"),
+        ]);
+        assert!(convert(&ok).unwrap().warnings.is_empty());
+    }
+
+    #[test]
+    fn a_least_squares_uncertainty_above_the_value_is_unresolved_like_a_gci() {
+        let g = study(vec![
+            row("cna", 1.0, None, true, 0.04, 3.0, 0.0, 3.0, S3, "L1-L3"),
+            ls_row("ca_cfd", 1.0, Some(0.0), 0.5, 0.1, 0.0, 3.0, None),
+            row("xcp_alpha0", 1.0, None, true, 0.04, 0.4, 0.0, 3.0, S3, "L1-L3"),
+        ]);
+        let c = convert(&g).unwrap();
+        assert!((c.rows[0].ca_rel - 2.5).abs() < 1e-15);
+        assert!(
+            c.warnings.len() == 1
+                && c.warnings[0].starts_with("[IY-O562] Mach 1: ca_rel = 2.500 from ca_cfd, its reported uncertainty is 500 % of the value 0.1000"),
+            "{:?}",
+            c.warnings
+        );
+    }
+
+    #[test]
+    fn where_neither_estimate_is_computed_the_reason_names_both() {
+        let mut cna = row("cna", 1.0, None, false, 0.0, 3.0, 0.0, 3.0, S3, "L1-L3");
+        cna["ls_result"] = json!("not computed: G4 iterative: iterative error not negligible: the uncertainty of level 2 is 2e-5");
+        let g = study(vec![
+            cna,
+            // three levels: no least-squares result at all
+            row("ca_cfd", 1.0, Some(0.0), false, 0.0, 0.1, 0.0, 3.0, S3, "L1-L3"),
+            row("xcp_alpha0", 1.0, None, true, 0.04, 0.4, 0.0, 3.0, S3, "L1-L3"),
+        ]);
+        let c = convert(&g).unwrap();
+        assert!(c.rows.is_empty());
+        assert_eq!(c.missing[0].reasons[0], ("cn_rel".to_string(), "cna not computed (G4 iterative); least squares not computed (G4 iterative)".to_string()));
+        assert_eq!(c.missing[0].reasons[1], ("ca_rel".to_string(), "ca_cfd not computed (G4 iterative)".to_string()));
+    }
+
+    #[test]
+    fn a_result_without_preferred_uncertainty_is_read_as_its_gci() {
+        let mut v = vec![
+            row("cna", 1.0, None, true, 0.04, 3.0, 0.0, 3.0, S3, "L1-L3"),
+            row("ca_cfd", 1.0, Some(0.0), true, 0.04, 0.1, 0.0, 1.25, S3, "L1-L3"),
+            row("xcp_alpha0", 1.0, None, true, 0.04, 0.4, 0.0, 3.0, S3, "L1-L3"),
+        ];
+        for r in &mut v {
+            r.as_object_mut().unwrap().remove("preferred_uncertainty");
+        }
+        let r = convert(&study(v)).unwrap().rows.remove(0);
+        assert!((r.cn_rel - 0.02).abs() < 1e-15 && (r.ca_rel - 0.04 / 1.25 / 2.0).abs() < 1e-15 && (r.xcp_abs - 0.04 * 0.4 / 2.0).abs() < 1e-15, "{r:?}");
+        assert!(r.source.contains("Fs cn=3 ca=1.25 xcp=3"), "{}", r.source);
+    }
+
+    /// The finest-triplet rows of `cfd-gci --json` on four real cone levels (Euler, M 2.35, written by the command with the
+    /// least-squares uncertainty): `cna` and `ca_cfd` fail G4, the centre of pressure fails the asymptotic range of the GCI
+    /// (G7) but has a least-squares uncertainty of the factor of safety 1.25.
+    const CONE_FOUR_LEVELS: &str = include_str!("../tests/data/cfd_gci_cone_four_levels.json");
+
+    #[test]
+    fn real_rows_of_four_levels_give_the_centre_of_pressure_from_the_least_squares_uncertainty() {
+        let g: Value = serde_json::from_str(CONE_FOUR_LEVELS).unwrap();
+        let c = convert(&g).unwrap();
+        // the normal force and the axial force have neither estimate, so there is no row
+        assert!(c.rows.is_empty() && c.missing.len() == 1);
+        let m = &c.missing[0];
+        assert_eq!(m.mach, 2.35);
+        assert_eq!(m.reasons.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), vec!["cn_rel", "ca_rel"]);
+        assert!(m.reasons[0].1.starts_with("cna not computed (G4 iterative); least squares not computed (G4 iterative)"), "{:?}", m.reasons);
+        assert!(m.reasons[1].1.starts_with("ca_cfd not computed (G4 iterative); least squares not computed (G4 iterative)"), "{:?}", m.reasons);
+        // the centre of pressure: the larger least-squares U of the two quantities (xcp_alpha0, 0.0031560 m, factor 1.25), sigma = U / 1.25 / 2
+        assert_eq!(m.available.len(), 1);
+        let want = (0.0031560022368578976f64 / 1.25 / 2.0).hypot(4.159604797079873e-05);
+        assert!((m.available[0].1 - want).abs() < 1e-12, "{} vs {want}", m.available[0].1);
+        // with a normal force and an axial force from the least squares as well, the Mach number gets its row
+        let mut rows = g["results"].as_array().unwrap().clone();
+        rows.retain(|r| !matches!(r["quantity"].as_str(), Some("cna" | "ca_cfd")));
+        rows.push(ls_row("cna", 2.35, None, 0.012, 3.0566, 3.4e-4, 1.25, None));
+        rows.push(ls_row("ca_cfd", 2.35, Some(0.0), 0.0012, 0.096, 1.3e-5, 3.0, None));
+        for r in &mut rows {
+            r["size_factors"] = json!([0.453, 0.59, 0.768]);
+        }
+        let c = convert(&json!({ "results": rows })).unwrap();
+        assert_eq!((c.rows.len(), c.missing.len(), c.warnings.len()), (1, 0, 0), "{:?} {:?}", c.missing, c.warnings);
+        let r = &c.rows[0];
+        assert!((r.xcp_abs - want).abs() < 1e-12);
+        assert!((r.cn_rel - (0.012f64 / 1.25 / 2.0 / 3.0566).hypot(3.4e-4 / 3.0566)).abs() < 1e-12, "{}", r.cn_rel);
+        assert!((r.ca_rel - (0.0012f64 / 2.0 / 0.096).hypot(1.3e-5 / 0.096)).abs() < 1e-12, "{}", r.ca_rel);
+        assert!(r.source.ends_with("; least squares cn ca xcp)") && r.source.contains("Fs cn=1.25 ca=3 xcp=1.25"), "{}", r.source);
     }
 
     // ----- the study that uses the table ---------------------------------------------------------------------------

@@ -1,0 +1,236 @@
+{
+ "comment": "The finest-triplet rows of ignisyeet cfd-gci --json on the four real cone levels runs/1d-cA-f{0.453,0.59,0.768,1.0}-rep (M 2.35, Euler), reduced to the fields cfd-uncertainty reads; the gate details are cut",
+ "results": [
+  {
+   "quantity": "cn",
+   "mach": 2.35,
+   "alpha_deg": 4.0,
+   "computed": false,
+   "triplet": "L1-L3",
+   "size_factors": [
+    0.453,
+    0.59,
+    0.768
+   ],
+   "values": [
+    0.213390493,
+    0.213574393,
+    0.21315795
+   ],
+   "iterative_uncertainty": [
+    2.3935200529082262e-05,
+    2.5883830312657144e-05,
+    0.00010037977395129446
+   ],
+   "gci_fine": null,
+   "gci_fine_abs": null,
+   "preferred_uncertainty": null,
+   "result": "not computed: G4 iterative",
+   "ls_result": "not computed: G4 iterative",
+   "ls_u_abs": null,
+   "ls_fs": null,
+   "flags": [],
+   "ls_flags": []
+  },
+  {
+   "quantity": "ca_cfd",
+   "mach": 2.35,
+   "alpha_deg": 0.0,
+   "computed": false,
+   "triplet": "L1-L3",
+   "size_factors": [
+    0.453,
+    0.59,
+    0.768
+   ],
+   "values": [
+    0.0960073141,
+    0.0956830567,
+    0.095121793
+   ],
+   "iterative_uncertainty": [
+    1.2873926573845284e-05,
+    3.025180850773803e-05,
+    4.487136860537897e-06
+   ],
+   "gci_fine": null,
+   "gci_fine_abs": null,
+   "preferred_uncertainty": null,
+   "result": "not computed: G4 iterative",
+   "ls_result": "not computed: G4 iterative",
+   "ls_u_abs": null,
+   "ls_fs": null,
+   "flags": [],
+   "ls_flags": []
+  },
+  {
+   "quantity": "ca_cfd",
+   "mach": 2.35,
+   "alpha_deg": 4.0,
+   "computed": false,
+   "triplet": "L1-L3",
+   "size_factors": [
+    0.453,
+    0.59,
+    0.768
+   ],
+   "values": [
+    0.0951171324,
+    0.094771948,
+    0.0942967021
+   ],
+   "iterative_uncertainty": [
+    3.2461214635720275e-05,
+    6.247330797192605e-05,
+    2.6076324755545876e-06
+   ],
+   "gci_fine": null,
+   "gci_fine_abs": null,
+   "preferred_uncertainty": null,
+   "result": "not computed: G4 iterative",
+   "ls_result": "not computed: G4 iterative",
+   "ls_u_abs": null,
+   "ls_fs": null,
+   "flags": [],
+   "ls_flags": []
+  },
+  {
+   "quantity": "nose_moment",
+   "mach": 2.35,
+   "alpha_deg": 4.0,
+   "computed": false,
+   "triplet": "L1-L3",
+   "size_factors": [
+    0.453,
+    0.59,
+    0.768
+   ],
+   "values": [
+    0.0579270754,
+    0.0581731686,
+    0.0583618136
+   ],
+   "iterative_uncertainty": [
+    1.100017169721611e-05,
+    1.8356803674233247e-05,
+    2.7545193728110964e-05
+   ],
+   "gci_fine": null,
+   "gci_fine_abs": null,
+   "preferred_uncertainty": null,
+   "result": "not computed: G4 iterative",
+   "ls_result": "not computed: G4 iterative",
+   "ls_u_abs": null,
+   "ls_fs": null,
+   "flags": [],
+   "ls_flags": []
+  },
+  {
+   "quantity": "xcp",
+   "mach": 2.35,
+   "alpha_deg": 4.0,
+   "computed": false,
+   "triplet": "L1-L3",
+   "size_factors": [
+    0.453,
+    0.59,
+    0.768
+   ],
+   "values": [
+    0.271460432,
+    0.272378948,
+    0.273796092
+   ],
+   "iterative_uncertainty": [
+    4.1596007092756835e-05,
+    7.935851208291392e-05,
+    8.637691488243156e-06
+   ],
+   "gci_fine": null,
+   "gci_fine_abs": null,
+   "preferred_uncertainty": {
+    "abs": 0.003078619840952977,
+    "fs": 1.25,
+    "percent": 1.1340952411631677,
+    "poor_fit": false,
+    "poor_fit_factor": null,
+    "source": "least_squares"
+   },
+   "result": "not computed: G7 asymptotic",
+   "ls_result": "computed",
+   "ls_u_abs": 0.003078619840952977,
+   "ls_fs": 1.25,
+   "flags": [],
+   "ls_flags": []
+  },
+  {
+   "quantity": "cna",
+   "mach": 2.35,
+   "alpha_deg": null,
+   "computed": false,
+   "triplet": "L1-L3",
+   "size_factors": [
+    0.453,
+    0.59,
+    0.768
+   ],
+   "values": [
+    3.056586547265537,
+    3.059131999041431,
+    3.052962477391236
+   ],
+   "iterative_uncertainty": [
+    0.0003428456953014107,
+    0.00037074694421445947,
+    0.0014376929566188648
+   ],
+   "gci_fine": null,
+   "gci_fine_abs": null,
+   "preferred_uncertainty": null,
+   "result": "not computed: G4 iterative",
+   "ls_result": "not computed: G4 iterative",
+   "ls_u_abs": null,
+   "ls_fs": null,
+   "flags": [],
+   "ls_flags": []
+  },
+  {
+   "quantity": "xcp_alpha0",
+   "mach": 2.35,
+   "alpha_deg": null,
+   "computed": false,
+   "triplet": "L1-L3",
+   "size_factors": [
+    0.453,
+    0.59,
+    0.768
+   ],
+   "values": [
+    0.27146069877490675,
+    0.27238663493149085,
+    0.27379421832421513
+   ],
+   "iterative_uncertainty": [
+    4.159604797079873e-05,
+    7.936075169596066e-05,
+    8.637632377708523e-06
+   ],
+   "gci_fine": null,
+   "gci_fine_abs": null,
+   "preferred_uncertainty": {
+    "abs": 0.0031560022368578976,
+    "fs": 1.25,
+    "percent": 1.1626000563252186,
+    "poor_fit": false,
+    "poor_fit_factor": null,
+    "source": "least_squares"
+   },
+   "result": "not computed: G7 asymptotic",
+   "ls_result": "computed",
+   "ls_u_abs": 0.0031560022368578976,
+   "ls_fs": 1.25,
+   "flags": [],
+   "ls_flags": []
+  }
+ ]
+}

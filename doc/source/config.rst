@@ -1131,7 +1131,7 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 各ばらつきは互いに独立な正規分布 :math:`N(0,\sigma^2)` から引き、このキーの値は標準偏差 :math:`\sigma` である。
 0 はそのばらつきを無効にする。負の値や有限でない値はエラーである。
 「相対」は公称値に対する割合（0.03 は 3 %。公称値に :math:`1+\text{乱数}` を掛け、下限は 0.05）、「絶対」は公称値に加える量である。
-ばらつきのキーは乱数を引く順に並べてある。
+ばらつきのキーは乱数を引く順に並べてある。最後の 2 つ（``aero_uncertainty`` と ``aero_uncertainty_file``）はばらつきの大きさではなく、空力のばらつきを何から決めるかを選ぶキーである。
 
 .. raw:: latex
 
@@ -1178,12 +1178,12 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 
        ``dispersion.monte_carlo.cn_scale``
           数値、``0.10``
-     - 相対。法線力係数 :math:`C_N`、:math:`C_{N\alpha}`、ピッチ減衰。0 以上（:ref:`sec-mc`）。
+     - 相対。法線力係数 :math:`C_N`、:math:`C_{N\alpha}`、ピッチ減衰。0 以上。``aero_uncertainty = "table"`` では使わない（:ref:`sec-mc`）。
    * - .. _cfg-dispersion-monte_carlo-ca_scale:
 
        ``dispersion.monte_carlo.ca_scale``
           数値、``0.15``
-     - 相対。軸力（抗力）係数 :math:`C_A`\ （燃焼中・燃焼後）。0 以上（:ref:`sec-mc`）。
+     - 相対。軸力（抗力）係数 :math:`C_A`\ （燃焼中・燃焼後）。0 以上。``aero_uncertainty = "table"`` では使わない（:ref:`sec-mc`）。
    * - .. _cfg-dispersion-monte_carlo-elevation_deg:
 
        ``dispersion.monte_carlo.elevation_deg``
@@ -1259,6 +1259,16 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
        ``dispersion.monte_carlo.truncate_sigma``
           数値、なし
      - 指定すると、引いたすべての標準正規乱数 :math:`z` を :math:`[-k,k]`\ （:math:`k` はこの値）に切ってから標準偏差を掛ける。省略すると切らない正規分布である。有限で正（:ref:`sec-mc`）。
+   * - .. _cfg-dispersion-monte_carlo-aero_uncertainty:
+
+       ``dispersion.monte_carlo.aero_uncertainty``
+          文字列、``"scalar"``
+     - 法線力と軸力のばらつきの出どころ。``"scalar"`` は ``cn_scale`` と ``ca_scale``（マッハ数によらない一つの標準偏差）、``"table"`` は不確かさの表 ``aero_uncertainty.csv`` のマッハ数ごとの標準偏差を ``cn_scale`` と ``ca_scale`` の代わりに使い、圧力中心も動かす。``"table"`` では表が必須で、なければエラーである。ほかのキーはそのまま使う。風の格子には効かない（:ref:`sec-dispersion-aero-uncertainty`）。
+   * - .. _cfg-dispersion-monte_carlo-aero_uncertainty_file:
+
+       ``dispersion.monte_carlo.aero_uncertainty_file``
+          パス、なし
+     - ``aero_uncertainty = "table"`` で読む不確かさの表のパス。相対パスは設定ファイルからの相対である。省略すると、係数表と同じディレクトリの ``aero_uncertainty.csv`` を読む（:ref:`sec-aero-uncertainty-file`）。
 
 .. raw:: latex
 

@@ -16,12 +16,23 @@
 //! of seed `s` equals sample `i + 1` of seed `s - 1`. Exactly 24 normals are drawn per sample, in
 //! the field order documented on [`Perturbation::draw`] (the two-axis quantities draw one value
 //! per axis, the cross-plane rail tilt is the 21st, the three aero rate terms are the 22nd to
-//! 24th), also for zero sigmas, so changing one sigma does not move the other draws. With
+//! 24th), also for zero sigmas, so changing one sigma does not move the other draws. Three more
+//! normals follow them, the 25th to 27th: the draws of the normal-force family, the axial family
+//! and the centre-of-pressure shift of `aero_uncertainty = "table"`. They are drawn in every mode,
+//! so a run with `aero_uncertainty = "scalar"` is bit for bit the run without them. With
 //! `truncate_sigma = k` each normal is clamped to `[-k, k]` (not redrawn) before it is scaled,
 //! which keeps the number and order of draws and the values inside the bounds. `summarize`
 //! records the `truncate_sigma` it is given in the summary as is.
+//!
+//! # Aerodynamic uncertainty from the table
+//! With `aero_uncertainty = "table"` the normal-force and axial families are scaled by
+//! `max(1 + sigma(M) z, 0.05)` instead of `max(1 + cn_scale z', 0.05)` and `max(1 + ca_scale z'', 0.05)`,
+//! where `sigma(M)` is the relative 1-sigma of the uncertainty table at the Mach number of the
+//! lookup and `z` is one standard normal per family and sample, the same at every Mach number: the
+//! error of a family is fully correlated across Mach. The centre of pressure moves by
+//! `xcp_abs(M) z` metres (+ = aft). The other scalar dispersions stay as they are.
 
-use crate::flight::{AeroScale, Descent, Launch, Simulation, Summary};
+use crate::flight::{AeroDraw, AeroScale, Descent, Launch, MachUncertainty, Simulation, Summary};
 use crate::motor::Motor;
 use anyhow::{bail, Result};
 use geom::Vec3;
@@ -41,6 +52,24 @@ pub enum DispersionMode {
     #[default]
     WindGrid,
     MonteCarlo,
+}
+
+/// Where the uncertainty of the aerodynamic coefficients of a Monte Carlo run comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AeroUncertaintyMode {
+    /// `cn_scale` and `ca_scale`: one relative sigma for every Mach number.
+    #[default]
+    Scalar,
+    /// The Mach-dependent sigmas of the uncertainty table (`aero_uncertainty.csv`) in place of `cn_scale` and `ca_scale`, and a
+    /// shift of the centre of pressure.
+    Table,
+}
+
+impl AeroUncertaintyMode {
+    pub fn is_scalar(&self) -> bool {
+        *self == Self::Scalar
+    }
 }
 
 /// 1-sigma perturbations for Monte Carlo runs; every perturbation is an independent normal draw
@@ -108,6 +137,14 @@ pub struct MonteCarloConfig {
     /// draws, so every other sample and dispersion keeps its value. `None` (the default): untruncated
     /// normals.
     pub truncate_sigma: Option<f64>,
+    /// Source of the aerodynamic uncertainty: `scalar` (`cn_scale`, `ca_scale`) or `table` (the file `aero_uncertainty.csv`:
+    /// Mach-dependent sigmas of the normal-force and axial families in place of those two keys, and a shift of the centre of
+    /// pressure; the other keys stay as they are).
+    #[serde(skip_serializing_if = "AeroUncertaintyMode::is_scalar")]
+    pub aero_uncertainty: AeroUncertaintyMode,
+    /// The uncertainty table of `aero_uncertainty = "table"`; none: `aero_uncertainty.csv` beside the aero table.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aero_uncertainty_file: Option<std::path::PathBuf>,
 }
 
 impl Default for MonteCarloConfig {
@@ -136,6 +173,8 @@ impl Default for MonteCarloConfig {
             magnus_scale: 0.0,
             cmq_scale: 0.0,
             truncate_sigma: None,
+            aero_uncertainty: AeroUncertaintyMode::Scalar,
+            aero_uncertainty_file: None,
         }
     }
 }
@@ -226,12 +265,16 @@ pub struct Perturbation {
     pub lag_scale: f64,
     pub magnus_scale: f64,
     pub cmq_scale: f64,
+    /// The standard normals of the aerodynamic uncertainty of the table (`aero_uncertainty = "table"`); None in the scalar mode.
+    /// In the table mode `cn_scale` and `ca_scale` above are 0: the two families are scaled by these draws and the sigmas of
+    /// the table.
+    pub aero_unc: Option<AeroDraw>,
 }
 
 /// Smallest allowed multiplicative factor.
 const MIN_FACTOR: f64 = 0.05;
 
-fn factor(e: f64) -> f64 {
+pub(crate) fn factor(e: f64) -> f64 {
     (1.0 + e).max(MIN_FACTOR)
 }
 
@@ -240,8 +283,8 @@ impl Perturbation {
     /// All normals are always drawn (in field order: the eleven original dispersions from
     /// `thrust_scale` to `parachute_cd_s_scale`, then the nine of the thrust line, fin cant,
     /// lateral CG and roll coefficients from `misalignment_y_deg` to `clp_scale`, the cross-plane
-    /// rail tilt, then `lag_scale`, `magnus_scale` and `cmq_scale`; `roll_deg` is not drawn but
-    /// follows from the rail draws), so
+    /// rail tilt, then `lag_scale`, `magnus_scale` and `cmq_scale`, then the three draws of the uncertainty
+    /// table; `roll_deg` is not drawn but follows from the rail draws), so
     /// switching one sigma on or off does not change the draws of the others. The rail draws
     /// (in-plane tilt, rotation about the vertical, cross-plane tilt) are turned into the
     /// elevation, azimuth and roll changes of the launch `launch` (see [`tilt_launch`]).
@@ -278,12 +321,20 @@ impl Perturbation {
             lag_scale: 0.0,
             magnus_scale: 0.0,
             cmq_scale: 0.0,
+            aero_unc: None,
         };
         let cross = n(cfg.elevation_deg);
         // Drawn after every older dispersion, so their draws do not change.
         p.lag_scale = n(cfg.lag_scale);
         p.magnus_scale = n(cfg.magnus_scale);
         p.cmq_scale = n(cfg.cmq_scale);
+        // The 25th to 27th draws: the families of the uncertainty table. Drawn in every mode, used in the table mode only.
+        let (z_cn, z_ca, z_xcp) = (n(1.0), n(1.0), n(1.0));
+        if cfg.aero_uncertainty == AeroUncertaintyMode::Table {
+            p.cn_scale = 0.0;
+            p.ca_scale = 0.0;
+            p.aero_unc = Some(AeroDraw { cn: z_cn, ca: z_ca, xcp: z_xcp });
+        }
         let (el, az, roll) = tilt_launch(launch, p.elevation_deg, cross, p.azimuth_deg);
         p.elevation_deg = el - launch.elevation_deg;
         p.azimuth_deg = wrap180(az - launch.azimuth_deg);
@@ -322,6 +373,8 @@ impl Perturbation {
             damp: base.aero_scale.damp * factor(self.cmq_scale),
             ..base.aero_scale
         };
+        // The table's uncertainty applies only to a run that drew it (the table mode).
+        s.aero_unc = base.aero_unc.zip(self.aero_unc).map(|(u, draw)| MachUncertainty { draw, ..u });
         s.fin_cant_deg += self.fin_cant_deg;
         s.thrust_line.offset[0] += self.offset_y;
         s.thrust_line.offset[1] += self.offset_z;
@@ -622,6 +675,9 @@ pub fn run_monte_carlo_with_progress(
     if cfg.wind_speed != 0.0 || cfg.wind_direction_deg != 0.0 {
         base.wind.check_scalable_for(false)?;
     }
+    if cfg.aero_uncertainty == AeroUncertaintyMode::Table && base.aero_unc.is_none() {
+        bail!("[IY-S065] dispersion.monte_carlo.aero_uncertainty = \"table\" needs the uncertainty table, but the simulation has none");
+    }
     let mut modes = vec![Descent::Ballistic];
     if recovery_enabled {
         modes.push(Descent::Parachute);
@@ -785,6 +841,7 @@ mod tests {
             aero_scale: AeroScale::default(),
             thrust_line: ThrustLine::default(),
             fin_cant_deg: 0.0,
+            aero_unc: None,
         }
     }
 
@@ -813,6 +870,8 @@ mod tests {
             magnus_scale: 0.0,
             cmq_scale: 0.0,
             truncate_sigma: None,
+            aero_uncertainty: AeroUncertaintyMode::Scalar,
+            aero_uncertainty_file: None,
         }
     }
 
@@ -1787,5 +1846,133 @@ azimuth_deg = 0.0"#;
         let dcfg = DispersionConfig { wind_speeds: vec![2.0], directions: 2, ..Default::default() };
         let (_, sums) = run(&dcfg, &b, true).unwrap();
         assert!(sums.iter().all(|s| s.min_stability_cal.is_finite() && s.stability_at_rail_exit.is_finite()));
+    }
+
+    // ----- aero_uncertainty = "table" ------------------------------------------------------------------------------
+
+    fn rail_launch() -> Launch {
+        Launch { latitude: 35.0, longitude: 139.0, altitude: 0.0, rail_length: 3.0, elevation_deg: 85.0, azimuth_deg: 270.0, roll_deg: 0.0 }
+    }
+
+    fn unc_table(rows: &[(f64, f64, f64, f64)]) -> aero::uncertainty::AeroUncertainty {
+        aero::uncertainty::AeroUncertainty::new(
+            rows.iter().map(|&(mach, cn_rel, ca_rel, xcp_abs)| aero::uncertainty::Row { mach, cn_rel, ca_rel, xcp_abs, source: "test".into() }).collect(),
+        )
+        .unwrap()
+    }
+
+    /// A table with a normal force, so that the scalar scales and the stability margin matter.
+    fn forceful_table() -> AeroTable {
+        AeroTable::from_fn(table().meta, |_, a| AeroCoeffs { cn: 2.0 * a.to_radians(), xcp: 0.5, cna: 2.0, ca_on: 0.5, ca_off: 0.5, ..Default::default() })
+    }
+
+    #[test]
+    fn the_table_mode_adds_three_normals_after_the_old_ones_and_replaces_the_two_scalar_draws() {
+        let scalar =
+            MonteCarloConfig { samples: 4, seed: 21, thrust_misalignment_deg: 0.3, cg_lateral: 0.001, cl_scale: 0.2, lag_scale: 0.1, ..Default::default() };
+        let table = MonteCarloConfig { aero_uncertainty: AeroUncertaintyMode::Table, ..scalar.clone() };
+        let cut = MonteCarloConfig { truncate_sigma: Some(0.4), ..table.clone() };
+        let launch = rail_launch();
+        for i in 0..4 {
+            let (a, b) = (Perturbation::draw(&scalar, i, &launch), Perturbation::draw(&table, i, &launch));
+            assert_eq!(a.aero_unc, None);
+            assert_eq!((b.cn_scale, b.ca_scale), (0.0, 0.0), "the scalar draws do not apply in the table mode");
+            // every other value is that of the scalar mode, bit for bit
+            let (mut x, mut y) = (draw_bits(&a), draw_bits(&b));
+            x[4..6].fill(0);
+            y[4..6].fill(0);
+            assert_eq!(x, y);
+            // the 25th to 27th normals of the sample's generator
+            let mut rng = ChaCha8Rng::seed_from_u64(21 + i as u64);
+            let z: Vec<f64> = (0..27).map(|_| StandardNormal.sample(&mut rng)).collect();
+            let d = b.aero_unc.unwrap();
+            assert_eq!((d.cn.to_bits(), d.ca.to_bits(), d.xcp.to_bits()), (z[24].to_bits(), z[25].to_bits(), z[26].to_bits()));
+            // the old draws are still the first normals
+            assert_eq!(a.thrust_scale, scalar.thrust_scale * z[0]);
+            // a truncated sample clips them
+            let c = Perturbation::draw(&cut, i, &launch).aero_unc.unwrap();
+            assert_eq!((c.cn, c.ca, c.xcp), (z[24].clamp(-0.4, 0.4), z[25].clamp(-0.4, 0.4), z[26].clamp(-0.4, 0.4)));
+        }
+    }
+
+    #[test]
+    fn a_sample_attaches_its_draws_to_the_uncertainty_of_the_simulation_only_in_the_table_mode() {
+        let (t, m) = (table(), motor());
+        let u = unc_table(&[(1.0, 0.1, 0.2, 0.01)]);
+        let mut b = base(&t, &m);
+        b.aero_unc = Some(MachUncertainty { sigma: &u, draw: AeroDraw::default() });
+        let draw = AeroDraw { cn: 0.5, ca: -1.0, xcp: 2.0 };
+        let s = Perturbation { aero_unc: Some(draw), ..Default::default() }.simulation(&b, &m);
+        assert_eq!(s.aero_unc.map(|u| u.draw), Some(draw));
+        // a scalar sample flies the table as it is, whatever the base carries
+        assert!(Perturbation::default().simulation(&b, &m).aero_unc.is_none());
+        // a table sample of a base without the table has nothing to scale
+        assert!(Perturbation { aero_unc: Some(draw), ..Default::default() }.simulation(&base(&t, &m), &m).aero_unc.is_none());
+    }
+
+    #[test]
+    fn the_table_mode_needs_the_table() {
+        let (t, m) = (table(), motor());
+        let b = base(&t, &m);
+        let cfg = MonteCarloConfig { samples: 2, aero_uncertainty: AeroUncertaintyMode::Table, ..zero() };
+        let e = run_monte_carlo(&cfg, &b, false).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("[IY-S065]"), "{e}");
+    }
+
+    #[test]
+    fn with_zero_sigmas_everywhere_the_table_mode_equals_zero_scalar_scales() {
+        let (t, m) = (forceful_table(), motor());
+        let b = base(&t, &m);
+        let u = unc_table(&[(0.0, 0.0, 0.0, 0.0), (5.0, 0.0, 0.0, 0.0)]);
+        let mut with_table = b.clone();
+        with_table.aero_unc = Some(MachUncertainty { sigma: &u, draw: AeroDraw::default() });
+        let zero_scales = MonteCarloConfig { samples: 6, seed: 9, cn_scale: 0.0, ca_scale: 0.0, ..Default::default() };
+        // the scalar keys are not read in the table mode
+        let table_mode = MonteCarloConfig { aero_uncertainty: AeroUncertaintyMode::Table, cn_scale: 0.3, ca_scale: 0.4, ..zero_scales.clone() };
+        let (a, c) = (run_monte_carlo(&zero_scales, &b, true).unwrap(), run_monte_carlo(&table_mode, &with_table, true).unwrap());
+        assert_eq!(a.rows.len(), c.rows.len());
+        for (x, y) in a.rows.iter().zip(&c.rows) {
+            assert_eq!(format!("{:?}", x.result), format!("{:?}", y.result));
+        }
+        assert!(a.rows.iter().all(|r| r.result.is_ok()));
+    }
+
+    #[test]
+    fn the_table_mode_flies_with_the_sigmas_of_the_table() {
+        let (t, m) = (forceful_table(), motor());
+        let b = base(&t, &m);
+        let nominal = b.run(Descent::Ballistic, false).unwrap().summary;
+        let u = unc_table(&[(0.0, 0.3, 0.4, 0.0), (5.0, 0.3, 0.4, 0.0)]);
+        let mut with_table = b.clone();
+        with_table.aero_unc = Some(MachUncertainty { sigma: &u, draw: AeroDraw::default() });
+        let cfg = MonteCarloConfig { samples: 8, aero_uncertainty: AeroUncertaintyMode::Table, ..zero() };
+        let r = run_monte_carlo(&cfg, &with_table, false).unwrap();
+        let apogees: Vec<f64> = r.rows.iter().map(|x| x.result.as_ref().unwrap().apogee).collect();
+        assert!(apogees.iter().any(|a| (a - nominal.apogee).abs() > 1.0), "{apogees:?} vs {}", nominal.apogee);
+        // the drag factor is the draw times 0.4 (all else is nominal): a larger ca draw gives a lower apogee
+        let mut by_draw: Vec<(f64, f64)> = r.rows.iter().map(|x| (x.perturbation.aero_unc.unwrap().ca, x.result.as_ref().unwrap().apogee)).collect();
+        by_draw.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(by_draw.windows(2).all(|w| w[0].1 >= w[1].1), "{by_draw:?}");
+    }
+
+    #[test]
+    fn a_positive_centre_of_pressure_draw_raises_the_margin_of_the_run_by_the_shift_in_calibres() {
+        let (t, m) = (forceful_table(), motor());
+        let b = base(&t, &m);
+        let nominal = b.run(Descent::Ballistic, false).unwrap().summary;
+        // 0.02 m at every Mach number
+        let u = unc_table(&[(0.0, 0.0, 0.0, 0.02), (5.0, 0.0, 0.0, 0.02)]);
+        let mut with_table = b.clone();
+        with_table.aero_unc = Some(MachUncertainty { sigma: &u, draw: AeroDraw::default() });
+        let cfg = MonteCarloConfig { samples: 6, seed: 3, aero_uncertainty: AeroUncertaintyMode::Table, ..zero() };
+        let r = run_monte_carlo(&cfg, &with_table, false).unwrap();
+        let d = t.meta.ref_diameter;
+        for row in &r.rows {
+            let (s, z) = (row.result.as_ref().unwrap(), row.perturbation.aero_unc.unwrap().xcp);
+            let want = nominal.min_stability_cal + 0.02 * z / d;
+            assert!((s.min_stability_cal - want).abs() < 1e-9, "z {z}: {} vs {want}", s.min_stability_cal);
+            assert!((s.stability_at_rail_exit - nominal.stability_at_rail_exit - 0.02 * z / d).abs() < 1e-9);
+        }
+        assert!(r.rows.iter().any(|x| x.perturbation.aero_unc.unwrap().xcp > 0.0) && r.rows.iter().any(|x| x.perturbation.aero_unc.unwrap().xcp < 0.0));
     }
 }

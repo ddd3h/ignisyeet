@@ -1901,6 +1901,7 @@ fn simulation<'a>(cfg: &Config, p: &'a Prepared) -> Result<Simulation<'a>> {
         aero_scale: if cfg.sim.quasi_steady { sim::AeroScale::quasi_steady() } else { sim::AeroScale::default() },
         thrust_line: cfg.motor.thrust_line(),
         fin_cant_deg: r.cant_deg(),
+        aero_unc: None,
     })
 }
 

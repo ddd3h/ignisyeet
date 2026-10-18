@@ -181,7 +181,7 @@ impl AeroUncertainty {
     pub fn at(&self, mach: f64) -> Sigma {
         let sigma = |r: &Row| Sigma { cn_rel: r.cn_rel, ca_rel: r.ca_rel, xcp_abs: r.xcp_abs };
         let (first, last) = (&self.rows[0], &self.rows[self.rows.len() - 1]);
-        if !(mach > first.mach) {
+        if mach.is_nan() || mach <= first.mach {
             return sigma(first);
         }
         if mach >= last.mach {

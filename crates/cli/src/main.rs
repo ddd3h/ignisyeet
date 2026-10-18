@@ -2525,9 +2525,11 @@ fn remove_stale_dispersion_outputs(cfg: &Config) {
 
 fn run_dispersion(cfg: &Config) -> Result<Option<String>> {
     let u = ui();
-    // Before the table is built: a missing or invalid uncertainty table is reported at once.
-    let unc = aero_uncertainty::load(cfg)?;
+    // Before the table is built: a missing or invalid uncertainty table is reported at once. A table taken from another
+    // output directory (`--aero-table`) brings its uncertainty table with it, so that file is looked for once it is in place.
+    let early = if cfg.aero_table_source.is_none() { aero_uncertainty::load(cfg)? } else { None };
     let p = prepare(cfg)?;
+    let unc = if cfg.aero_table_source.is_some() { aero_uncertainty::load(cfg)? } else { early };
     let base = simulation(cfg, &p)?;
     let (mut warnings, nominal) = nominal_warnings(cfg, &p, &base);
     if cfg.dispersion.mode == sim::DispersionMode::MonteCarlo {
@@ -2597,7 +2599,7 @@ fn run_dispersion(cfg: &Config) -> Result<Option<String>> {
     warnings.extend(instability_warnings(&instab, "wind-grid cases"));
     let path = out_path(cfg, "dispersion.csv")?;
     write_wind_grid_csv(&path, &results, &errors)?;
-    let mut meta = serde_json::json!({ "config_hash": run_hash(cfg, RunKind::WindGrid), "flight_config_hash": run_hash(cfg, RunKind::Flight), "cases": results.len(), "failed": failed, "errored": errored, "warnings": stored_warnings(cfg, &warnings), "aero_table_range": aero_range_json(&range), "aero_quality": aero_quality::json(&quality, &p.table, &method_name(cfg)) });
+    let mut meta = serde_json::json!({ "config_hash": run_hash(cfg, RunKind::WindGrid), "flight_config_hash": run_hash(cfg, RunKind::Flight), "cases": results.len(), "failed": failed, "errored": errored, "warnings": stored_warnings(cfg, &warnings), "aero_table_range": aero_range_json(&range), "aero_quality": aero_quality::json(&quality, &p.table, &method_name(cfg)), "aero_uncertainty": aero_uncertainty::json_wind_grid() });
     meta.as_object_mut().unwrap().extend(stability_json(nominal.as_ref()).as_object().unwrap().clone());
     meta.as_object_mut().unwrap().extend(instability_json(&instab).as_object().unwrap().clone());
     meta.as_object_mut().unwrap().extend(wind_json(&base.wind));

@@ -287,7 +287,7 @@ CFD で係数表を作ったときは、格子収束指標（:ref:`sec-cfd-gci`�
 表のすべての標準偏差が 0 のとき、結果は ``cn_scale`` と ``ca_scale`` を 0 にした ``"scalar"`` の計算と同じである。
 風の格子（``mode = "wind_grid"``）は機体を公称のまま飛ばすので、この設定の影響を受けない。
 
-どちらの方式で計算したかは、``dispersion_summary.json`` の ``aero_uncertainty`` に残る。``"table"`` では、読んだファイル、その内容のハッシュ、標準偏差の行を書く。ファイルの内容は設定の識別子（``config_hash``）にも入るので、表を書き換えると、前の結果と食い違う結果として扱われる。
+どちらの方式で計算したかは、``dispersion_summary.json`` の ``aero_uncertainty`` に残る。``"table"`` では、読んだファイル、その内容のハッシュ、標準偏差の行を書く。風の格子の ``dispersion_meta.json`` には、空力のばらつきを使わなかったことを示す ``"mode": "none"`` を書く。ファイルの内容は設定の識別子（``config_hash``）にも入るので、表を書き換えると、前の結果と食い違う結果として扱われる。
 HTML のレポートのモンテカルロの節にも、同じ内容が出る。サンプルごとに引いた乱数は ``dispersion_mc.csv`` の ``aero_cn_z``、``aero_ca_z``、``aero_xcp_z`` に残る。
 
 .. _sec-aero-uncertainty-file:

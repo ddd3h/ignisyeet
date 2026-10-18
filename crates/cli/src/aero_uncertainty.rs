@@ -75,6 +75,11 @@ pub fn load(cfg: &Config) -> Result<Option<Loaded>> {
     Ok(Some(Loaded { table: AeroUncertainty::load(&path)?, path }))
 }
 
+/// What `dispersion_meta.json` records: the wind grid flies the nominal aerodynamics, whatever `aero_uncertainty` says.
+pub fn json_wind_grid() -> Value {
+    serde_json::json!({ "mode": "none", "note": "the wind grid flies the nominal aerodynamics" })
+}
+
 /// What `dispersion_summary.json` records of the source of the aerodynamic uncertainty.
 pub fn json(cfg: &Config, loaded: Option<&Loaded>) -> Value {
     let mc = &cfg.dispersion.monte_carlo;
@@ -637,6 +642,33 @@ mod tests {
     }
 
     #[test]
+    fn an_adopted_aero_table_brings_its_uncertainty_table_with_it() {
+        let (mut cfg, td) = sample_study("adopt");
+        cfg.dispersion.monte_carlo.aero_uncertainty = sim::AeroUncertaintyMode::Table;
+        // an output directory with a table and its uncertainty table ...
+        cfg.output.dir = td.join("src");
+        crate::prepare(&cfg).unwrap();
+        put_table(&cfg, TABLE);
+        // ... used by a study with an output directory of its own
+        cfg.output.dir = td.join("dst");
+        cfg.aero_table_source = Some(td.join("src"));
+        assert!(!cfg.out_dir().join(FILE_NAME).exists());
+        assert_eq!(crate::run_dispersion(&cfg).unwrap(), None);
+        assert_eq!(std::fs::read_to_string(cfg.out_dir().join(FILE_NAME)).unwrap(), TABLE, "the file was copied with the table");
+        let j = read_json(&cfg, "dispersion_summary.json");
+        assert_eq!(j["aero_uncertainty"]["file"].as_str().unwrap(), cfg.out_dir().join(FILE_NAME).display().to_string());
+        // without the file beside the adopted table the study stops with the code, after the table is in place
+        let (mut cfg, td) = sample_study("adopt_missing");
+        cfg.dispersion.monte_carlo.aero_uncertainty = sim::AeroUncertaintyMode::Table;
+        cfg.output.dir = td.join("src");
+        crate::prepare(&cfg).unwrap();
+        cfg.output.dir = td.join("dst");
+        cfg.aero_table_source = Some(td.join("src"));
+        let e = crate::run_dispersion(&cfg).unwrap_err().to_string();
+        assert!(e.contains("[IY-O062]"), "{e}");
+    }
+
+    #[test]
     fn the_run_hash_follows_the_table_of_a_table_study_only() {
         let (mut cfg, _td) = sample_study("hash");
         let scalar = crate::run_hash(&cfg, crate::RunKind::MonteCarlo);
@@ -689,7 +721,9 @@ aero_uncertainty_file = "u.csv"
         cfg.dispersion.directions = 2;
         cfg.dispersion.monte_carlo.aero_uncertainty = sim::AeroUncertaintyMode::Table;
         assert_eq!(crate::run_dispersion(&cfg).unwrap(), None, "no table is needed");
-        assert!(read_json(&cfg, "dispersion_meta.json").get("aero_uncertainty").is_none());
+        let a = read_json(&cfg, "dispersion_meta.json")["aero_uncertainty"].clone();
+        assert_eq!(a["mode"], "none");
+        assert!(a["note"].as_str().unwrap().contains("nominal aerodynamics") && a.get("sigma").is_none() && a.get("file").is_none());
     }
 
     #[test]

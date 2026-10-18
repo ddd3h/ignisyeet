@@ -971,13 +971,13 @@ IY-S065
     error[IY-S065]: dispersion.monte_carlo.aero_uncertainty = "table" needs the uncertainty table, but the simulation has none
 
 意味
-    ``aero_uncertainty = "table"`` のモンテカルロ解析に、不確かさの表が渡されていない。コマンドラインの ``dispersion`` は表を読み込んでから計算を始めるので、このエラーはライブラリとして ``sim`` を直接呼んだときにだけ出る。
+    ``aero_uncertainty = "table"`` のモンテカルロ解析が、不確かさの表が与えられないまま始まった。``ignisyeet dispersion`` は計算の前に必ず表を読み込む（表がなければ :ref:`IY-O062`）ので、このエラーはコマンドラインからは出ない。
 
 主な原因
-    呼び出し側が ``Simulation`` に不確かさの表を設定していない。
+    ``sim`` クレートをライブラリとして使うプログラムが、表を与えずにこの方式を指定した。
 
 対処
-    表を設定するか、``aero_uncertainty = "scalar"`` にする。
+    表を与えるか、``aero_uncertainty = "scalar"`` にする。
 
 関連
     :ref:`sec-dispersion-aero-uncertainty`

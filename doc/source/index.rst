@@ -9,7 +9,7 @@ IgnisYeet ドキュメント
 
 .. only:: html
 
-   `IgnisYeet のトップページ <../>`__ に戻る。
+   `IgnisYeet のトップページ <../>`__
 
 .. only:: latex
 

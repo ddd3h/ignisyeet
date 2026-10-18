@@ -374,15 +374,29 @@ impl Group {
         su2_processes(&sys::process_table(), self.child.id() as i32, &self.exe, self.single)
     }
 
+    /// The processes below the launcher now, with their names (found before a signal goes out: a launcher that dies leaves its
+    /// ranks to init, and they are no longer found below it).
+    fn below(&self) -> Vec<(i32, String)> {
+        let table = sys::process_table();
+        process_tree(&table, self.child.id() as i32).into_iter().filter_map(|p| table.iter().find(|t| t.0 == p).map(|t| (t.0, t.2.clone()))).collect()
+    }
+
+    /// SIGKILL to those of `procs` that are still there under the name they had (a number that the system has given to another
+    /// process since is left alone).
+    fn kill_left(procs: &[(i32, String)]) {
+        let now = sys::process_table();
+        procs.iter().filter(|(p, n)| now.iter().any(|t| t.0 == *p && &t.2 == n)).for_each(|(p, _)| sys::signal(*p, sys::SIGKILL));
+    }
+
     /// Ends the run by force (its files do not matter): SIGTERM to the launcher's group, `pause`, then SIGKILL to the group and to
-    /// every process that was below the launcher when the first signal went out, whatever its name (found beforehand: the ranks
-    /// are in groups of their own, and a launcher that dies leaves them to init), and the wait for the launcher.
+    /// every process that was below the launcher when the first signal went out, whatever its name (the ranks are in groups of
+    /// their own), and the wait for the launcher.
     fn kill(&mut self, pause: Duration) {
-        let below = process_tree(&sys::process_table(), self.child.id() as i32);
+        let below = self.below();
         self.signal_group(sys::SIGTERM);
         std::thread::sleep(pause);
         self.signal_group(sys::SIGKILL);
-        below.iter().for_each(|&p| sys::signal(p, sys::SIGKILL));
+        Self::kill_left(&below);
         let _ = self.child.wait();
     }
 }
@@ -664,13 +678,16 @@ fn solve(
                     match stop(&h) {
                         StopAction::Continue => {}
                         StopAction::Now => {
-                            // The launcher aborts the job on SIGTERM and takes its ranks with it; whatever is left of the run
-                            // after 30 s is killed when `child` is dropped on return.
+                            // The launcher aborts the job on SIGTERM and takes its ranks with it; what is left of the run when the
+                            // launcher has ended, or after 30 s, is killed (`child` is dropped on return, and kills a launcher
+                            // that is still there).
+                            let below = child.below();
                             child.signal_group(sys::SIGTERM);
                             let t = Instant::now();
                             while t.elapsed() < Duration::from_secs(30) && child.child.try_wait()?.is_none() {
                                 std::thread::sleep(Duration::from_millis(100));
                             }
+                            Group::kill_left(&below);
                             return Ok(Ok(Solve { status: None, exit: child.child.try_wait()?, timed_out, ran_on }));
                         }
                         // After the decision the rule is asked again only for a divergence; `ran_on` keeps it from asking SU2
@@ -3601,6 +3618,51 @@ exit $?
         assert!(err.to_string().contains("[IY-F111]"), "{err:#}");
         let (pid, gone) = rank_is_gone(&e);
         assert!(gone, "the rank {pid} outlived the interrupted run");
+    }
+
+    #[test]
+    fn what_is_left_below_a_launcher_that_has_died_is_found_beforehand_and_killed_by_name_and_number() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        if !have_setsid() || !std::path::Path::new("/proc/self").exists() {
+            return;
+        }
+        let dir = TempDir::new("runner_below");
+        std::fs::create_dir_all(&dir).unwrap();
+        // A launcher with a rank that ignores SIGTERM and lives in a session of its own; the launcher itself is killed, as the
+        // runner does on `StopAction::Now` once the launcher has aborted the job, or in `Group::kill`.
+        let rank = format!("trap '' TERM; echo $$ > {}/rank.pid; while :; do sleep 0.2; done", dir.display());
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", &format!("setsid sh -c '{rank}' & wait")]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        sys::own_group(&mut cmd);
+        let mut g = Group { child: cmd.spawn().unwrap(), exe: "sh".into(), single: false };
+        let pidfile = dir.join("rank.pid");
+        for _ in 0..50 {
+            if pidfile.exists() && !g.below().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        let below = g.below();
+        assert!(below.iter().any(|(p, n)| *p == pid && n == "sh"), "{below:?} does not hold the rank {pid}");
+        // The group signal reaches the launcher only; the rank is in a session of its own and ignores SIGTERM anyway.
+        let launcher = g.child.id() as i32;
+        g.signal_group(sys::SIGKILL);
+        let _ = g.child.wait();
+        assert!(alive(pid), "the rank outlives its launcher");
+        // The processes found below the launcher beforehand are killed, and the name guards the number: a list that names the pid
+        // of the rank as another program kills nothing.
+        Group::kill_left(&[(pid, "not_a_shell".to_string()), (launcher, "sh".to_string())]);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(alive(pid), "a process that has another name than the listed one is left alone");
+        Group::kill_left(&below);
+        for _ in 0..30 {
+            if !alive(pid) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(!alive(pid), "the rank {pid} was not killed");
     }
 
     #[test]

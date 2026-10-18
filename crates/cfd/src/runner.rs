@@ -15,7 +15,9 @@
 //! Directory `<workdir>/mXXX_aYY/` with `case.cfg`, `su2.log`, `history.csv`, `surface_flow.csv`
 //! (RANS cold starts also `case_startup.cfg`, `su2_startup.log`, `history_startup.csv` of the first-order stage)
 //! and, when finished, `done.json` (input hash, coefficients, convergence). A valid `done.json`
-//! makes the case a no-op on the next run (resume). The SU2 command is
+//! makes the case a no-op on the next run (resume). A failed case leaves `failed.json` instead (the error and the
+//! classification of the history it left, see [`crate::case::FailedRecord`]); it is never read by the resume check, so the
+//! case runs again. The SU2 command is
 //! `mpirun -n <ranks> --bind-to none SU2_CFD case.cfg`, or plain `SU2_CFD case.cfg` for one rank.
 //! `history.csv` is polled once a second for the live progress.
 //!
@@ -126,7 +128,9 @@
 //! `mesh_convergence.csv` for the Euler mesh studies). Euler: 0.56 % low `CN` at the iteration where the density
 //! residual first reached 1e-6 (M 0.8 sample rocket), which is why the residual alone does not stop a case.
 
-use crate::case::{case_hash, case_list, read_done, warm_start_source_for, write_done, AxialRecord, CaseResult, CaseSpec, ResidualPeak};
+use crate::case::{
+    case_hash, case_list, read_done, warm_start_source_for, write_done, write_failed, AxialRecord, CaseResult, CaseSpec, FailedRecord, ResidualPeak,
+};
 use crate::config::{AlphaMode, CfdOptions, FlowModel};
 use crate::convergence::{classify, Classification, Criteria, Reference, Run, Status};
 use crate::forces::{BodyCoeffs, BodyCoeffs6, MarkerCoeffs, Su2Coeffs, Su2Coeffs6};
@@ -955,8 +959,16 @@ fn restart_path(dir: &Path, p: &Path) -> String {
     }
 }
 
-const CASE_FILES: [&str; 7] =
-    ["history.csv", "history_startup.csv", "done.json", "surface_flow.csv", "surface_flow.vtk", "restart.dat", crate::su2cfg::STARTUP_RESTART];
+const CASE_FILES: [&str; 8] = [
+    "history.csv",
+    "history_startup.csv",
+    "done.json",
+    crate::case::FAILED,
+    "surface_flow.csv",
+    "surface_flow.vtk",
+    "restart.dat",
+    crate::su2cfg::STARTUP_RESTART,
+];
 
 /// Runs one case to completion (or failure). Returns `Err` only when cancelled.
 fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option<WarmStart>, tx: &mpsc::Sender<Event>) -> Result<CaseOutcome> {
@@ -1433,6 +1445,28 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
                         });
                         if outcome.result.is_none() {
                             outcome.assessment = assess_failed(setup, &spec);
+                            // The record of the failure (not of an interruption): why, and how the history it left classifies.
+                            if !CANCEL.load(Ordering::SeqCst) {
+                                let record = FailedRecord {
+                                    input_hash: hash.clone(),
+                                    mach: spec.mach,
+                                    alpha_deg: spec.alpha_deg,
+                                    beta_deg: spec.beta_deg,
+                                    roll_hat: spec.roll_hat,
+                                    error: outcome.error.clone().unwrap_or_default(),
+                                    convergence: outcome.assessment.clone(),
+                                };
+                                if let Err(e) = write_failed(&spec.dir(&setup.work), &record) {
+                                    eprintln!(
+                                        "{}",
+                                        crate::coded_line(
+                                            "warning",
+                                            &format!("aero.cfd: case {}:", spec.dir_name()),
+                                            &format!("cannot record the failure: {e:#}")
+                                        )
+                                    );
+                                }
+                            }
                         }
                         let _ = tx.send(Event::Finished { i, outcome: Box::new(outcome) });
                     });
@@ -1913,6 +1947,39 @@ exit 0
         assert!(out.iter().all(|o| o.convergence().status == crate::convergence::Status::Unknown && o.convergence().reason.contains("no history")));
         // After a failure the dependants start cold.
         assert_eq!(e.calls().iter().filter(|c| c.ends_with(" NO")).count(), 6);
+        // Every failed case left its record: the error, and the classification of the history it left (none here).
+        for o in &out {
+            let rec = crate::case::read_failed(&o.spec.dir(&e.dir.join("work"))).expect("a failed case leaves failed.json");
+            assert!(rec.error.contains("boom") && rec.convergence.status == Status::Unknown, "{rec:?}");
+            assert_eq!((rec.mach, rec.alpha_deg), (o.spec.mach, o.spec.alpha_deg));
+        }
+    }
+
+    #[test]
+    fn the_record_of_a_failed_case_does_not_make_it_a_no_op_on_the_next_run() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // Every case ends with a density that is not a number: diverged, failed, classified from the history it left.
+        let e = env("failrec", "nan");
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        assert!(out.iter().all(|o| o.result.is_none()));
+        let dir = out[0].spec.dir(&e.dir.join("work"));
+        let rec = crate::case::read_failed(&dir).expect("a failed case leaves failed.json");
+        assert!(rec.error.starts_with("[IY-F119] not converged") && rec.error.contains("classified diverged"), "{}", rec.error);
+        assert_eq!((rec.convergence.status, rec.convergence.rows_judged), (Status::Diverged, 100), "{:?}", rec.convergence);
+        let setup = e.setup();
+        let want = case_hash(&hash_text(&setup, &out[0].spec), &setup.mesh_for(out[0].spec.mach).hash);
+        assert_eq!(rec.input_hash, want);
+        assert!(!dir.join("done.json").exists() && e.calls().len() == 6);
+        // The same configuration, run again with a solver that works: the six cases run (the record did not stand in for a
+        // result), the record is removed when a case starts, and the results are there.
+        std::fs::write(e.dir.join("mode"), "ok").unwrap();
+        let again = run_all(&e.setup(), &|_| {}).unwrap();
+        assert_eq!(e.calls().len(), 12, "every failed case ran again");
+        assert!(again.iter().all(|o| !o.cached && o.result.as_ref().is_some_and(|r| r.converged)));
+        assert!(crate::case::read_failed(&dir).is_none() && dir.join("done.json").exists());
+        // And a finished case is a no-op as before.
+        let third = run_all(&e.setup(), &|_| {}).unwrap();
+        assert!(third.iter().all(|o| o.cached) && e.calls().len() == 12);
     }
 
     /// `result.converged` implies that the classification of the case is `converged`, whatever ended the case.

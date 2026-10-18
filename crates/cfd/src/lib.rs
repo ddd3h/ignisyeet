@@ -204,6 +204,33 @@ pub struct CfdReport {
     pub axial: Vec<forces::AxialRow>,
 }
 
+/// The error of a run whose cases were solved but whose table could not be built (for example `IY-F004`: every case at an edge
+/// Mach number failed), with the report of the run up to the table: the cases, their classification (failed cases included),
+/// the meshes and the warnings. The caller writes it as `cfd_report.json` (`cfd_cases.csv` is written by the run itself), so
+/// that a failed run leaves the same record of its cases as a finished one. Find it with
+/// `anyhow::Error::downcast_ref::<TableFailure>()`; its `Display` is the message of the error.
+#[derive(Debug)]
+pub struct TableFailure {
+    pub message: String,
+    pub report: Box<CfdReport>,
+}
+
+impl std::fmt::Display for TableFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for TableFailure {}
+
+/// `error` as a [`TableFailure`] carrying `report` with the warnings the run would have ended with.
+fn table_failure(error: anyhow::Error, report: &CfdReport) -> anyhow::Error {
+    let mut report = report.clone();
+    report.warnings.extend(stalled_warning(&report.stalled_cases));
+    report.warnings.extend(convergence::not_converged_warning(&report.convergence));
+    anyhow::Error::new(TableFailure { message: format!("{error:#}"), report: Box::new(report) })
+}
+
 /// Message of the missing-tools error.
 pub fn not_installed_message(report: &tools::ToolReport, opt: &CfdOptions) -> String {
     let lines: Vec<String> = report.missing(opt).iter().map(|t| format!("  - {}: {}", t.name, t.problem.as_deref().unwrap_or("unusable"))).collect();
@@ -779,9 +806,13 @@ pub fn build_table_with_progress(
         parallel_cases: plan.parallel,
         bytes_per_case: plan.bytes_per_case,
         est_wall_yplus: (cfd.model == FlowModel::Rans).then(|| mesh::wall_yplus(cfd, geom.length, &atm, mesh.mach.unwrap_or_default())),
+        // Known before the table is built: the report of a run whose table cannot be built has it as well.
+        table_kind: if cfd.general_table() { "general" } else { "axisymmetric" }.into(),
         shape_symmetry: format!("{shape:?}").to_lowercase(),
         domain: if cfd.symmetry { "half" } else { "full" }.into(),
         betas_deg: cfd.betas_deg.clone(),
+        // The reference cant of the table (set again from the table below): a general table of the rebuilt geometry has none.
+        fin_cant_ref_deg: if cfd.general_table() && !cfd.surface_is_user_shape() { 0.0 } else { geom.fins.as_ref().map_or(0.0, |f| f.cant_deg) },
         clp_source: if clp.is_empty() {
             "barrowman"
         } else if clp.iter().all(|e| e.source == "cfd") {
@@ -858,8 +889,13 @@ pub fn build_table_with_progress(
             fin_edges_in_cfd: cfd.surface_is_user_shape(),
             base_from_cfd,
         };
-        let (tab, fill) = general::build_general(&inp).map_err(first_error)?;
+        // The record of the cases is written before the table is built: a run whose table cannot be built (every case at an
+        // edge Mach number failed) leaves it as well.
         runner::write_cases_csv(&out_dir.join("cfd_cases.csv"), &results, &[], AlphaMode::Single)?;
+        let (tab, fill) = match general::build_general(&inp) {
+            Ok(built) => built,
+            Err(e) => return Err(table_failure(first_error(e), &report)),
+        };
         let usable: Vec<f64> = fill.slopes.iter().map(|s| s.mach).collect();
         let cols = quality::general_columns(&results_raw, &usable, shape);
         // The cases a node depends on, measured through the builder.
@@ -868,7 +904,6 @@ pub fn build_table_with_progress(
         let status = quality::dependence(&tab, &points, &ranks, quality::POINT6_COMPONENTS, &quality::perturb_point6, &build);
         records = quality::general_map(&tab.meta.machs, &tab.meta.alphas_deg, &tab.meta.betas_deg, &cols, &status);
         report.axial = fill.axial.clone();
-        report.table_kind = "general".into();
         report.filled = fill.filled.iter().map(|f| (f.0, f.1)).collect();
         report.cfd_region = Some(fill.region);
         report.model_outside_cfd_region = true;
@@ -884,9 +919,13 @@ pub fn build_table_with_progress(
             .map(|r| table::SolvedPoint { mach: r.spec.mach, alpha_deg: r.spec.alpha_deg, coeffs: r.result.as_ref().map(|x| x.coeffs) })
             .collect();
         let (points, asymmetry) = table::apply_alpha_mode(&raw_points, cfd.alpha_mode);
-        let (tab, mut fill) = table::build_from_points_roll(&points, &model, cfd.model, hash, extrapolation, &clp, base_from_cfd, cfd.surface_is_user_shape())
-            .map_err(first_error)?;
+        // The record of the cases is written before the table is built (see above).
         runner::write_cases_csv(&out_dir.join("cfd_cases.csv"), &results, &points, cfd.alpha_mode)?;
+        let (tab, mut fill) =
+            match table::build_from_points_roll(&points, &model, cfd.model, hash, extrapolation, &clp, base_from_cfd, cfd.surface_is_user_shape()) {
+                Ok(built) => built,
+                Err(e) => return Err(table_failure(first_error(e), &report)),
+            };
         let usable: Vec<f64> = fill.slopes.iter().map(|s| s.0).collect();
         let cols = quality::axisym_columns(&points, &usable);
         // The cases a node depends on, measured through the builder (the alpha mode included).
@@ -899,7 +938,6 @@ pub fn build_table_with_progress(
         let status = quality::dependence(&tab, &raw_points, &ranks, quality::POINT_COMPONENTS, &quality::perturb_point, &build);
         records = quality::axisym_map(&tab.meta.machs, &tab.meta.alphas_deg, &cols, &status);
         report.axial = std::mem::take(&mut fill.axial);
-        report.table_kind = "axisymmetric".into();
         report.filled = fill.filled;
         report.asymmetry = asymmetry;
         report.diagnostics =
@@ -1123,6 +1161,23 @@ mod tests {
         // The Mach number of the failed mesh, not of the run: the first mesh that fails is named.
         let e = ensure_mesh_any(&rans, &g, None, &atm, &dir, 1, &[2.0]).unwrap_err().to_string();
         assert!(e.starts_with("[IY-F012] RANS mesh of M = 2: "), "{e}");
+    }
+
+    #[test]
+    fn a_table_that_cannot_be_built_leaves_the_report_of_the_run_in_its_error() {
+        let report = CfdReport {
+            cases: 4,
+            failed: vec![(2.0, 0.0)],
+            failed_cases: vec!["m2.000_a00.00".into()],
+            table_kind: "axisymmetric".into(),
+            ..Default::default()
+        };
+        let e = table_failure(anyhow::anyhow!("[IY-F004] all CFD cases at the lowest Mach number (2) failed\nfirst failed case"), &report);
+        // The message is the one of the error; the report comes along for the caller that writes `cfd_report.json`.
+        assert_eq!(format!("{e:#}"), "[IY-F004] all CFD cases at the lowest Mach number (2) failed\nfirst failed case");
+        let f = e.downcast_ref::<TableFailure>().expect("the error carries the report");
+        assert_eq!((f.report.cases, f.report.failed.len(), f.report.table_kind.as_str()), (4, 1, "axisymmetric"));
+        assert_eq!(f.report.failed_cases, ["m2.000_a00.00"]);
     }
 
     #[test]

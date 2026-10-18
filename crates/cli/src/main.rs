@@ -1576,7 +1576,23 @@ fn cfd_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std::t
     let built =
         cfd::build_table_with_progress(&g, &opt, &aero_options(cfg)?, &out_dir, hash, cfg.aero.extrapolation, &cfd_budget(cfg), raw.as_deref(), &progress);
     pb.finish_and_clear();
-    let (mut table, mut report) = built?;
+    let (mut table, mut report) = match built {
+        Ok(built) => built,
+        Err(e) => {
+            // The cases were solved but the table cannot be built (every case at an edge Mach number failed): the run leaves the
+            // record of its cases all the same (`cfd_cases.csv` was written by the run), then ends with the error.
+            if let Some(failure) = e.downcast_ref::<cfd::TableFailure>() {
+                let mut report = (*failure.report).clone();
+                report.family_hash = family_hash(cfg).ok();
+                outfile::write(&out_path(cfg, "cfd_report.json")?, serde_json::to_string_pretty(&report)?)?;
+                ui().record(&out_dir.join("cfd_cases.csv"));
+                u.info_line("CFD convergence", &report.convergence.counts.line());
+                print_warnings(&cfd::stalled_warning(&report.stalled_cases).into_iter().collect::<Vec<_>>());
+                print_warnings(&cfd::convergence::not_converged_warning(&report.convergence).into_iter().collect::<Vec<_>>());
+            }
+            return Err(e);
+        }
+    };
     report.family_hash = family_hash(cfg).ok();
     fill_lag_terms(cfg, &g, &mut table)?;
     aero_quality::stamp(&mut table, "cfd");

@@ -410,7 +410,12 @@ fn state_of(row: &CaseRow) -> CaseState {
 
 fn sample(value: Option<f64>, state: CaseState, rel: Result<f64, String>) -> Sample {
     match value {
-        None => Sample { value: f64::NAN, state: CaseState::NoResult("not reported".into()), iterative: Iterative::Unavailable("no value".into()) },
+        None => {
+            // A failed case has no value and says why (the classification of the history it left); any other case did not
+            // report this quantity.
+            let state = if matches!(state, CaseState::NoResult(_)) { state } else { CaseState::NoResult("not reported".into()) };
+            Sample { value: f64::NAN, state, iterative: Iterative::Unavailable("no value".into()) }
+        }
         Some(v) => Sample { value: v, state, iterative: rel.map_or_else(Iterative::Unavailable, |r| Iterative::Known(r * v.abs())) },
     }
 }

@@ -703,6 +703,52 @@ fn the_csv_of_failed_missing_and_oscillating_families_is_aligned_with_its_header
 }
 
 #[test]
+fn a_failed_case_in_the_table_of_the_runner_is_a_failed_case_for_the_gci() {
+    use cfd::case::{CaseResult, CaseSpec};
+    use cfd::config::AlphaMode;
+    use cfd::convergence::{Classification, Status};
+    use cfd::runner::{write_cases_csv, CaseOutcome};
+    // The coarsest level of the family lost its case at alpha 4 (diverged). Its cfd_cases.csv is written by the writer of
+    // the runner, with the failed row the product gives: no values, the classification of the history the case left.
+    let td = TempDir::new("gci_runner_failed");
+    let dirs = family(&td, |_, _| {});
+    let level = &dirs[2];
+    let done0: CaseResult = serde_json::from_str(&std::fs::read_to_string(level.join("cfd/m2.000_a00.00/done.json")).unwrap()).unwrap();
+    let diverged = Classification { status: Status::Diverged, reason: "rms[Rho] is not finite at iteration 91".into(), rows_judged: 91, ..Default::default() };
+    let outcomes = vec![
+        CaseOutcome { spec: CaseSpec::new(2.0, 0.0), result: Some(done0), error: None, cached: false, warm: false, assessment: Classification::default() },
+        CaseOutcome {
+            spec: CaseSpec::new(2.0, 4.0),
+            result: None,
+            error: Some("[IY-F119] not converged".into()),
+            cached: false,
+            warm: true,
+            assessment: diverged,
+        },
+    ];
+    write_cases_csv(&level.join("cfd_cases.csv"), &outcomes, &[], AlphaMode::Single).unwrap();
+    std::fs::remove_file(level.join("cfd/m2.000_a04.00/done.json")).unwrap();
+    let (csv, js) = (td.join("g.csv"), td.join("g.json"));
+    let paths: Vec<&Path> = dirs.iter().map(|d| d.as_path()).collect();
+    let o = run_with(&paths, &["--out", csv.to_str().unwrap(), "--json", js.to_str().unwrap()]);
+    let (out, err) = text(&o);
+    assert_eq!(o.status.code(), Some(3), "stdout:\n{out}\nstderr:\n{err}");
+    assert_csv_matches_json(&csv, &js);
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
+    // Every quantity of the failed case fails G4 with the status the case was classified in; the axial force at alpha 0, whose
+    // case finished on every level, is not affected.
+    for q in ["cn", "ca_cfd", "nose_moment"] {
+        let r = find(&j, q, "alpha 4");
+        assert_eq!(r["gates"][3]["verdict"], "fail", "{q}: {r}");
+        let detail = r["gates"][3]["detail"].as_str().unwrap();
+        assert!(detail.contains("has no result") && detail.contains("classified diverged"), "{q}: {detail}");
+        assert_eq!(r["computed"], false);
+    }
+    let ca0 = find(&j, "ca_cfd", "alpha 0");
+    assert_eq!(ca0["computed"], true, "{ca0}");
+}
+
+#[test]
 fn the_reported_gci_in_the_units_of_the_quantity_and_the_flag_for_a_gci_above_the_value() {
     let td = TempDir::new("gci_abs");
     let dirs = family(&td, |_, _| {});

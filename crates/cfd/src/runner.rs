@@ -27,13 +27,16 @@
 //! 0.002 body lengths, and so is their change still to come, extrapolated from the trend over the window with the
 //! residual decay rate.
 //!
-//! * Early stop, checked once a second: the residual target reached (and at least `stable_window` rows), or practically
-//!   converged (after `min_iterations`, the density residual 3 orders below its peak and the coefficients flat over
-//!   `stable_window`, see `History::coefficients_stable`), each with the coefficients settled. SU2 is stopped after
-//!   its next periodic output (restart file of the warm successor, surface file); the case is judged on the history
-//!   and the verdict of that decision (the rows written until the output cannot overturn it). Target reached:
-//!   `converged`, coefficients of the last row; practically converged: accepted, `converged = false`, coefficients
-//!   averaged over the last `n / 4` rows (2 to 100).
+//! * Early stop, checked once a second ([`euler_stop`]): the residual target reached (and at least `stable_window` rows),
+//!   or practically converged (after `min_iterations`, the density residual 3 orders below its peak and the coefficients
+//!   flat over `stable_window`, see `History::coefficients_stable`), each with the coefficients settled, **and** the
+//!   classification of the history so far ([`crate::convergence::classify`]) is `converged`. The classifier takes the
+//!   level of an equation as the largest residual of the last 20 rows, so a residual that has just crossed the target does
+//!   not satisfy it yet; the case runs on until it does, or to the iteration limit. SU2 is stopped after its next periodic
+//!   output (restart file of the warm successor, surface file); the case is judged on the history and the verdict of that
+//!   decision (the rows written until the output cannot overturn it). Target reached: `converged`, coefficients of the
+//!   last row; practically converged: accepted, `converged = false`, coefficients averaged over the last `n / 4` rows
+//!   (2 to 100).
 //! * Iteration limit / timeout with the target reached but the coefficients not settled: accepted, `converged = false`,
 //!   coefficients averaged over the last `n / 4` rows (2 to 100), with a warning.
 //! * Iteration limit / timeout without the target: accepted (`converged = false`) when the density residual dropped at
@@ -75,8 +78,10 @@
 //!   1 % of the force scale ([`History::limit_cycle`]): accepted with the window average, `converged = false`.
 //! * [`RansVerdict::Rejected`]: failed (a warm start is solved again cold first).
 //!
-//! The runner checks the verdict once a second after `min_iterations` and stops SU2 at `Converged` or `Stalled`,
-//! after its next periodic output; the case is judged on the history and verdict of that decision. Without a stop the
+//! The runner checks the verdict once a second after `min_iterations` and stops SU2 at `Stalled`, and at `Converged` once
+//! the classification of the history so far is `converged` as well ([`rans_stop`]; it stops at a stall as it is, the case
+//! ends as not converged), after its next periodic output; the case is judged on the history and verdict of that
+//! decision. Without a stop the
 //! verdict is taken at the end. Stalled and limit-cycle cases are listed as unconverged (`status = unconverged` in
 //! `cfd_cases.csv`). After acceptance the wall y+ of `surface_flow.vtk` is checked: a 95th percentile above 3
 //! (resolved wall) is recorded as a warning in `done.json`.
@@ -118,7 +123,7 @@
 
 use crate::case::{case_hash, case_list, read_done, warm_start_source_for, write_done, AxialRecord, CaseResult, CaseSpec, ResidualPeak};
 use crate::config::{AlphaMode, CfdOptions, FlowModel};
-use crate::convergence::{classify, Classification, Criteria, Reference, Run};
+use crate::convergence::{classify, Classification, Criteria, Reference, Run, Status};
 use crate::forces::{BodyCoeffs, BodyCoeffs6, MarkerCoeffs, Su2Coeffs, Su2Coeffs6};
 use crate::history::{summarize, History, HistorySummary, StabilityKind};
 use crate::su2cfg::{su2_config_case, CaseFiles, RefDims, Stage, STARTUP_RESTART};
@@ -726,6 +731,97 @@ fn assess_failed(setup: &RunSetup, spec: &CaseSpec) -> Classification {
     classify(&h, h.rows.len(), &assessed_run(setup, spec, length_ratio(setup, spec.mach), reference, aborted), &Criteria::default())
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Stop rules and the outcome at the limit: functions of the history, so that the replay of recorded histories runs the
+// product code.
+
+/// Orders the density residual must have dropped below its peak for the Euler "practically converged" stop.
+pub const EULER_PRACTICAL_DROP: f64 = 3.0;
+
+/// The classification of the history so far is `converged` ([`classify`] of all its rows).
+fn classified_converged(h: &History, run: &Run) -> bool {
+    classify(h, h.rows.len(), run, &Criteria::default()).status == Status::Converged
+}
+
+/// What the Euler early stop looks at besides the history.
+pub struct EulerStopRule<'a> {
+    /// `stable_window`: rows of the settled and the flat checks.
+    pub window: usize,
+    pub min_iterations: usize,
+    /// log10 of the residual target (`convergence`).
+    pub minval: f64,
+    pub kind: StabilityKind,
+    pub length_ratio: f64,
+    /// The iteration limit.
+    pub budget: usize,
+    /// The circumstances the classification of the case is made in (the same `Run` as the post-run classification).
+    pub run: &'a Run,
+}
+
+/// The Euler early stop before the classification is asked: the residual target reached (and at least `window` rows) or
+/// practically converged (after `min_iterations`, the density residual [`EULER_PRACTICAL_DROP`] orders below its peak and
+/// the coefficients flat over the window), each with the coefficient trend settled. `Some(reached)`: stop; `reached` says
+/// which of the two it was.
+pub fn euler_stop_candidate(h: &History, r: &EulerStopRule) -> Option<bool> {
+    let reached = h.last_residual().is_some_and(|x| x <= r.minval) && h.rows.len() >= r.window;
+    let practical =
+        h.rows.len() >= r.min_iterations && h.residual_drop_from_peak().is_some_and(|d| d >= EULER_PRACTICAL_DROP) && h.coefficients_stable(r.window, r.kind);
+    ((reached || practical) && h.euler_trend_settled(r.window, r.kind, r.length_ratio, r.budget)).then_some(reached)
+}
+
+/// The Euler early stop: [`euler_stop_candidate`] and the classification of the history so far is `converged`. The
+/// classifier takes the level of an equation as the largest residual of the last [`RANS_RESIDUAL_ROWS`] rows, so a residual
+/// that has just crossed the target is not yet converged for it; the case runs on until it is (or to the limit).
+pub fn euler_stop(h: &History, r: &EulerStopRule) -> Option<bool> {
+    let reached = euler_stop_candidate(h, r)?;
+    classified_converged(h, r.run).then_some(reached)
+}
+
+/// The cold-start peaks a RANS final stage is classified against: those of the cold start it descends from, raised to the
+/// reference of the acceptance (itself raised to the peaks of the stage).
+fn rans_levels(cold: &Reference, reference: ResidualPeak, h: &History) -> Reference {
+    cold.clone().merged(&Reference::from_peak(effective_reference(reference, h)))
+}
+
+/// What the RANS early stop looks at besides the history.
+pub struct RansStopRule<'a> {
+    /// The reference peak of the acceptance (the cold start's, passed along the warm chain).
+    pub reference: ResidualPeak,
+    pub window: usize,
+    pub min_iterations: usize,
+    pub kind: StabilityKind,
+    pub length_ratio: f64,
+    pub budget: usize,
+    /// The cold-start peaks of every equation of the chain.
+    pub cold: &'a Reference,
+    /// The circumstances of the classification, without the peaks (`reference` is set from `cold` and `reference`).
+    pub run: &'a Run,
+}
+
+/// The RANS early stop before the classification is asked: from `min_iterations` on, the verdict of [`rans_verdict`] is
+/// `Converged` or `Stalled`.
+pub fn rans_stop_candidate(h: &History, r: &RansStopRule) -> Option<RansVerdict> {
+    if h.rows.len() < r.min_iterations {
+        return None;
+    }
+    match rans_verdict(h, r.reference, r.window, r.kind, r.length_ratio, r.budget) {
+        v @ (RansVerdict::Converged | RansVerdict::Stalled(_)) => Some(v),
+        _ => None,
+    }
+}
+
+/// The RANS early stop. A `Converged` verdict stops the case when the classification of the history so far is `converged`
+/// as well; a `Stalled` verdict stops it as it is (the case ends as not converged).
+pub fn rans_stop(h: &History, r: &RansStopRule) -> Option<RansVerdict> {
+    match rans_stop_candidate(h, r)? {
+        RansVerdict::Converged => {
+            let run = Run { reference: rans_levels(r.cold, r.reference, h), ..r.run.clone() };
+            classified_converged(h, &run).then_some(RansVerdict::Converged)
+        }
+        v => Some(v),
+    }
+}
+
 /// Whether an SU2 restart file carries the SA variable (an Euler restart cannot seed a RANS case).
 fn restart_has_turbulence(path: &Path) -> bool {
     use std::io::Read;
@@ -858,29 +954,27 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
     };
     let t0 = Instant::now();
     let deadline = (setup.opt.timeout_minutes > 0.0).then(|| t0 + Duration::from_secs_f64(setup.opt.timeout_minutes * 60.0));
-    let min_drop = 3.0;
     let minval = setup.opt.residual_minval();
     let ratio = length_ratio(setup, spec.mach);
     let budget = setup.opt.iterations;
+    // Post-run only for the solver; the stop rule asks the same classification (this `Run`) as the one stored.
+    let run_of = assessed_run(setup, &spec, ratio, chain_peaks, false);
     // SU2 runs to a floor far below the target (see `su2cfg`); the runner stops it, after its next periodic output
-    // (the restart file of the warm starts), when
+    // (the restart file of the warm starts), when ([`euler_stop`])
     // * the residual reached the target and the coefficient trend has settled ([`History::euler_trend_settled`]), or
     // * practically converged (typical for Euler wake limit cycles): residual down 3 orders, the coefficients flat over
-    //   `stable_window` iterations and their trend settled.
+    //   `stable_window` iterations and their trend settled,
+    // and the classification of the history so far is `converged`.
     // The stop decision: rows of the history then and whether the target was reached (see `judged_at_stop`).
     let decision: std::cell::Cell<Option<(usize, bool)>> = std::cell::Cell::new(None);
-    let stop = |h: &History| {
-        let w = setup.opt.stable_window;
-        let settled = || h.euler_trend_settled(w, kind, ratio, budget);
-        let reached = h.last_residual().is_some_and(|r| r <= minval) && h.rows.len() >= w;
-        let practical =
-            h.rows.len() >= setup.opt.min_iterations && h.residual_drop_from_peak().is_some_and(|d| d >= min_drop) && h.coefficients_stable(w, kind);
-        if (reached || practical) && settled() {
+    let rule =
+        EulerStopRule { window: setup.opt.stable_window, min_iterations: setup.opt.min_iterations, minval, kind, length_ratio: ratio, budget, run: &run_of };
+    let stop = |h: &History| match euler_stop(h, &rule) {
+        Some(reached) => {
             decision.set(Some((h.rows.len(), reached)));
             StopAction::AfterOutput(2 * crate::su2cfg::OUTPUT_FREQ + 5)
-        } else {
-            StopAction::Continue
         }
+        None => StopAction::Continue,
     };
     let cfg = su2_config_case(setup.opt, &spec, &setup.dims, &setup.atm, &files);
     let run = match solve(setup, i, &dir, ("case.cfg", "su2.log", "history.csv"), &cfg, deadline, &stop, tx)? {
@@ -909,7 +1003,7 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
         None => {
             let reached = h.last_residual().is_some_and(|r| r <= minval);
             let settled = h.euler_trend_settled(setup.opt.stable_window.min(n).max(2), kind, ratio, budget);
-            (reached, settled, !reached && h.residual_drop_from_peak().is_some_and(|d| d >= min_drop) && h.coefficients_stable(window, kind))
+            (reached, settled, !reached && h.residual_drop_from_peak().is_some_and(|d| d >= EULER_PRACTICAL_DROP) && h.coefficients_stable(window, kind))
         }
     };
     let mut warnings = Vec::new();
@@ -959,7 +1053,7 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
         warnings,
         // Post-run assessment of the history up to the judged row. Every equation is measured from its peak in the cold
         // start the case descends from: its own history, or the chain's peaks when it restarts from a neighbour.
-        convergence: classify(&h, h.rows.len(), &assessed_run(setup, &spec, ratio, chain_peaks, false), &Criteria::default()),
+        convergence: classify(&h, h.rows.len(), &run_of, &Criteria::default()),
     };
     for w in &result.warnings {
         eprintln!("{}", crate::coded_line("warning", &format!("aero.cfd: case {}:", spec.dir_name()), w));
@@ -1050,21 +1144,39 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
         };
         let files = CaseFiles { mesh: mesh.clone(), restart_from: Some(restart_from), stage: Stage::Final, conservative };
         let cfg = su2_config_case(opt, &spec, &setup.dims, &setup.atm, &files);
-        // Stop when converged, or early when the solution diverges (instead of running into the iteration limit). The
-        // decision (rows then, verdict) is what the case is judged on (see `judged_at_stop`).
+        // Stop when converged, or early when the solution diverges (instead of running into the iteration limit). A
+        // `Converged` verdict stops the case once the classification of the history so far is `converged` as well, a
+        // `Stalled` one as it is ([`rans_stop`]). The decision (rows then, verdict) is what the case is judged on (see
+        // `judged_at_stop`).
         let decision: std::cell::RefCell<Option<(usize, RansVerdict)>> = std::cell::RefCell::new(None);
+        // The cold-start peaks of the chain the stage descends from (its own first-order stage, or the neighbour's).
+        let cold = if is_warm {
+            chain_peaks.clone()
+        } else {
+            History::read(&dir.join("history_startup.csv")).ok().map(|s| Reference::from_history(&s)).unwrap_or_default()
+        };
+        let run_of = assessed_run(setup, &spec, ratio, Reference::default(), false);
+        let rule = RansStopRule {
+            reference,
+            window: opt.stable_window,
+            min_iterations: opt.min_iterations,
+            kind,
+            length_ratio: ratio,
+            budget: opt.iterations,
+            cold: &cold,
+            run: &run_of,
+        };
         let stop = |h: &History| {
             if h.rans_divergence().is_some() {
                 return StopAction::Now;
             }
-            if h.rows.len() >= opt.min_iterations {
-                let v = rans_verdict(h, reference, opt.stable_window, kind, ratio, opt.iterations);
-                if matches!(v, RansVerdict::Converged | RansVerdict::Stalled(_)) {
+            match rans_stop(h, &rule) {
+                Some(v) => {
                     *decision.borrow_mut() = Some((h.rows.len(), v));
-                    return StopAction::AfterOutput(2 * crate::su2cfg::OUTPUT_FREQ + 5);
+                    StopAction::AfterOutput(2 * crate::su2cfg::OUTPUT_FREQ + 5)
                 }
+                None => StopAction::Continue,
             }
-            StopAction::Continue
         };
         let run = match solve(setup, i, &dir, ("case.cfg", "su2.log", "history.csv"), &cfg, deadline, &stop, tx)? {
             Ok(r) => r,
@@ -1179,15 +1291,7 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             // Post-run assessment of the final stage up to the judged row. Every equation is measured from its peak in
             // the cold start this case descends from (its own first-order stage, or the chain's), the density and SA
             // equations from the reference of the acceptance.
-            convergence: {
-                let cold = if is_warm {
-                    chain_peaks.clone()
-                } else {
-                    History::read(&dir.join("history_startup.csv")).ok().map(|s| Reference::from_history(&s)).unwrap_or_default()
-                };
-                let levels = cold.merged(&Reference::from_peak(effective_reference(reference, &h)));
-                classify(&h, h.rows.len(), &assessed_run(setup, &spec, ratio, levels, false), &Criteria::default())
-            },
+            convergence: classify(&h, h.rows.len(), &Run { reference: rans_levels(&cold, reference, &h), ..run_of.clone() }, &Criteria::default()),
         };
         write_done(&dir, &result)?;
         let _ = std::fs::remove_file(dir.join(STARTUP_RESTART));
@@ -2376,6 +2480,96 @@ exit 0
         assert_eq!((j.rows.len(), v), (3, 3));
         // A decision beyond the history (cannot happen) falls back to judging the whole history.
         assert_eq!(judged_at_stop(&h, Some((9, 0)), |_| 1).1, 1);
+    }
+
+    /// A history of `n` rows with the given residual levels per row and constant coefficients (CFx 0.3, CFz 0.2, CMy -1.6):
+    /// `Inner_Iter`, `rms[Rho]`, `rms[RhoV]` and, with `nu`, `rms[nu]`.
+    fn levels_hist(n: usize, rho: impl Fn(usize) -> f64, rhov: impl Fn(usize) -> f64, nu: Option<&dyn Fn(usize) -> f64>) -> History {
+        let mut t = String::from(if nu.is_some() {
+            "\"Inner_Iter\",\"rms[Rho]\",\"rms[RhoV]\",\"rms[nu]\",\"CFx\",\"CFz\",\"CMy\"\n"
+        } else {
+            "\"Inner_Iter\",\"rms[Rho]\",\"rms[RhoV]\",\"CFx\",\"CFz\",\"CMy\"\n"
+        });
+        for i in 0..n {
+            match nu {
+                Some(nu) => t += &format!("{i},{},{},{},0.3,0.2,-1.6\n", rho(i), rhov(i), nu(i)),
+                None => t += &format!("{i},{},{},0.3,0.2,-1.6\n", rho(i), rhov(i)),
+            }
+        }
+        History::parse(&t).unwrap()
+    }
+
+    /// The first number of rows `n` (from `from` up) at which `f` holds for the first `n` rows of `h`.
+    fn first_rows<T>(h: &History, from: usize, f: impl Fn(&History) -> Option<T>) -> Option<(usize, T)> {
+        (from..=h.rows.len()).find_map(|n| f(&h.prefix(n)).map(|v| (n, v)))
+    }
+
+    #[test]
+    fn the_euler_stop_waits_until_the_classification_is_converged() {
+        let run = Run { window: 60, budget: 3000, length_ratio: 10.0, target: Some(-6.0), ..Default::default() };
+        let rule = EulerStopRule { window: 60, min_iterations: 100, minval: -6.0, kind: StabilityKind::Pitch, length_ratio: 10.0, budget: 3000, run: &run };
+        // The density falls 0.1 orders per row and is below the target of -6 from row 50; the y-momentum falls 0.025 orders
+        // per row and has dropped the 2 orders it needs (and so has the largest of its last 20 rows) at row 100.
+        let h = levels_hist(300, |i| (-1.0 - 0.1 * i as f64).max(-12.0), |i| (-1.0 - 0.025 * i as f64).max(-6.0), None);
+        let (before, reached) = first_rows(&h, 20, |p| euler_stop_candidate(p, &rule)).expect("the target is reached and the coefficients are flat");
+        let (now, reached_now) = first_rows(&h, 20, |p| euler_stop(p, &rule)).expect("the classification becomes converged");
+        assert!(reached && reached_now);
+        assert!(before <= 70 && now > before + 20, "candidate at {before}, stop at {now}");
+        // The stop is at the first row at which the classification says converged, and not before.
+        let status = |n: usize| classify(&h, n, &run, &Criteria::default()).status;
+        assert_eq!(status(now), Status::Converged);
+        assert_ne!(status(now - 1), Status::Converged);
+        // An equation that never drops enough keeps the case running to the limit, whatever the density does.
+        let stuck = levels_hist(300, |i| (-1.0 - 0.1 * i as f64).max(-12.0), |i| (-1.0 - 0.1 * i as f64).max(-2.5), None);
+        assert!(first_rows(&stuck, 20, |p| euler_stop_candidate(p, &rule)).is_some());
+        assert!(first_rows(&stuck, 20, |p| euler_stop(p, &rule)).is_none());
+        // Practically converged (the density 3 orders down but short of the target) is held to the same rule.
+        let rule = EulerStopRule { minval: -14.0, ..rule };
+        let plateau = |lag: f64| levels_hist(300, move |i| (-1.0 - 0.1 * i as f64).max(-5.2), move |i| (-1.0 - lag * i as f64).max(-4.0), None);
+        let (p, reached) = first_rows(&plateau(0.05), 20, |q| euler_stop_candidate(q, &rule)).unwrap();
+        assert!(!reached && p >= 100);
+        let (s, reached) = first_rows(&plateau(0.05), 20, |q| euler_stop(q, &rule)).unwrap();
+        assert!(!reached && s >= p);
+        assert!(first_rows(&levels_hist(300, |i| (-1.0 - 0.1 * i as f64).max(-5.2), |i| (-1.0 - 0.1 * i as f64).max(-2.5), None), 20, |q| euler_stop(
+            q, &rule
+        ))
+        .is_none());
+    }
+
+    #[test]
+    fn the_rans_stop_on_a_converged_verdict_waits_for_the_classification_and_a_stall_does_not() {
+        let reference = ResidualPeak { rho: -1.0, nu: -4.0 };
+        let cold = Reference::from_peak(reference);
+        let run = Run { window: 20, budget: 4000, length_ratio: 18.0, ..Default::default() };
+        let rule =
+            RansStopRule { reference, window: 20, min_iterations: 40, kind: StabilityKind::Pitch, length_ratio: 18.0, budget: 4000, cold: &cold, run: &run };
+        // Density and SA fall far enough at row 60, the coefficients are flat: the verdict is `Converged`. The y-momentum
+        // falls 1 order only, the 2 it needs never come: the case is not stopped.
+        let rho = |i: usize| (-1.0 - 0.1 * i as f64).max(-6.0);
+        let nu = |i: usize| (-4.0 - 0.1 * i as f64).max(-9.0);
+        let lagging = levels_hist(200, rho, |i| (-1.0 - 0.1 * i as f64).max(-2.0), Some(&nu));
+        assert!(matches!(first_rows(&lagging, 40, |p| rans_stop_candidate(p, &rule)), Some((_, RansVerdict::Converged))));
+        assert!(first_rows(&lagging, 40, |p| rans_stop(p, &rule)).is_none());
+        // The y-momentum drops the 2 orders at row 40 and the largest of its last 20 rows at row 60 or so: the stop comes then.
+        let good = levels_hist(200, rho, |i| (-1.0 - 0.1 * i as f64).max(-4.0), Some(&nu));
+        let (before, _) = first_rows(&good, 40, |p| rans_stop_candidate(p, &rule)).unwrap();
+        let (now, v) = first_rows(&good, 40, |p| rans_stop(p, &rule)).unwrap();
+        assert_eq!(v, RansVerdict::Converged);
+        assert!(now >= before, "candidate at {before}, stop at {now}");
+        // A stalled residual stops the case as before, whatever the classification says.
+        let stalled = {
+            let mut t = String::from("\"Inner_Iter\",\"rms[Rho]\",\"rms[nu]\",\"CFx\",\"CFz\",\"CMy\"\n");
+            for i in 0..800 {
+                let rho = if i % 40 < 8 { -5.9 } else { -4.4 };
+                let w = 1e-4 * ((i % 7) as f64 - 3.0);
+                t += &format!("{i},{rho},-8.3,{},{},{}\n", 0.39 + w, 0.1 + w, -1.2 - 12.0 * w);
+            }
+            History::parse(&t).unwrap()
+        };
+        let cold = Reference::from_peak(ResidualPeak { rho: -3.5, nu: -7.0 });
+        let rule = RansStopRule { reference: ResidualPeak { rho: -3.5, nu: -7.0 }, window: 200, min_iterations: 400, budget: 4000, cold: &cold, ..rule };
+        assert!(matches!(rans_stop(&stalled, &rule), Some(RansVerdict::Stalled(_))));
+        assert!(matches!(rans_stop_candidate(&stalled, &rule), Some(RansVerdict::Stalled(_))));
     }
 
     #[test]

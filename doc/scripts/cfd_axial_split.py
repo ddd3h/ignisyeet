@@ -37,7 +37,7 @@ pts, tets, mk = read_mesh(wd / "mesh" / "mesh.su2")
 cfg = read_cfg(wd / case / "case.cfg")
 # The conservative columns below are compared with the dimensional freestream pressure of the file.
 assert cfg.get("REF_DIMENSIONALIZATION", "DIMENSIONAL") == "DIMENSIONAL", "this diagnostic reads SI units; surface_flow.csv of a non-dimensional run holds non-dimensional values"
-sf =np.genfromtxt(wd / case / "surface_flow.csv", delimiter=",", skip_header=1)
+sf = np.genfromtxt(wd / case / "surface_flow.csv", delimiter=",", skip_header=1)
 g = float(cfg["GAMMA_VALUE"]); pinf = float(cfg["FREESTREAM_PRESSURE"]); minf = float(cfg["MACH_NUMBER"])
 rho = sf[:, 4]; m2 = sf[:, 5]**2 + sf[:, 6]**2 + sf[:, 7]**2
 p = np.full(len(pts), np.nan); p[sf[:, 0].astype(np.int64)] = (g - 1) * (sf[:, 8] - 0.5 * m2 / rho)

@@ -1041,6 +1041,12 @@ pub struct ConvergenceSummary {
 }
 
 impl ConvergenceSummary {
+    /// The cases that were kept (not among `failed_cases`, the directory names of the failed ones) although their classification
+    /// says they are not converged: `unfinished`, `stalled` or `limit_cycle`. The same source as [`StatusCounts::line`].
+    pub fn kept_unconverged(&self, failed_cases: &[String]) -> usize {
+        self.cases.iter().filter(|c| c.status.is_unconverged() && !failed_cases.contains(&c.case)).count()
+    }
+
     pub fn from_cases<'a>(cases: impl IntoIterator<Item = (String, &'a Classification)>) -> Self {
         let mut s = Self::default();
         for (name, c) in cases {

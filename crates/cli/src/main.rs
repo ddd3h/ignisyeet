@@ -1609,15 +1609,7 @@ fn cfd_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std::t
     write_cfd_drag(cfg, &report)?;
     ui().record(&out_dir.join("cfd_cases.csv"));
     if u.plain() {
-        println!(
-            "Aero table: CFD, {} cases ({} failed, {} unconverged), {} cells, {:.1?} -> {}",
-            report.cases,
-            report.failed.len(),
-            report.unconverged.len(),
-            report.mesh_cells,
-            start.elapsed(),
-            path.display()
-        );
+        println!("{}", cfd_table_line(&report, start.elapsed(), path));
     }
     u.done_line("CFD", &format!("{} cases, {} failed, {} cells", report.cases, report.failed.len(), report.mesh_cells), start.elapsed());
     u.info_line("CFD convergence", &report.convergence.counts.line());
@@ -1627,6 +1619,21 @@ fn cfd_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std::t
     print_warnings(&report.warnings.iter().find(|w| w.starts_with("[IY-F530]")).cloned().into_iter().collect::<Vec<_>>());
     show_table(&table, Some(start.elapsed()), sub);
     Ok(table)
+}
+
+/// The summary line of a CFD table in plain output. The failed cases are those with no result; the unconverged ones are the cases
+/// that were kept although their classification says they are not converged, counted from the same classification as the
+/// `CFD convergence` line that follows it (a case that stopped short of the residual target is not unconverged on that account).
+fn cfd_table_line(report: &cfd::CfdReport, elapsed: std::time::Duration, path: &Path) -> String {
+    format!(
+        "Aero table: CFD, {} cases ({} failed, {} unconverged), {} cells, {:.1?} -> {}",
+        report.cases,
+        report.failed.len(),
+        report.convergence.kept_unconverged(&report.failed_cases),
+        report.mesh_cells,
+        elapsed,
+        path.display()
+    )
 }
 
 /// The record of a CFD run whose table could not be built: `cfd_report.json` from the report the library returned in its error,
@@ -3481,6 +3488,41 @@ mod tests {
         assert!(written["warnings"][0].as_str().unwrap().starts_with("[IY-F530]"));
         // no table is written by this function
         assert!(!out_dir.join("aero_table.csv").exists());
+    }
+
+    #[test]
+    fn the_unconverged_count_of_the_cfd_summary_line_comes_from_the_classification_like_the_line_after_it() {
+        use cfd::convergence::{Classification, ConvergenceSummary, Status};
+        let class = |s| Classification { status: s, ..Default::default() };
+        let line = |report: &cfd::CfdReport| cfd_table_line(report, std::time::Duration::from_secs(5), Path::new("out/aero_table.csv"));
+        // A case that stopped as practically converged: classified `converged`, but the residual target was not reached (`unconverged`
+        // of the report lists it by that target). The classification is the source of both lines: no unconverged case.
+        let (c1, c2) = (class(Status::Converged), class(Status::Converged));
+        let report = cfd::CfdReport {
+            cases: 2,
+            unconverged: vec![(2.35, 4.0)],
+            unconverged_cases: vec!["m2.350_a04.00".into()],
+            convergence: ConvergenceSummary::from_cases([("m2.350_a00.00".to_string(), &c1), ("m2.350_a04.00".to_string(), &c2)]),
+            mesh_cells: 209_052,
+            ..Default::default()
+        };
+        assert!(line(&report).starts_with("Aero table: CFD, 2 cases (0 failed, 0 unconverged), 209052 cells"), "{}", line(&report));
+        assert_eq!(report.convergence.counts.line(), "2 converged, 0 unfinished, 0 stalled, 0 limit_cycle, 0 diverged, 0 unknown");
+        // A kept stalled case is unconverged; a failed case that is classified diverged is failed, not unconverged as well.
+        let (ok, stalled, diverged) = (class(Status::Converged), class(Status::Stalled), class(Status::Diverged));
+        let report = cfd::CfdReport {
+            cases: 3,
+            failed: vec![(2.35, 8.0)],
+            failed_cases: vec!["m2.350_a08.00".into()],
+            convergence: ConvergenceSummary::from_cases([
+                ("m2.350_a00.00".to_string(), &ok),
+                ("m2.350_a04.00".to_string(), &stalled),
+                ("m2.350_a08.00".to_string(), &diverged),
+            ]),
+            ..Default::default()
+        };
+        assert!(line(&report).starts_with("Aero table: CFD, 3 cases (1 failed, 1 unconverged),"), "{}", line(&report));
+        assert_eq!(report.convergence.counts.line(), "1 converged, 0 unfinished, 1 stalled, 0 limit_cycle, 1 diverged, 0 unknown");
     }
 
     #[test]

@@ -36,8 +36,8 @@
 //!   level of an equation as the largest residual of the last 20 rows, so a residual that has just crossed the target does
 //!   not satisfy it yet; the case runs on until it does, or to the iteration limit. SU2 is then asked to finish (see
 //!   "Stopping SU2" below): it writes its restart and surface files and exits, and the case is judged on the history and the
-//!   verdict of that decision (the rows SU2 writes until it exits cannot overturn it). The decision row is the first row, since
-//!   the last look at the history (once a second), at which the rule holds ([`first_row`]). Target reached: `converged`,
+//!   verdict of that decision (the rows SU2 writes until it exits cannot overturn it). The decision row is the first row at which
+//!   the rule holds, every row tried in turn ([`first_row`]). Target reached: `converged`,
 //!   coefficients of the decision row; practically converged: accepted, `converged = false`, coefficients averaged over the
 //!   last `n / 4` rows (2 to 100).
 //! * No early stop (the iteration limit, a timeout, SU2's own stop at its residual floor): the history is classified and
@@ -90,12 +90,13 @@
 //! `diverged` or `unknown` fails (IY-F119) whichever verdict ended it, a `Stalled` or `LimitCycle` one and one that a stall stop
 //! ended included, and a warm start is solved again cold first.
 //!
-//! The runner checks the verdict once a second after `min_iterations` and stops SU2 at `Stalled`, and at `Converged` once
-//! the classification of the history so far is `converged` as well ([`rans_stop`]; it stops at a stall as it is, the case
-//! ends as not converged); SU2 is asked to finish, and the case is judged on the history and verdict of that decision: the
-//! first row since the last look at which the rule holds ([`first_row`]), so that the judged row does not depend on where the
-//! look fell. Without a stop the verdict is taken at the end. Stalled and limit-cycle cases are listed as unconverged (`status = unconverged` in
-//! `cfd_cases.csv`). After acceptance the wall y+ of `surface_flow.vtk` is checked: a 95th percentile above 3
+//! The runner checks the verdict once a second after `min_iterations` and stops SU2 at `Converged` once the classification of
+//! the history so far is `converged` as well, and at `Stalled` unless that classification is `diverged` or `unknown` ([`rans_stop`]:
+//! the stall stop waits like the converged stop, and the case runs on to the iteration limit or the time limit, where
+//! [`rans_end`] decides; a stalled case ends as not converged); SU2 is asked to finish, and the case is judged on the history and
+//! verdict of that decision: the first row at which the rule holds, every row tried in turn ([`first_row`]), so that the judged row
+//! does not depend on when the looks fell. Without a stop the verdict is taken at the end. Stalled and limit-cycle cases are listed
+//! as unconverged (`status = unconverged` in `cfd_cases.csv`). After acceptance the wall y+ of `surface_flow.vtk` is checked: a 95th percentile above 3
 //! (resolved wall) is recorded as a warning in `done.json`.
 //!
 //! # Classification
@@ -108,8 +109,10 @@
 //! is accepted as `converged` is classified `converged`. A RANS case is measured against the cold-start peaks of its
 //! chain: its own first-order stage, or those of the neighbour it restarts from.
 //!
-//! Children run in their own process group and are killed on Ctrl-C / SIGTERM; finished cases
-//! keep their `done.json`.
+//! The command of a run (the MPI launcher) is started in a process group of its own. On Ctrl-C / SIGTERM, when the time limit
+//! comes and the SU2 processes cannot be asked to finish, and when SU2 does not exit within [`FINISH_GRACE`] of the request, the
+//! runner sends SIGTERM to that group and, a moment later, SIGKILL to it and to every process below the launcher: Open MPI 5
+//! starts the ranks in process groups of their own, which the group does not hold. Finished cases keep their `done.json`.
 //!
 //! # Commands, divergence and stopping
 //!
@@ -143,8 +146,9 @@
 //! runner) all three files have to be there, since SU2's final write creates them. A non-zero exit status after the request, or
 //! a kill after the wait ran out, is a warning (`IY-F531`). The size check cannot see a part of a restart file that was never
 //! written (MPI-IO writes every rank's part at its own offset); that is why SU2 is let to finish and not killed. A result found
-//! on disk with a cut restart file is solved again. The runner terminates a diverged solution with SIGTERM to the whole group
-//! instead (its files are not used).
+//! on disk with a cut restart file is solved again. The runner terminates a diverged solution with SIGTERM to the launcher's
+//! process group instead (its files are not used): the launcher aborts the job and takes its ranks with it, and what is left
+//! of the run after 30 s is killed (see above).
 //!
 //! # Verification record
 //!
@@ -344,22 +348,49 @@ mod sys {
 
 use sys::SignalGuard;
 
-/// A child process group that is killed when dropped.
-struct Group(Child);
+/// The command of one SU2 run (the MPI launcher, or SU2 itself for one rank), in a process group of its own, and the means to end
+/// it; killed when dropped.
+///
+/// The launcher's group holds the launcher alone: Open MPI 5 (PRRTE) starts every rank in a process group of its own, so a signal
+/// to the group reaches the ranks only as far as the launcher passes it on, and a launcher that is killed leaves them running
+/// (SU2 catches SIGTERM). Every way of ending a run by force therefore looks up the processes below the launcher first and kills
+/// them as well ([`Group::kill`]).
+struct Group {
+    child: Child,
+    /// File name of the SU2 executable ([`su2_exe_name`]).
+    exe: String,
+    /// One rank: the child is SU2 itself.
+    single: bool,
+}
 
 impl Group {
-    fn kill(&mut self, sig: i32) {
-        sys::kill_group(&self.0, sig);
+    /// Sends `sig` to the launcher's process group.
+    fn signal_group(&self, sig: i32) {
+        sys::kill_group(&self.child, sig);
+    }
+
+    /// The SU2 processes of the run: by name below the launcher ([`su2_processes`]). Empty when they cannot be told apart from it.
+    fn su2_pids(&self) -> Vec<i32> {
+        su2_processes(&sys::process_table(), self.child.id() as i32, &self.exe, self.single)
+    }
+
+    /// Ends the run by force (its files do not matter): SIGTERM to the launcher's group, `pause`, then SIGKILL to the group and to
+    /// every process that was below the launcher when the first signal went out, whatever its name (found beforehand: the ranks
+    /// are in groups of their own, and a launcher that dies leaves them to init), and the wait for the launcher.
+    fn kill(&mut self, pause: Duration) {
+        let below = process_tree(&sys::process_table(), self.child.id() as i32);
+        self.signal_group(sys::SIGTERM);
+        std::thread::sleep(pause);
+        self.signal_group(sys::SIGKILL);
+        below.iter().for_each(|&p| sys::signal(p, sys::SIGKILL));
+        let _ = self.child.wait();
     }
 }
 
 impl Drop for Group {
     fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(None)) {
-            self.kill(sys::SIGTERM);
-            std::thread::sleep(Duration::from_millis(200));
-            self.kill(sys::SIGKILL);
-            let _ = self.0.wait();
+        if matches!(self.child.try_wait(), Ok(None)) {
+            self.kill(Duration::from_millis(200));
         }
     }
 }
@@ -454,7 +485,8 @@ fn command(setup: &RunSetup, dir: &Path, cfg: &str, log: &str) -> Result<std::pr
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StopAction {
     Continue,
-    /// Stop now, the files do not matter (a diverged solution): SIGTERM to the whole process group.
+    /// Stop now, the files do not matter (a diverged solution): SIGTERM to the launcher's process group (the ranks, which have
+    /// process groups of their own, get it through the launcher, which aborts the job).
     Now,
     /// Ask SU2 to finish: it completes the iteration it is in, writes its restart and surface files, and exits by itself. The
     /// files are then those of the last history row, and complete (see [`solve`]).
@@ -464,6 +496,21 @@ enum StopAction {
 /// How long SU2 is given to finish and exit after it was asked to (the final write of a large case takes some seconds); after
 /// that it is killed and its files are checked like any other.
 const FINISH_GRACE: Duration = Duration::from_secs(300);
+
+/// [`FINISH_GRACE`]; the tests shorten it (milliseconds, 0: not set).
+fn finish_grace() -> Duration {
+    #[cfg(test)]
+    {
+        let ms = FINISH_GRACE_TEST_MS.load(Ordering::SeqCst);
+        if ms > 0 {
+            return Duration::from_millis(ms);
+        }
+    }
+    FINISH_GRACE
+}
+
+#[cfg(test)]
+static FINISH_GRACE_TEST_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// One SU2 process of a case.
 struct Solve {
@@ -511,10 +558,8 @@ fn parse_ps(text: &str) -> Vec<(i32, i32, String)> {
         .collect()
 }
 
-/// The pids of the SU2 processes of the run started as `root` (the MPI launcher, or SU2 itself when `single`): the processes below
-/// `root` that are the executable `exe`; for a single process `root` itself when none is found. Never the launcher: a signal to
-/// `mpirun` makes it abort the job, which kills SU2 while it writes its files.
-fn su2_processes(table: &[(i32, i32, String)], root: i32, exe: &str, single: bool) -> Vec<i32> {
+/// The processes below `root` in the process table (children, their children, ...), `root` not included.
+fn process_tree(table: &[(i32, i32, String)], root: i32) -> Vec<i32> {
     let mut below = vec![root];
     let mut k = 0;
     while k < below.len() {
@@ -522,6 +567,16 @@ fn su2_processes(table: &[(i32, i32, String)], root: i32, exe: &str, single: boo
         below.extend(table.iter().filter(|t| t.1 == parent && !below.contains(&t.0)).map(|t| t.0).collect::<Vec<_>>());
         k += 1;
     }
+    below.remove(0);
+    below
+}
+
+/// The pids of the SU2 processes of the run started as `root` (the MPI launcher, or SU2 itself when `single`): the processes below
+/// `root` that are the executable `exe`; for a single process `root` itself when none is found. Never the launcher: a signal to
+/// `mpirun` makes it abort the job, which kills SU2 while it writes its files.
+fn su2_processes(table: &[(i32, i32, String)], root: i32, exe: &str, single: bool) -> Vec<i32> {
+    let mut below = process_tree(table, root);
+    below.push(root);
     let found: Vec<i32> = table.iter().filter(|t| below.contains(&t.0) && same_executable(&t.2, exe)).map(|t| t.0).collect();
     if !found.is_empty() {
         found
@@ -561,30 +616,27 @@ fn solve(
     // A history left by an earlier attempt must not be judged as this run's.
     let _ = std::fs::remove_file(dir.join(history));
     let mut cmd = command(setup, dir, cfg, log)?;
+    let exe = su2_exe_name(setup);
     let mut child = match cmd.spawn() {
-        Ok(c) => Group(c),
+        Ok(c) => Group { child: c, exe, single: setup.ranks <= 1 },
         Err(e) => return Ok(Err(format!("[IY-F110] cannot start SU2: {e}"))),
     };
-    let exe = su2_exe_name(setup);
     // When SU2 was asked to finish, and whether the deadline did it.
     let mut finishing: Option<Instant> = None;
     let (mut timed_out, mut ran_on) = (false, false);
     // Asks SU2 to finish: SIGTERM to its own processes. `false`: they cannot be told apart from the launcher.
     let finish = |child: &Group| -> bool {
-        let pids = su2_processes(&sys::process_table(), child.0.id() as i32, &exe, setup.ranks <= 1);
+        let pids = child.su2_pids();
         pids.iter().for_each(|&p| sys::signal(p, sys::SIGTERM));
         !pids.is_empty()
     };
     let mut last_poll = Instant::now() - Duration::from_secs(10);
     loop {
         if CANCEL.load(Ordering::SeqCst) {
-            child.kill(sys::SIGTERM);
-            std::thread::sleep(Duration::from_millis(300));
-            child.kill(sys::SIGKILL);
-            let _ = child.0.wait();
+            child.kill(Duration::from_millis(300));
             bail!("[IY-F111] interrupted");
         }
-        if let Some(st) = child.0.try_wait()? {
+        if let Some(st) = child.child.try_wait()? {
             return Ok(Ok(Solve { status: finishing.is_none().then_some(st), exit: Some(st), timed_out, ran_on }));
         }
         if deadline.is_some_and(|d| Instant::now() > d) && finishing.is_none() {
@@ -592,19 +644,14 @@ fn solve(
             if finish(&child) {
                 finishing = Some(Instant::now());
             } else {
-                child.kill(sys::SIGTERM);
-                std::thread::sleep(Duration::from_millis(500));
-                child.kill(sys::SIGKILL);
-                let _ = child.0.wait();
+                // The processes cannot be told apart from the launcher: the run is ended by force, all that is below it.
+                child.kill(Duration::from_millis(500));
                 return Ok(Ok(Solve { status: None, exit: None, timed_out, ran_on }));
             }
         }
-        if finishing.is_some_and(|t| t.elapsed() > FINISH_GRACE) {
-            // SU2 did not exit in time: killed, and its files checked like any other.
-            child.kill(sys::SIGTERM);
-            std::thread::sleep(Duration::from_millis(500));
-            child.kill(sys::SIGKILL);
-            let _ = child.0.wait();
+        if finishing.is_some_and(|t| t.elapsed() > finish_grace()) {
+            // SU2 did not exit in time: killed (with every process below the launcher), and its files checked like any other.
+            child.kill(Duration::from_millis(500));
             return Ok(Ok(Solve { status: None, exit: None, timed_out, ran_on }));
         }
         if last_poll.elapsed() >= Duration::from_secs(1) {
@@ -617,12 +664,14 @@ fn solve(
                     match stop(&h) {
                         StopAction::Continue => {}
                         StopAction::Now => {
-                            child.kill(sys::SIGTERM);
+                            // The launcher aborts the job on SIGTERM and takes its ranks with it; whatever is left of the run
+                            // after 30 s is killed when `child` is dropped on return.
+                            child.signal_group(sys::SIGTERM);
                             let t = Instant::now();
-                            while t.elapsed() < Duration::from_secs(30) && child.0.try_wait()?.is_none() {
+                            while t.elapsed() < Duration::from_secs(30) && child.child.try_wait()?.is_none() {
                                 std::thread::sleep(Duration::from_millis(100));
                             }
-                            return Ok(Ok(Solve { status: None, exit: child.0.try_wait()?, timed_out, ran_on }));
+                            return Ok(Ok(Solve { status: None, exit: child.child.try_wait()?, timed_out, ran_on }));
                         }
                         // After the decision the rule is asked again only for a divergence; `ran_on` keeps it from asking SU2
                         // to finish a second time.
@@ -639,7 +688,7 @@ fn solve(
                                         "warning",
                                         &format!("aero.cfd: case {case}:"),
                                         &format!(
-                                            "[IY-F530] the stop rule is met at iteration {}, but the SU2 processes cannot be found among the children of the MPI launcher; SU2 runs on to its end",
+                                            "[IY-F530] the stop rule is met (at the check of iteration {}), but the SU2 processes cannot be found among the children of the MPI launcher; SU2 runs on to its end",
                                             h.rows.len()
                                         )
                                     )
@@ -941,10 +990,10 @@ pub fn euler_stop(h: &History, r: &EulerStopRule) -> Option<bool> {
 }
 
 /// The first number of rows `n >= from` (and at least 1) of `h` for which the stop rule `rule` holds on the first `n` rows, with
-/// its result. The runner looks at the history once a second and sees the rule hold at some row count `N`; with `from` one more
-/// than the row count of the look before, in which it did not hold, this is the first row since then at which it does, so that a
-/// case is judged where the rule was first met and not where the poll happened to fall. `None` when it holds at no row of the
-/// range (it held at `N`, so this does not happen for the rules of the runner).
+/// its result. The runner looks at the history once a second and tries the rule on every row that came since its last look
+/// (`from` is one more than the row count of that look), in order, so that a case is judged where the rule was first met and not
+/// where a look happened to fall, also when the rule holds at one row and not at the next. `None` when it holds at no row of the
+/// range.
 pub fn first_row<T>(h: &History, from: usize, rule: impl Fn(&History) -> Option<T>) -> Option<(usize, T)> {
     (from.max(1)..=h.rows.len()).find_map(|n| rule(&h.prefix(n)).map(|v| (n, v)))
 }
@@ -980,9 +1029,9 @@ pub enum RansEnd {
 }
 
 /// What the `verdict` of a RANS case and the classification `class` of the history make of it. `stopped`: the runner stopped the
-/// case on a decision (a stop on a `Converged` verdict is made only when the classification is `converged`; a stall stop keeps its
-/// rule). Every outcome but a confirmed `Converged` goes through [`limit_outcome`], so a case classified `diverged` is never kept,
-/// whichever verdict ended it.
+/// case on a decision (a stop on a `Converged` verdict is made only when the classification is `converged`, a stall stop only
+/// when it is neither `diverged` nor `unknown`: [`rans_stop`]). Every outcome but a confirmed `Converged` goes through
+/// [`limit_outcome`], so a case classified `diverged` is never kept, whichever verdict ended it.
 pub fn rans_end(verdict: RansVerdict, stopped: bool, class: &Classification) -> RansEnd {
     if matches!(verdict, RansVerdict::Converged) && (stopped || class.status == Status::Converged) {
         return RansEnd::Converged;
@@ -1014,7 +1063,7 @@ fn finish_warning(run: &Solve) -> Option<String> {
         None => Some(format!(
             "[IY-F531] SU2 was killed: it did not exit within {} s of the request to finish (or the time limit was reached without a process to ask); \
              its output files passed the checks, which cannot see a part of a restart file that was never written",
-            FINISH_GRACE.as_secs()
+            finish_grace().as_secs()
         )),
     }
 }
@@ -1071,14 +1120,17 @@ pub fn rans_stop_candidate(h: &History, r: &RansStopRule) -> Option<RansVerdict>
 }
 
 /// The RANS early stop. A `Converged` verdict stops the case when the classification of the history so far is `converged`
-/// as well; a `Stalled` verdict stops it as it is (the case ends as not converged).
+/// as well; a `Stalled` verdict stops it (the case ends as not converged) unless that classification is `diverged` or
+/// `unknown`: the stall stop waits, as the converged stop waits for `converged`, and the case runs on, to the iteration limit or
+/// the time limit, where [`rans_end`] decides. A case that stalled while it looks diverged is a transient or a failure, and the
+/// stop would only spend the iterations that tell which.
 pub fn rans_stop(h: &History, r: &RansStopRule) -> Option<RansVerdict> {
-    match rans_stop_candidate(h, r)? {
-        RansVerdict::Converged => {
-            let run = Run { reference: rans_levels(r.cold, r.reference, h), ..r.run.clone() };
-            classified_converged(h, &run).then_some(RansVerdict::Converged)
-        }
-        v => Some(v),
+    let v = rans_stop_candidate(h, r)?;
+    let run = Run { reference: rans_levels(r.cold, r.reference, h), ..r.run.clone() };
+    let status = classify(h, h.rows.len(), &run, &Criteria::default()).status;
+    match v {
+        RansVerdict::Converged => (status == Status::Converged).then_some(v),
+        v => (!matches!(status, Status::Diverged | Status::Unknown)).then_some(v),
     }
 }
 
@@ -1199,6 +1251,14 @@ const CASE_FILES: [&str; 8] = [
     crate::su2cfg::STARTUP_RESTART,
 ];
 
+/// A failed case that carries the classification it failed on. `failed.json`, the table of cases and the report take the
+/// classification of a failed case from its outcome: when the runner has none ([`Classification::is_blank`]), `run_all` classifies
+/// the history the case left ([`assess_failed`]); that is a second judgement, made on the whole file and without the peaks of the
+/// chain, which can differ from the one the message names.
+fn failed_on(spec: CaseSpec, warm: bool, msg: String, class: Classification) -> CaseOutcome {
+    CaseOutcome { spec, result: None, error: Some(msg), cached: false, warm, assessment: class }
+}
+
 /// Runs one case to completion (or failure). Returns `Err` only when cancelled.
 fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option<WarmStart>, tx: &mpsc::Sender<Event>) -> Result<CaseOutcome> {
     let dir = spec.dir(&setup.work);
@@ -1237,17 +1297,17 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
     let decision: std::cell::Cell<Option<(usize, bool)>> = std::cell::Cell::new(None);
     let rule =
         EulerStopRule { window: setup.opt.stable_window, min_iterations: setup.opt.min_iterations, minval, kind, length_ratio: ratio, budget, run: &run_of };
-    // Row count of the last look at the history, in which the rule did not hold.
+    // Row count of the last look at the history: the rule has been tried on every row up to it.
     let looked = std::cell::Cell::new(0usize);
     let stop = |h: &History| {
         // The first decision stands, also when SU2 cannot be asked to finish and runs on.
         if decision.get().is_some() {
             return StopAction::Finish;
         }
-        match euler_stop(h, &rule) {
-            Some(reached) => {
-                // judged at the first row since the last look at which the rule holds, not at the row of this look
-                let (rows, reached) = first_row(h, looked.get() + 1, |p| euler_stop(p, &rule)).unwrap_or((h.rows.len(), reached));
+        // The rule is tried on every row that came since the last look, in order: the case is judged at the first row at which it
+        // holds, wherever the looks fall.
+        match first_row(h, looked.get() + 1, |p| euler_stop(p, &rule)) {
+            Some((rows, reached)) => {
                 decision.set(Some((rows, reached)));
                 StopAction::Finish
             }
@@ -1301,7 +1361,8 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
     };
     if !stopped {
         if let Err(why) = limit_outcome(&class) {
-            return Ok(fail(format!("[IY-F119] not converged ({ended}): {why}")));
+            // The case fails on this classification, which is also the one `failed.json` and the table of cases record.
+            return Ok(failed_on(spec, warm_flag, format!("[IY-F119] not converged ({ended}): {why}"), class));
         }
     }
     // Converged: the stop rule holds (at the end of the run: its conditions, the classification included). Anything else that
@@ -1469,7 +1530,7 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             cold: &cold,
             run: &run_of,
         };
-        // Row count of the last look at the history, in which the rule did not hold.
+        // Row count of the last look at the history: the rule has been tried on every row up to it.
         let looked = std::cell::Cell::new(0usize);
         let stop = |h: &History| {
             if h.rans_divergence().is_some() {
@@ -1479,10 +1540,10 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             if decision.borrow().is_some() {
                 return StopAction::Finish;
             }
-            match rans_stop(h, &rule) {
-                Some(v) => {
-                    // judged at the first row since the last look at which the rule holds, not at the row of this look
-                    let first = first_row(h, looked.get() + 1, |p| rans_stop(p, &rule)).unwrap_or((h.rows.len(), v));
+            // The rule is tried on every row that came since the last look, in order: the case is judged at the first row at which
+            // it holds, wherever the looks fall.
+            match first_row(h, looked.get() + 1, |p| rans_stop(p, &rule)) {
+                Some(first) => {
                     *decision.borrow_mut() = Some(first);
                     StopAction::Finish
                 }
@@ -1571,7 +1632,8 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             RansEnd::LimitCycle => (true, None, false),
             RansEnd::Stalled(why) => (true, Some(why), false),
             RansEnd::Kept(_) => (false, None, true),
-            RansEnd::Unusable(why) => return Ok(fail(format!("[IY-F119] not converged ({ended}): {why}"))),
+            // The case fails on this classification, which is also the one `failed.json` and the table of cases record.
+            RansEnd::Unusable(why) => return Ok(failed_on(spec, is_warm, format!("[IY-F119] not converged ({ended}): {why}"), class)),
         };
         // Stalled: averaged over both windows of the check.
         let avg = if stalled.is_some() { (2 * window).min(h.rows.len()) } else { window };
@@ -1713,7 +1775,9 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
                             assessment: Classification::default(),
                         });
                         if outcome.result.is_none() {
-                            outcome.assessment = assess_failed(setup, &spec);
+                            if outcome.assessment.is_blank() {
+                                outcome.assessment = assess_failed(setup, &spec);
+                            }
                             // The record of the failure (not of an interruption): why, and how the history it left classifies.
                             if !CANCEL.load(Ordering::SeqCst) {
                                 let record = FailedRecord {
@@ -1934,7 +1998,9 @@ write_files() {
     /// Mock SU2: parses MACH_NUMBER / AOA / RESTART_SOL from case.cfg, writes a fake history.csv.
     /// MODE (first line of `mode` file next to the script): ok | fail | stall | slow | ewarm (100 rows: a cold start falls from
     /// -1 to -10.9, a warm start from -4 to -6.5) | nan | trend | trendlimit | writeslow (as slow, and the final write after a
-    /// SIGTERM takes 2 s) | cutrestart | cutvtk | cutcsv (a file of the end of the run is cut).
+    /// SIGTERM takes 2 s) | cutrestart | cutvtk | cutcsv (a file of the end of the run is cut) | ehigh (as ok, and a warm start's
+    /// residual stays at 0.5, 1.5 orders above the peak of the cold start) | stubborn (as slow, ignores SIGTERM and never ends by
+    /// itself; its pid goes to `rank.pid`).
     ///
     /// The live modes (slow, trend, trendlimit, writeslow) behave like SU2 8.3: the history grows row by row, the files of an
     /// iteration are written after its history row when the iteration is a positive multiple of OUTPUT_WRT_FREQ, and a SIGTERM
@@ -1949,9 +2015,11 @@ echo "$mach $aoa $restart" >> "$(dirname "$0")/calls"
 echo "mock su2 $mode"
 [ "$mode" = fail ] && { echo "boom" >&2; exit 1; }
 #FILES#
-case "$mode" in slow|trend|trendlimit|writeslow|lostcsv|badexit) live=1;; *) live=0;; esac
+case "$mode" in slow|trend|trendlimit|writeslow|lostcsv|badexit|stubborn) live=1;; *) live=0;; esac
 if [ $live = 1 ]; then
   stop=0; trap 'stop=1' TERM
+  # stubborn: ignores SIGTERM and never exits by itself (a rank that the launcher cannot take down); its pid is written down
+  [ "$mode" = stubborn ] && { trap '' TERM; echo $$ > "$(dirname "$0")/rank.pid"; }
   pause=0; [ "$mode" = writeslow ] && pause=1
   ec=0; [ "$mode" = badexit ] && ec=3
   sol=$(grep '^SOLUTION_FILENAME' $cfg | cut -d' ' -f2)
@@ -1964,7 +2032,7 @@ if [ $live = 1 ]; then
   iters=$(grep '^ITER' $cfg | cut -d' ' -f2); [ $iters -gt 1000 ] && iters=1000
   i=0
   while [ $i -lt $iters ]; do
-    if [ "$mode" = slow ] || [ "$mode" = lostcsv ] || [ "$mode" = badexit ]; then
+    if [ "$mode" = slow ] || [ "$mode" = lostcsv ] || [ "$mode" = badexit ] || [ "$mode" = stubborn ]; then
       r=$((100 + 2 * i))
       printf '%d,-%d.%02d,0.3,%s,%s\n' $i $((r / 100)) $((r % 100)) $fz $my >> history.csv
     else
@@ -1981,6 +2049,7 @@ if [ $live = 1 ]; then
     i=$((i+1))
   done
   write_files 1 0 "" $((i - 1))
+  [ "$mode" = stubborn ] && while :; do sleep 0.2; done
   exit 0
 fi
 if [ "$mode" = eflip ]; then
@@ -2006,6 +2075,7 @@ awk -v mode="$mode" -v aoa="$aoa" -v restart="$restart" -v n="$n" 'BEGIN {
     if (mode == "stall") r = -1.0 - 0.02 * i
     else if (mode == "unstable") r = -1.0 - 0.2 * i
     else if (mode == "ewarm") r = (restart == "YES") ? -4.0 - 0.025 * i : -1.0 - 0.1 * i
+    else if (mode == "ehigh" && restart == "YES") r = 0.5
     else { r = -1.0 - 0.25 * i; if (r < -9) r = -9 }
     fz = aoa * 0.05; my = 0 - aoa * 0.08
     if (mode == "unstable") fz = aoa * 0.05 + (i % 2) * 0.3
@@ -2399,7 +2469,8 @@ mode=$(cat "$(dirname "$0")/mode")
 # SIGTERM: the runner ends a diverged run with it (the run ends at once). The slow mode behaves like SU2 8.3: a flag, and the
 # next iteration ends the run after writing every file anew.
 stop=0
-if [ "$mode" = slow ] || [ "$mode" = flip ]; then trap 'stop=1' TERM; else trap 'exit 1' TERM; fi
+live=0; case "$mode" in slow|stall_live|stall_trans) live=1;; esac
+if [ $live = 1 ] || [ "$mode" = flip ]; then trap 'stop=1' TERM; else trap 'exit 1' TERM; fi
 freq=$(grep '^OUTPUT_WRT_FREQ' $cfg | cut -d' ' -f2)
 mach=$(grep '^MACH_NUMBER' $cfg | cut -d' ' -f2)
 aoa=$(grep '^AOA' $cfg | cut -d' ' -f2)
@@ -2418,18 +2489,18 @@ case "$mode" in markers*) mk=1;; *) mk=0;; esac
 # The history appears at once when the run is complete (except the slow mode), so the runner's once-a-second poll
 # never judges a part of it: the outcome does not depend on the timing (as with a real run, whose early stop the
 # slow mode tests).
-hf=$conv.csv.part; [ "$mode" = slow ] && [ "$conv" = history ] && hf=$conv.csv
+hf=$conv.csv.part; [ $live = 1 ] && [ "$conv" = history ] && hf=$conv.csv
 case "$mode" in cycle|markers_cycle|cycle_div) cyc=1;; *) cyc=0;; esac
 # cycle_div / stall_div (cold) and warmdiv (warm): the verdict is a limit cycle / a stall, and the classification is diverged
-divp=0; case "$mode$warm" in cycle_div0|stall_div0|warmdiv1) divp=1;; esac
+divp=0; case "$mode$warm" in cycle_div0|stall_div0|stall_live0|stall_trans0|warmdiv1) divp=1;; esac
 if [ $mk = 1 ]; then echo '"Inner_Iter","rms[Rho]","rms[nu]","CFx","CFz","CMy","CFx(wall)","CFx(base)"' > $hf
 else
   xh=""; [ $divp = 1 ] && [ "$conv" = history ] && xh=',"rms[RhoE]"'
   echo '"Inner_Iter","rms[Rho]","rms[nu]","CFx","CFz","CMy"'"$xh" > $hf
 fi
-n=40; [ "$mode" = slow ] && [ "$conv" = history ] && n=400
+nrows=40; [ "$mode" = slow ] && [ "$conv" = history ] && nrows=400; case "$mode" in stall_live|stall_trans) [ "$conv" = history ] && nrows=120;; esac
 i=0
-while [ $i -lt $n ]; do
+while [ $i -lt $nrows ]; do
   if [ "$conv" = history_startup ]; then r=$(echo "-1.0 - 0.05*$i" | bc -l); nu=$(echo "-4.0 - 0.05*$i" | bc -l)
   elif [ $warm = 1 ]; then r=$(echo "-4.5 - 0.1*$i" | bc -l); nu=$(echo "-6.5 - 0.1*$i" | bc -l)
   elif [ "$mode" = weak ]; then r=$(echo "-2.0 - 0.03*$i" | bc -l); nu=$(echo "-5.0 - 0.03*$i" | bc -l)
@@ -2445,7 +2516,8 @@ while [ $i -lt $n ]; do
   if [ "$conv" = history ] && [ $divp = 1 ]; then
     if [ $i -lt 25 ]; then e=$(echo "-2.0 - 0.18*$i" | bc -l); else e=$(echo "-6.5 + 0.4*($i - 25)" | bc -l); fi
     xv=",$e"
-    [ "$mode" = stall_div ] && r=-2.0
+    case "$mode" in stall_div|stall_live|stall_trans) r=-2.0;; esac
+    [ "$mode" = stall_trans ] && [ $i -ge 45 ] && { e=$(echo "1.5 - 0.5*($i - 45)" | bc -l); xv=",$e"; }
   fi
   # startup divergence: the SA residual climbs (sample rocket at M 2 on the 8 mm mesh); "abort" ends like SU2 itself
   if [ "$conv" = history_startup ] && [ $i -ge 20 ] && { [ "$mode" = sdiverge2 ] || { [ "$mode" = sdiverge ] && [ $cons = 0 ]; } || { [ "$mode" = sabort ] && [ $cons = 0 ]; }; }; then
@@ -2465,7 +2537,7 @@ while [ $i -lt $n ]; do
   else
     echo "$i,$r,$nu,$fx,$fz,$my$xv" >> $hf
   fi
-  if [ "$mode" = slow ] && [ "$conv" = history ]; then
+  if [ $live = 1 ] && [ "$conv" = history ]; then
     # periodic output (OUTPUT_WRT_FREQ) after the history row of the iteration, then the next iteration
     [ $i -gt 0 ] && [ $(( i % freq )) -eq 0 ] && write_files 2 0 1.0 $i
     [ $stop = 1 ] && { write_files 2 0 1.0 $i; exit 0; }
@@ -2780,6 +2852,94 @@ exit 0
         assert!(r.warnings.iter().any(|w| w.starts_with("[IY-F525]") && w.contains("classified diverged")), "{:?}", r.warnings);
         assert_eq!(e.calls().len(), 2 + 1 + 2, "{:?}", e.calls());
         assert_converged_means_classified(&out);
+    }
+
+    /// A RANS case on which the density stalls from the first row the stall verdict is asked on, with an energy residual that
+    /// climbs: the classification of the history so far is `diverged` there, which the runner's own divergence rule does not see
+    /// (the nd01 shape of the 1f study). `stall_live` keeps climbing to the end of its 120 rows; `stall_trans` climbs until row 45
+    /// and falls back. Both are written row by row, like SU2.
+    fn env_stall(name: &str, mode: &str) -> Env {
+        let mut e = env_rans(name, mode);
+        e.opt.machs = vec![0.5];
+        e.opt.alphas_deg = vec![0.0];
+        e.opt.min_iterations = 40;
+        e.opt.iterations = 1000;
+        e
+    }
+
+    fn classify_rows(e: &Env, h: &History, n: usize) -> Classification {
+        let setup = e.setup();
+        let spec = CaseSpec::new(0.5, 0.0);
+        let cold = Reference::from_history(&History::read(&spec.dir(&setup.work).join("history_startup.csv")).unwrap());
+        let run = assessed_run(&setup, &spec, length_ratio(&setup, 0.5), Reference::default(), false);
+        let reference = ResidualPeak { rho: -1.0, nu: -4.0 };
+        let p = h.prefix(n);
+        classify(&p, n, &Run { reference: rans_levels(&cold, reference, &p), ..run }, &Criteria::default())
+    }
+
+    #[test]
+    fn a_rans_stall_does_not_stop_a_case_that_is_classified_diverged_and_the_case_fails_on_that_classification() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let e = env_stall("rans_stall_live", "stall_live");
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let o = &out[0];
+        let dir = o.spec.dir(&e.dir.join("work"));
+        let h = History::read(&dir.join("history.csv")).unwrap();
+        // The stall verdict holds from the minimum number of iterations on, and the classification is `diverged` there: the stall
+        // stop that fired here (the nd01 shape, "failed (early stop)") waits, and SU2 runs to the end of its history.
+        let reference = ResidualPeak { rho: -1.0, nu: -4.0 };
+        let v = rans_verdict(&h.prefix(40), reference, 10, StabilityKind::Pitch, length_ratio(&e.setup(), 0.5), 1000);
+        assert!(matches!(v, RansVerdict::Stalled(_)), "{v:?}");
+        assert_eq!(classify_rows(&e, &h, 40).status, Status::Diverged);
+        assert_eq!(h.rows.len(), 120, "the case was not stopped");
+        // It fails at the end, on that classification; the record says the same as the message.
+        assert!(o.result.is_none());
+        let msg = o.error.as_ref().unwrap();
+        assert!(msg.starts_with("[IY-F119] not converged (SU2 convergence stop)") && msg.contains("classified diverged"), "{msg}");
+        let rec = crate::case::read_failed(&dir).unwrap();
+        assert_eq!(rec.convergence.status, Status::Diverged);
+        assert!(msg.contains(&rec.convergence.reason), "the message names the reason of the record:\n{msg}\n{}", rec.convergence.reason);
+        assert_eq!(o.convergence().status, Status::Diverged);
+        assert_eq!(rec.convergence, o.assessment);
+    }
+
+    #[test]
+    fn a_rans_stall_stop_waits_for_a_classification_that_is_not_diverged_and_then_keeps_the_case() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let e = env_stall("rans_stall_trans", "stall_trans");
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
+        let dir = out[0].spec.dir(&e.dir.join("work"));
+        let h = History::read(&dir.join("history.csv")).unwrap();
+        // Stalled from row 40 on (the minimum number of iterations); diverged from about row 34 until the energy residual has fallen
+        // back; the stop comes at the first row at which the classification is neither, and the case is judged there.
+        let judged = r.convergence.rows_judged;
+        assert!(r.stalled && !r.converged && r.limit_cycle, "{r:?}");
+        assert!(judged > 40 && judged < 120 && r.iterations >= judged && r.iterations < 120, "judged {judged}, ended {}", r.iterations);
+        assert_eq!(classify_rows(&e, &h, 40).status, Status::Diverged, "the old stall stop would have fired at row 40, judged diverged");
+        assert_eq!(classify_rows(&e, &h, judged - 1).status, Status::Diverged, "the row before the stop is still diverged");
+        assert!(!matches!(r.convergence.status, Status::Diverged | Status::Unknown), "{:?}", r.convergence.status);
+        assert!(r.warnings.iter().any(|w| w.starts_with("[IY-F520]")), "{:?}", r.warnings);
+    }
+
+    #[test]
+    fn a_failed_case_records_the_classification_it_failed_on_and_not_a_second_judgement_of_its_file() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // alpha = 0 converges; alpha = 4 restarts from it and its density residual stays 1.5 orders above the peak of the cold start
+        // that its chain descends from: `diverged` for the classification of the case, which knows the peaks of the chain. The
+        // file alone, without them, is not diverged (a constant residual): the record must not be made from the file.
+        let mut e = env("ehigh", "ehigh");
+        e.opt.machs = vec![0.5];
+        e.opt.alphas_deg = vec![0.0, 4.0];
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        assert!(out[0].result.is_some() && out[1].result.is_none() && out[1].warm);
+        let msg = out[1].error.as_ref().unwrap();
+        assert!(msg.starts_with("[IY-F119] not converged (iteration limit)") && msg.contains("classified diverged"), "{msg}");
+        assert_ne!(assess_failed(&e.setup(), &out[1].spec).status, Status::Diverged, "the file on its own does not say diverged");
+        let rec = crate::case::read_failed(&out[1].spec.dir(&e.dir.join("work"))).unwrap();
+        assert_eq!(rec.convergence.status, Status::Diverged, "{}", rec.convergence.reason);
+        assert!(msg.contains(&rec.convergence.reason), "{msg}\n{}", rec.convergence.reason);
+        assert_eq!(out[1].convergence().status, Status::Diverged);
     }
 
     #[test]
@@ -3299,15 +3459,19 @@ exit 0
 
     /// Mock `mpirun`: runs the program after its own options (`-n N --oversubscribe --bind-to none`) as a child (`PROGRAM` of the
     /// first line of the file `program` next to it, else the one it was given), and on SIGTERM aborts the job like Open MPI
-    /// does: it says so, and kills the child a moment later.
+    /// does: it says so, and kills the child a moment later (after the seconds in the file `lag` next to it, 0.3 by default). With
+    /// a file `own_session` next to it the child is started in a session of its own, like the ranks of Open MPI 5 (PRRTE), which are
+    /// not in the process group of the launcher.
     const MOCK_MPIRUN: &str = r#"#!/bin/sh
 shift 5
 prog=$1
 [ -f "$(dirname "$0")/program" ] && prog="$(dirname "$0")/$(cat "$(dirname "$0")/program")"
 shift
-"$prog" "$@" &
+own=""; [ -f "$(dirname "$0")/own_session" ] && own=setsid
+lag=0.3; [ -f "$(dirname "$0")/lag" ] && lag=$(cat "$(dirname "$0")/lag")
+$own "$prog" "$@" &
 child=$!
-trap 'echo "Abort is in progress...hit ctrl-c again to forcibly terminate"; sleep 0.3; kill -9 $child; exit 143' TERM
+trap 'echo "Abort is in progress...hit ctrl-c again to forcibly terminate"; sleep '"$lag"'; kill -9 $child; exit 143' TERM
 wait $child
 exit $?
 "#;
@@ -3364,6 +3528,79 @@ exit $?
         assert!(r.convergence.rows_judged < 1000 && r.convergence.status == Status::Converged, "{} rows judged", r.convergence.rows_judged);
         assert!(r.warnings.iter().any(|w| w.starts_with("[IY-F530]") && w.contains("ran on to iteration 1000")), "{:?}", r.warnings);
         assert_eq!(crate::outputs::check_case_outputs(&out[0].spec.dir(&e.dir.join("work")), false), Ok(()));
+    }
+
+    /// Whether `pid` is a live process (a zombie is not), from `/proc` (Linux; the tests that use it return where there is none).
+    fn alive(pid: i32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rfind(')').and_then(|c| s.get(c + 2..c + 3)).is_some_and(|state| state != "Z"))
+    }
+
+    fn have_setsid() -> bool {
+        std::process::Command::new("sh").args(["-c", "command -v setsid"]).output().is_ok_and(|o| o.status.success())
+    }
+
+    /// The pid the stubborn mock wrote down, and whether it is gone within 3 s.
+    fn rank_is_gone(e: &Env) -> (i32, bool) {
+        let pid: i32 = std::fs::read_to_string(e.dir.join("rank.pid")).expect("the rank wrote its pid").trim().parse().unwrap();
+        for _ in 0..30 {
+            if !alive(pid) {
+                return (pid, true);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        (pid, false)
+    }
+
+    #[test]
+    fn the_ranks_in_their_own_process_groups_do_not_outlive_a_run_that_is_ended_by_force() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        if !have_setsid() || !std::path::Path::new("/proc/self").exists() {
+            return;
+        }
+        // A rank that ignores SIGTERM, started by a launcher (the mock `mpirun`) in a session of its own, as PRRTE starts the ranks of
+        // Open MPI 5, and a launcher that takes 5 s over the abort it starts on SIGTERM. The runner kills the launcher's process group
+        // 0.2 to 0.5 s after it signalled it; the rank is not in that group and has to be found and killed by itself.
+        let stubborn = |name: &str| {
+            let mut e = env_two_ranks(name, "stubborn");
+            std::fs::write(e.dir.join("own_session"), "").unwrap();
+            std::fs::write(e.dir.join("lag"), "5").unwrap();
+            e.opt.alphas_deg = vec![0.0];
+            e
+        };
+        // 1. SU2 is asked to finish by the stop rule and does not exit within the wait.
+        FINISH_GRACE_TEST_MS.store(1500, Ordering::SeqCst);
+        let e = stubborn("kill_grace");
+        let out = run_all(&e.setup(), &|_| {});
+        FINISH_GRACE_TEST_MS.store(0, Ordering::SeqCst);
+        let out = out.unwrap();
+        let (pid, gone) = rank_is_gone(&e);
+        assert!(gone, "the rank {pid} outlived the run that killed its launcher");
+        // (the files the stubborn rank wrote were whole, so the case is kept, with the kill said in a warning)
+        if let Some(r) = &out[0].result {
+            assert!(r.warnings.iter().any(|w| w.starts_with("[IY-F531] SU2 was killed")), "{:?}", r.warnings);
+        }
+        // 2. The time limit comes, and the SU2 processes cannot be told apart from the launcher (another executable name): nothing can
+        // be asked to finish, the run is ended by force.
+        let mut e = stubborn("kill_deadline");
+        std::fs::copy(e.dir.join("su2_mock.sh"), e.dir.join("su2_other_name.sh")).unwrap();
+        std::fs::set_permissions(e.dir.join("su2_other_name.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(e.dir.join("program"), "su2_other_name.sh").unwrap();
+        e.opt.timeout_minutes = 0.02;
+        run_all(&e.setup(), &|_| {}).unwrap();
+        let (pid, gone) = rank_is_gone(&e);
+        assert!(gone, "the rank {pid} outlived the time limit");
+        // 3. The run is interrupted (Ctrl-C).
+        let e = stubborn("kill_cancel");
+        let canceller = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(2500));
+            CANCEL.store(true, Ordering::SeqCst);
+        });
+        let err = run_all(&e.setup(), &|_| {}).unwrap_err();
+        canceller.join().unwrap();
+        CANCEL.store(false, Ordering::SeqCst);
+        assert!(err.to_string().contains("[IY-F111]"), "{err:#}");
+        let (pid, gone) = rank_is_gone(&e);
+        assert!(gone, "the rank {pid} outlived the interrupted run");
     }
 
     #[test]

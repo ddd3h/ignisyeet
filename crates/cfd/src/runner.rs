@@ -842,6 +842,7 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
     for f in CASE_FILES {
         let _ = std::fs::remove_file(dir.join(f));
     }
+    crate::formulation::clear(&dir);
     if setup.opt.model == crate::config::FlowModel::Rans {
         return run_rans_case(setup, i, spec, hash, warm, tx);
     }
@@ -983,6 +984,13 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
     // Only a RANS restart with a known reference can seed the case (never an Euler solution).
     let mut warm = warm.and_then(|w| Some((w.reference?, w.restart))).filter(|(_, p)| restart_has_turbulence(p));
     let mut notes: Vec<String> = Vec::new();
+    // A restart file of the other formulation (SI units or non-dimensional) is read by SU2 unscaled: never seed a case with it.
+    if let Some((_, p)) = &warm {
+        if let Err(why) = crate::formulation::check(p, opt) {
+            notes.push(format!("[IY-F532] the warm start was not used ({why}); solved again from the freestream"));
+            warm = None;
+        }
+    }
     // Cold start whose startup result can be reused (the conservative retry after a divergence).
     let mut startup: Option<ResidualPeak> = None;
     // Conservative settings: after a divergence of the startup (then for both stages) or of the second-order stage.
@@ -993,7 +1001,16 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
         let fail = |msg: String| CaseOutcome { spec, result: None, error: Some(msg), cached: false, warm: is_warm, assessment: Classification::default() };
         let (reference, restart_from) = match (warm.take(), startup) {
             (Some((r, p)), _) => (r, restart_path(&dir, &p)),
-            (None, Some(r)) => (r, STARTUP_RESTART.to_string()),
+            (None, Some(r)) => {
+                // The startup result of this case, from an earlier attempt: its record is checked like any restart file. A
+                // startup that is run here is written in the formulation of the case, so it is not checked again.
+                if let Err(why) = crate::formulation::check(&dir.join(STARTUP_RESTART), opt) {
+                    notes.push(format!("[IY-F532] the first-order startup restart was not used ({why}); the startup is run again"));
+                    startup = None;
+                    continue;
+                }
+                (r, STARTUP_RESTART.to_string())
+            }
             (None, None) => {
                 for f in CASE_FILES {
                     let _ = std::fs::remove_file(dir.join(f));
@@ -1001,6 +1018,7 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
                 let files = CaseFiles { mesh: mesh.clone(), restart_from: None, stage: Stage::Startup, conservative };
                 let cfg = su2_config_case(opt, &spec, &setup.dims, &setup.atm, &files);
                 let names = ("case_startup.cfg", "su2_startup.log", "history_startup.csv");
+                crate::formulation::write_record(&dir.join(STARTUP_RESTART), opt)?;
                 let stop = |h: &History| if h.rans_divergence().is_some() { StopAction::Now } else { StopAction::Continue };
                 let run = match solve(setup, i, &dir, names, &cfg, deadline, &stop, tx)? {
                     Ok(r) => r,
@@ -1050,6 +1068,7 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
         };
         let files = CaseFiles { mesh: mesh.clone(), restart_from: Some(restart_from), stage: Stage::Final, conservative };
         let cfg = su2_config_case(opt, &spec, &setup.dims, &setup.atm, &files);
+        crate::formulation::write_record(&dir.join("restart.dat"), opt)?;
         // Stop when converged, or early when the solution diverges (instead of running into the iteration limit). The
         // decision (rows then, verdict) is what the case is judged on (see `judged_at_stop`).
         let decision: std::cell::RefCell<Option<(usize, RansVerdict)>> = std::cell::RefCell::new(None);
@@ -1075,7 +1094,7 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             notes.push(format!("[IY-F525] the warm start failed ({why}); solved again from the freestream"));
         };
         if let Some(why) = History::read(&dir.join("history.csv")).ok().and_then(|h| h.rans_divergence()) {
-            let _ = std::fs::remove_file(dir.join("restart.dat"));
+            crate::formulation::remove_restart(&dir.join("restart.dat"));
             if is_warm {
                 retry(format!("diverged: {why}"), &mut notes);
                 continue;
@@ -1190,7 +1209,7 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             },
         };
         write_done(&dir, &result)?;
-        let _ = std::fs::remove_file(dir.join(STARTUP_RESTART));
+        crate::formulation::remove_restart(&dir.join(STARTUP_RESTART));
         return Ok(CaseOutcome { spec, result: Some(result), error: None, cached: false, warm: is_warm, assessment: Classification::default() });
     }
 }
@@ -1228,7 +1247,7 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
     let cleanup = |state: &[St]| {
         for s in 0..n {
             if state[s] == St::Finished && (0..n).filter(|&j| sources[j] == Some(s)).all(|j| state[j] == St::Finished) {
-                let _ = std::fs::remove_file(cases[s].dir(&setup.work).join("restart.dat"));
+                crate::formulation::remove_restart(&cases[s].dir(&setup.work).join("restart.dat"));
             }
         }
     };
@@ -2051,6 +2070,212 @@ exit 0
         assert_eq!(e.calls().len(), 2 * 2 + 4 * 3, "{:?}", e.calls());
         let r = out[1].result.as_ref().unwrap();
         assert!(!out[1].warm && r.warnings.iter().any(|w| w.contains("warm start failed") && w.contains("freestream")), "{r:?}");
+    }
+
+    /// The RANS mock behind a launcher that notes, for every SU2 start, the restart file the stage writes, the
+    /// `REF_DIMENSIONALIZATION` of its input and the formulation recorded for that restart file at that moment
+    /// (`records`), and that can swap the record of the startup restart before the first second-order stage (`swap`).
+    fn env_rans_recording(name: &str, mode: &str, nondimensional: bool) -> Env {
+        let mut e = env_rans(name, mode);
+        e.opt.nondimensional = nondimensional;
+        let script = e.dir.join("su2_recording.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+cfg=$1
+d=$(dirname "$0")
+rf=$(grep '^RESTART_FILENAME' $cfg | cut -d' ' -f2)
+ref=$(grep '^REF_DIMENSIONALIZATION' $cfg | cut -d' ' -f2)
+echo "$rf $ref $(cat $rf.formulation 2>/dev/null || echo none)" >> "$d/records"
+if [ -f "$d/swap" ] && [ "$rf" = restart.dat ] && [ ! -f swapped ]; then cp "$d/swap" restart_startup.dat.formulation; touch swapped; fi
+exec "$d/su2_mock_rans.sh" "$@"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        e.tools = tools_with(&script);
+        e
+    }
+
+    fn records(e: &Env) -> Vec<String> {
+        std::fs::read_to_string(e.dir.join("records")).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+
+    /// The case M 0.5, alpha 4 offered the restart file of its alpha 0 neighbour, which carries `record` (`None`: no record).
+    /// Returns the SU2 calls, the outcome and the record of the case's own restart file.
+    fn offered_restart(name: &str, nondimensional: bool, record: Option<&str>) -> (Vec<String>, CaseOutcome, Option<String>) {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let e = env_rans_recording(name, "ok", nondimensional);
+        let work = e.dir.join("work");
+        let neighbour = work.join("m0.500_a00.00");
+        std::fs::create_dir_all(&neighbour).unwrap();
+        std::fs::write(neighbour.join("restart.dat"), "Density Nu_Tilde restart").unwrap();
+        if let Some(r) = record {
+            std::fs::write(neighbour.join("restart.dat.formulation"), format!("{r}\n")).unwrap();
+        }
+        let spec = CaseSpec::new(0.5, 4.0);
+        std::fs::create_dir_all(spec.dir(&work)).unwrap();
+        let warm = WarmStart { restart: neighbour.join("restart.dat"), reference: Some(ResidualPeak { rho: -1.0, nu: -4.0 }), peaks: Reference::default() };
+        let (tx, _rx) = mpsc::channel();
+        let out = run_rans_case(&e.setup(), 1, spec, "h", Some(warm), &tx).unwrap();
+        let own = crate::formulation::read_record(&spec.dir(&work).join("restart.dat"));
+        (e.calls(), out, own)
+    }
+
+    #[test]
+    fn a_restart_file_of_the_other_formulation_never_seeds_a_case() {
+        const SI: &str = "DIMENSIONAL";
+        const ND: &str = "FREESTREAM_PRESS_EQ_ONE";
+        let warm = |calls: &[String]| calls == ["0.500000 4.000000 history ../m0.500_a00.00/restart.dat"];
+        let cold = |calls: &[String]| calls == ["0.500000 4.000000 history_startup none", "0.500000 4.000000 history restart_startup.dat"];
+        let f532 = |o: &CaseOutcome| {
+            let r = o.result.as_ref().expect("the case finished");
+            r.warnings.iter().filter(|w| w.starts_with("[IY-F532] the warm start was not used") && w.ends_with("solved again from the freestream")).count()
+        };
+        // Same formulation, both ways: the warm start is used, nothing is reported, and the case records its own formulation.
+        let (calls, out, own) = offered_restart("formulation_si_si", false, Some(SI));
+        assert!(warm(&calls) && out.warm && f532(&out) == 0, "{calls:?}");
+        assert_eq!(own.as_deref(), Some(SI));
+        let (calls, out, own) = offered_restart("formulation_nd_nd", true, Some(ND));
+        assert!(warm(&calls) && out.warm && f532(&out) == 0, "{calls:?}");
+        assert_eq!(own.as_deref(), Some(ND));
+        // A restart file without a record is dimensional: a default run reads it ...
+        let (calls, out, own) = offered_restart("formulation_si_none", false, None);
+        assert!(warm(&calls) && out.warm && f532(&out) == 0, "{calls:?}");
+        assert_eq!(own.as_deref(), Some(SI));
+        // ... and a non-dimensional run solves from the freestream, with the warning and with its own records in order.
+        let (calls, out, own) = offered_restart("formulation_nd_none", true, None);
+        assert!(cold(&calls) && !out.warm && f532(&out) == 1, "{calls:?}");
+        assert!(out.result.as_ref().unwrap().warnings.iter().any(|w| w.contains("no record") && w.contains(ND)), "{:?}", out.result);
+        assert_eq!(own.as_deref(), Some(ND));
+        // The other formulation, both directions: solved from the freestream, with the warning naming both.
+        let (calls, out, own) = offered_restart("formulation_si_nd", false, Some(ND));
+        assert!(cold(&calls) && !out.warm && f532(&out) == 1, "{calls:?}");
+        assert!(out.result.as_ref().unwrap().warnings.iter().any(|w| w.contains("written with REF_DIMENSIONALIZATION FREESTREAM_PRESS_EQ_ONE")));
+        assert_eq!(own.as_deref(), Some(SI));
+        let (calls, out, own) = offered_restart("formulation_nd_si", true, Some(SI));
+        assert!(cold(&calls) && !out.warm && f532(&out) == 1, "{calls:?}");
+        assert!(out.result.as_ref().unwrap().warnings.iter().any(|w| w.contains("written with REF_DIMENSIONALIZATION DIMENSIONAL")));
+        assert_eq!(own.as_deref(), Some(ND));
+        // A rejected warm start is the same outcome as one that failed: the case is converged, cold, with the cold reference.
+        assert!(out.result.as_ref().unwrap().converged && out.result.as_ref().unwrap().reference_peak == Some(ResidualPeak { rho: -1.0, nu: -4.0 }));
+    }
+
+    #[test]
+    fn the_record_is_written_before_each_stage_starts_and_names_the_formulation_of_its_input() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        for (nondimensional, name) in [(false, "DIMENSIONAL"), (true, "FREESTREAM_PRESS_EQ_ONE")] {
+            // A first attempt of the second-order stage that diverges and the conservative retry of it: every start has its record.
+            let mut e = env_rans_recording(&format!("formulation_records_{name}"), "diverge", nondimensional);
+            e.opt.machs = vec![0.5];
+            e.opt.alphas_deg = vec![0.0, 4.0];
+            let out = run_all(&e.setup(), &|_| {}).unwrap();
+            assert!(out.iter().all(|o| o.result.is_some()), "{out:?}");
+            // The cold case: the startup, the diverging stage and its conservative retry; then the warm case: its stage. The record
+            // of the restart file the stage writes is there when SU2 starts, and names the formulation of the SU2 input.
+            let want: Vec<String> = ["restart_startup.dat", "restart.dat", "restart.dat", "restart.dat"].iter().map(|f| format!("{f} {name} {name}")).collect();
+            assert_eq!(records(&e), want);
+            // Restart files are removed with their records once nothing needs them.
+            let dir = out[0].spec.dir(&e.dir.join("work"));
+            for f in ["restart.dat", "restart_startup.dat"] {
+                assert!(!dir.join(f).exists() && !dir.join(format!("{f}.formulation")).exists(), "{f}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_startup_restart_of_the_other_formulation_restarts_the_startup() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // The second-order stage diverges and is repeated from the startup result; the record of that result is not the case's.
+        for (nondimensional, other) in [(false, "FREESTREAM_PRESS_EQ_ONE"), (true, "DIMENSIONAL")] {
+            let mut e = env_rans_recording(&format!("formulation_startup_{other}"), "diverge", nondimensional);
+            e.opt.machs = vec![0.5];
+            e.opt.alphas_deg = vec![0.0];
+            std::fs::write(e.dir.join("swap"), format!("{other}\n")).unwrap();
+            let out = run_all(&e.setup(), &|_| {}).unwrap();
+            let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
+            assert!(r.converged && !out[0].warm, "{r:?}");
+            let calls = e.calls();
+            // startup, diverging stage; then the startup again (not the stored one), then the stage from it.
+            assert_eq!(
+                calls,
+                ["0.500000 0.000000 history_startup none", "0.500000 0.000000 history restart_startup.dat"]
+                    .iter()
+                    .chain(["0.500000 0.000000 history_startup none", "0.500000 0.000000 history restart_startup.dat"].iter())
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>(),
+                "{calls:?}"
+            );
+            let n = r
+                .warnings
+                .iter()
+                .filter(|w| w.starts_with("[IY-F532] the first-order startup restart was not used") && w.ends_with("the startup is run again"))
+                .count();
+            assert_eq!(n, 1, "{:?}", r.warnings);
+            assert!(r.warnings.iter().any(|w| w.contains("[IY-F527]")), "the divergence retry is still reported: {:?}", r.warnings);
+        }
+    }
+
+    #[test]
+    fn a_done_json_of_the_other_formulation_is_not_accepted_on_resume() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // The input hash holds the SU2 text, which names the formulation.
+        let e = env_rans("formulation_hash", "ok");
+        let spec = CaseSpec::new(0.5, 4.0);
+        let si = e.opt.clone();
+        let nd = CfdOptions { nondimensional: true, ..e.opt.clone() };
+        let hash = |o: &CfdOptions| {
+            let setup = RunSetup { opt: o, ..e.setup() };
+            let text = hash_text(&setup, &spec);
+            (case_hash(&text, &setup.mesh_for(0.5).hash), text)
+        };
+        let ((h_si, t_si), (h_nd, t_nd)) = (hash(&si), hash(&nd));
+        assert!(t_si.contains("REF_DIMENSIONALIZATION= DIMENSIONAL") && t_nd.contains("REF_DIMENSIONALIZATION= FREESTREAM_PRESS_EQ_ONE"));
+        assert_ne!(h_si, h_nd);
+        assert_eq!(h_si, hash(&CfdOptions { nondimensional: false, ..si.clone() }).0);
+        // A stored result of one formulation is read back by that formulation only.
+        let dir = e.dir.join("stored");
+        let result = |h: &str| -> CaseResult {
+            serde_json::from_value(serde_json::json!({
+                "input_hash": h, "mach": 0.5, "alpha_deg": 4.0, "coeffs": {"cn": 0.2, "ca": 0.3, "mom": 0.0},
+                "iterations": 10, "converged": true, "residual_first": null, "residual_last": null, "wall_seconds": 1.0
+            }))
+            .unwrap()
+        };
+        write_done(&dir, &result(&h_si)).unwrap();
+        assert!(read_done(&dir, &h_si).is_some() && read_done(&dir, &h_nd).is_none());
+        write_done(&dir, &result(&h_nd)).unwrap();
+        assert!(read_done(&dir, &h_nd).is_some() && read_done(&dir, &h_si).is_none());
+    }
+
+    #[test]
+    fn switching_the_formulation_re_solves_every_case_and_the_chains_stay_warm() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let e = env_rans("formulation_resume", "ok");
+        let solve = |nondimensional: bool| {
+            let opt = CfdOptions { nondimensional, ..e.opt.clone() };
+            run_all(&RunSetup { opt: &opt, ..e.setup() }, &|_| {}).unwrap()
+        };
+        let all = |out: &[CaseOutcome], cached: bool| out.len() == 6 && out.iter().all(|o| o.result.is_some() && o.cached == cached);
+        let first = solve(false);
+        assert!(all(&first, false));
+        assert!(all(&solve(false), true), "an unchanged run is a no-op");
+        // The other formulation: nothing is taken from the done.json files of the first run, the cases are solved again, and the
+        // alpha chain of each Mach number is warm (the records written by the run itself never reject its own restart files).
+        let nd = solve(true);
+        assert!(all(&nd, false));
+        assert!(!nd[0].warm && nd[1].warm && nd[2].warm && !nd[3].warm && nd[4].warm && nd[5].warm);
+        assert!(nd.iter().all(|o| o.result.as_ref().unwrap().warnings.iter().all(|w| !w.contains("IY-F532"))));
+        assert!(all(&solve(true), true));
+        // And back.
+        let back = solve(false);
+        assert!(all(&back, false));
+        assert!(back[1].warm && back[2].warm && back[4].warm && back[5].warm);
+        // No restart file or record is left behind by finished chains.
+        for o in &back {
+            let dir = o.spec.dir(&e.dir.join("work"));
+            assert!(["restart.dat", "restart_startup.dat"].iter().all(|f| !dir.join(f).exists() && !dir.join(format!("{f}.formulation")).exists()));
+        }
     }
 
     #[test]

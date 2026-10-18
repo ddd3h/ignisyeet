@@ -19,6 +19,7 @@ pub mod config;
 pub mod convergence;
 pub mod fidelity;
 pub mod forces;
+pub mod formulation;
 pub mod gci;
 pub mod general;
 pub mod history;

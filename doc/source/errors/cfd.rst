@@ -2544,6 +2544,30 @@ IY-F528
 関連
     :ref:`sec-cfd-int-classification`
 
+.. _IY-F532:
+
+IY-F532
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F532]: the warm start was not used (<reason>); solved again from the freestream
+    warning[IY-F532]: the first-order startup restart was not used (<reason>); the startup is run again
+
+意味
+    リスタートファイルが、このケースと違う定式化で書かれているか、定式化の記録がなかった（無次元の計算では、記録のないファイルを使わない）。SU2 は読み込むときに単位を換算しないので、使うと壊れた初期値になる。前のケースからの暖機スタートは、一様流から解き直した。起動の段の解は、起動からやり直した。理由には、記録された定式化と、このケースの ``REF_DIMENSIONALIZATION`` が書かれる。
+
+主な原因
+    ``nondimensional`` の違う設定で作ったケースのリスタートファイルを、作業ディレクトリのケースのディレクトリにコピーした、または差し替えた。設定を変えて通常どおり実行し直したときは、終わったケースが使われず、リスタートファイルも書き直されるので、この警告は出ない。
+
+対処
+    対応は不要である。解き直したケースは、一様流から始めた結果として扱われる。警告を出さないようにするには、手で入れたリスタートファイルを取り除く。
+
+関連
+    :ref:`sec-cfd-int-rans-stages`
+
 .. _IY-F540:
 
 IY-F540

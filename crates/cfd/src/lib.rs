@@ -1253,6 +1253,52 @@ mod tests {
     }
 
     #[test]
+    fn the_cases_that_ran_past_their_stop_decision_are_counted_and_named_for_the_report() {
+        let result = |decided: usize, ended: usize, warn: bool| case::CaseResult {
+            input_hash: "h".into(),
+            mach: 2.0,
+            alpha_deg: 0.0,
+            coeffs: forces::BodyCoeffs { cn: 0.0, ca: 0.3, mom: 0.0 },
+            coeffs6: None,
+            beta_deg: 0.0,
+            roll_hat: 0.0,
+            iterations: ended,
+            converged: true,
+            residual_first: None,
+            residual_last: None,
+            wall_seconds: 1.0,
+            reference_peak: None,
+            limit_cycle: false,
+            stalled: false,
+            residual_drop: None,
+            yplus_p95: None,
+            axial: None,
+            warnings: if warn { vec!["[IY-F530] stopped at iteration 120 by the stop rule".into()] } else { vec![] },
+            convergence: convergence::Classification { rows_judged: decided, ..Default::default() },
+        };
+        let outcome = |alpha: f64, r: Option<case::CaseResult>| runner::CaseOutcome {
+            spec: case::CaseSpec::new(2.0, alpha),
+            result: r,
+            error: None,
+            cached: false,
+            warm: false,
+            assessment: Default::default(),
+        };
+        // No case ran on: nothing to report (a failed case and a case that stopped as decided are not listed).
+        assert!(ran_on_warnings(&[outcome(0.0, Some(result(120, 122, false))), outcome(4.0, None)]).is_empty());
+        // Two of three ran on: one line with the count and the extra iterations, then one line per case.
+        let w = ran_on_warnings(&[
+            outcome(0.0, Some(result(120, 3000, true))),
+            outcome(4.0, Some(result(100, 101, false))),
+            outcome(8.0, Some(result(90, 400, true))),
+        ]);
+        assert_eq!(w.len(), 3, "{w:?}");
+        assert!(w[0].starts_with("[IY-F530] 2 of 3 cases ran past their stop decision") && w[0].contains("3190 iterations more than decided"), "{}", w[0]);
+        assert_eq!(w[1], "[IY-F530] case m2.000_a00.00: decided at iteration 120, ran to iteration 3000");
+        assert_eq!(w[2], "[IY-F530] case m2.000_a08.00: decided at iteration 90, ran to iteration 400");
+    }
+
+    #[test]
     fn resource_plan_defaults_to_the_available_memory() {
         // The default budget (resources.memory_gb = 0) is the memory available to the process: the default RANS
         // setup (4 ranks x 4 cases, 735 k nodes at 5 mm: about 9 GB per case) on a machine with 30 GB available runs

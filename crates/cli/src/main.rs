@@ -1140,6 +1140,12 @@ fn aero_inputs(cfg: &Config) -> Result<serde_json::Value> {
             if let Some(layout) = cfd::mesh::table_stamp(&cfg.aero.cfd) {
                 c.insert("rans_mesh_layout".into(), layout.into());
             }
+            // The limiter of the RANS second-order stage enters as the stamp of the limiter in effect (the key itself is not
+            // hashed): an unset key and "venkatakrishnan" are the same table, and so are Euler tables whatever the key says.
+            c.remove("limiter");
+            if let Some(limiter) = cfg.aero.cfd.table_limiter_stamp() {
+                c.insert("rans_limiter".into(), limiter.into());
+            }
         }
     }
     Ok(v)
@@ -1224,6 +1230,10 @@ fn run_hash(cfg: &Config, kind: RunKind) -> String {
     if let Some(o) = v.as_object_mut() {
         o.remove("output");
         o.remove("resources");
+        // The limiter key is replaced by the stamp of the limiter in effect below, as in the cache key of the table.
+        if let Some(c) = o.get_mut("aero").and_then(|a| a.get_mut("cfd")).and_then(|c| c.as_object_mut()) {
+            c.remove("limiter");
+        }
         match kind {
             RunKind::Flight => {
                 o.remove("dispersion");
@@ -1246,6 +1256,9 @@ fn run_hash(cfg: &Config, kind: RunKind) -> String {
     // The tables of RANS runs of several Mach numbers come from one mesh per Mach number (see `aero_inputs`).
     if let Some(layout) = cfd::mesh::table_stamp(&cfg.aero.cfd).filter(|_| cfg.aero.method == config::AeroMethod::Cfd) {
         fnv1a(&mut h, &layout.to_le_bytes());
+    }
+    if let Some(limiter) = cfg.aero.cfd.table_limiter_stamp().filter(|_| cfg.aero.method == config::AeroMethod::Cfd) {
+        fnv1a(&mut h, limiter.as_bytes());
     }
     let mut files = vec![cfg.resolve(cfg.rocket.geometry_file()), cfg.resolve(&cfg.motor.eng)];
     if cfg.aero.method == config::AeroMethod::Cfd && cfg.aero.cfd.surface == cfd::SurfaceKind::Step {
@@ -3449,6 +3462,54 @@ mod tests {
         // Barrowman and panel tables keep their keys, whatever the unused [aero.cfd] block says.
         let barrowman = |m: &str| cfd_cfg("barrowman", m, "[1.8, 2.4]");
         assert_eq!(source_hash(&barrowman("rans")).unwrap(), source_hash(&barrowman("euler")).unwrap());
+    }
+
+    #[test]
+    fn the_rans_limiter_is_in_the_cache_key_of_rans_tables_and_nowhere_else() {
+        let text = include_str!("../../../examples/sample.toml");
+        let cfd_cfg = |method: &str, model: &str, machs: &str, extra: &str| {
+            let t = text.replace("method = \"barrowman\"", &format!("method = \"{method}\""));
+            load_sample(&format!("{t}\n[aero.cfd]\nmodel = \"{model}\"\nmachs = {machs}\nalphas_deg = [0, 4]\n{extra}\n"))
+        };
+        let both = |c: &Config| (source_hash(c).unwrap(), run_hash(c, RunKind::Flight));
+        let inputs = |c: &Config| aero_inputs(c).unwrap().get("cfd").cloned().unwrap();
+        for machs in ["[1.8, 2.4]", "[1.8]"] {
+            // RANS: the limiter in effect is in the key, and the key `limiter` itself is not.
+            let unset = cfd_cfg("cfd", "rans", machs, "");
+            let venkat = cfd_cfg("cfd", "rans", machs, "limiter = \"venkatakrishnan\"");
+            let edge = cfd_cfg("cfd", "rans", machs, "limiter = \"van_albada_edge\"");
+            assert_eq!(inputs(&unset).get("rans_limiter"), Some(&serde_json::json!("venkatakrishnan")), "{machs}");
+            assert!(inputs(&unset).get("limiter").is_none() && inputs(&venkat).get("limiter").is_none() && inputs(&edge).get("limiter").is_none());
+            // Unset and "venkatakrishnan" are one table; the edge-based limiter is another.
+            assert_eq!(both(&unset), both(&venkat), "{machs}");
+            assert_ne!(source_hash(&unset).unwrap(), source_hash(&edge).unwrap(), "{machs}");
+            assert_ne!(run_hash(&unset, RunKind::Flight), run_hash(&edge, RunKind::Flight), "{machs}");
+            // The key of a table with the edge-based limiter has no limiter entry at all: it is the key of the configuration
+            // without the limiter key, so the tables made that way before the key existed stay valid.
+            let mut without = inputs(&unset);
+            without.as_object_mut().unwrap().remove("rans_limiter");
+            assert_eq!(inputs(&edge), without, "{machs}");
+            // HLLC is another table (the scheme is in the options) with its own limiter stamp.
+            let hllc = cfd_cfg("cfd", "rans", machs, "scheme = \"hllc\"");
+            assert_eq!(inputs(&hllc).get("rans_limiter"), Some(&serde_json::json!("venkatakrishnan")));
+            assert_ne!(source_hash(&hllc).unwrap(), source_hash(&unset).unwrap());
+            assert_ne!(source_hash(&hllc).unwrap(), source_hash(&cfd_cfg("cfd", "rans", machs, "scheme = \"hllc\"\nlimiter = \"van_albada_edge\"")).unwrap());
+            // JST has no limiter: nothing is added.
+            assert!(inputs(&cfd_cfg("cfd", "rans", machs, "scheme = \"jst\"")).get("rans_limiter").is_none());
+            // Euler: an unset key, "venkatakrishnan" and either scheme add nothing, and the hashes do not see the key.
+            let euler = cfd_cfg("cfd", "euler", machs, "");
+            let euler_venkat = cfd_cfg("cfd", "euler", machs, "limiter = \"venkatakrishnan\"");
+            assert!(inputs(&euler).get("rans_limiter").is_none() && inputs(&euler).get("limiter").is_none());
+            assert_eq!(both(&euler), both(&euler_venkat), "{machs}");
+            assert!(inputs(&cfd_cfg("cfd", "euler", machs, "scheme = \"hllc\"")).get("rans_limiter").is_none());
+            // The Euler table and the RANS tables are different tables anyway.
+            assert_ne!(source_hash(&euler).unwrap(), source_hash(&unset).unwrap());
+        }
+        // Barrowman and panel tables do not see the CFD block at all, whatever it says about the limiter.
+        let plain = cfd_cfg("barrowman", "rans", "[1.8, 2.4]", "");
+        let keyed = cfd_cfg("barrowman", "rans", "[1.8, 2.4]", "limiter = \"van_albada_edge\"");
+        assert_eq!(both(&plain), both(&keyed));
+        assert!(aero_inputs(&plain).unwrap().get("cfd").is_none());
     }
 
     #[test]

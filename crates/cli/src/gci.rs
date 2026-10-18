@@ -86,7 +86,7 @@ pub fn run(dirs: &[PathBuf], csv: Option<&Path>, json: Option<&Path>) -> Result<
     }
     super::print_warnings(&warning_lines(&a));
     if let Some(p) = csv {
-        crate::outfile::write(p, csv_text(&a))?;
+        crate::outfile::write(p, csv_text(&a)?)?;
         crate::ui::ui().record(p);
     }
     if let Some(p) = json {
@@ -95,7 +95,7 @@ pub fn run(dirs: &[PathBuf], csv: Option<&Path>, json: Option<&Path>) -> Result<
     }
     // a quantity counts when either estimator is computed: the GCI of the finest triplet or, with 4 or more levels, the
     // least-squares estimate
-    let ls_applies = a.levels.len() >= a.criteria.least_squares.min_levels;
+    let ls_applies = a.levels.len() >= a.criteria.least_squares.levels_needed();
     Ok((!a.complete()).then(|| {
         if a.levels_gate.passed() && ls_applies {
             let (either, n) = a.counts_either();
@@ -743,6 +743,7 @@ fn warning_lines(a: &Assessment) -> Vec<String> {
     let mut gate_warnings: Vec<&String> =
         a.meshes.iter().flat_map(|m| m.families.iter()).flat_map(|f| f.gates.iter().flat_map(|g| g.warnings.iter())).collect();
     gate_warnings.extend(a.rows.iter().flat_map(|r| r.triplet.warnings.iter()));
+    gate_warnings.extend(a.least_squares.iter().flat_map(|l| l.warnings.iter()));
     for w in gate_warnings {
         let code = w.split(']').next().unwrap_or("").to_string();
         let list = by_code.entry(code).or_default();
@@ -767,7 +768,7 @@ fn row_labels(r: &Row) -> String {
 
 /// One CSV row per quantity and triplet. Percentages are in percent; the GCI, the extrapolated value and the errors are empty
 /// where the GCI was not computed.
-fn csv_text(a: &Assessment) -> String {
+fn csv_text(a: &Assessment) -> Result<String> {
     let mut s = String::new();
     let mut head: Vec<String> = [
         "quantity",
@@ -841,11 +842,14 @@ fn csv_text(a: &Assessment) -> String {
         f.push(csv_field(&t.gates.iter().map(|g| format!("{} {}: {}", g.gate.id(), g.verdict.name(), g.detail)).collect::<Vec<_>>().join(" | ")));
         f.push(csv_field(&t.warnings.join(" | ")));
         f.extend(ls_cells(a, r));
-        debug_assert_eq!(f.len(), head.len(), "row of {} {}", r.key.quantity, r.key.case_label());
+        // every record has the header's width, in every build
+        if f.len() != head.len() {
+            bail!("cfd-gci: the CSV row of {} {} has {} fields against {} in the header", r.key.quantity, r.key.case_label(), f.len(), head.len());
+        }
         s += &f.join(",");
         s += "\n";
     }
-    s
+    Ok(s)
 }
 
 /// The cells of the estimate of one refinement ratio in the CSV: exactly [`BASIS_COLUMNS`], whatever the
@@ -923,7 +927,7 @@ fn json_value(a: &Assessment) -> Value {
         .iter()
         .map(|r| {
             let t = &r.triplet;
-            json!({
+            let mut v = json!({
                 "quantity": r.key.quantity,
                 "case": r.key.case_label(),
                 "mach": r.key.mach,
@@ -948,13 +952,11 @@ fn json_value(a: &Assessment) -> Value {
                 "result": t.status(),
                 "flags": t.flags,
                 "warnings": t.warnings,
-            })
+            });
+            ls_json_fields(a, r, &mut v);
+            v
         })
         .collect();
-    let mut rows = rows;
-    for (v, r) in rows.iter_mut().zip(&a.rows) {
-        ls_json_fields(a, r, v);
-    }
     let mut out = json!({
         "tool": "ignisyeet cfd-gci",
         "version": env!("CARGO_PKG_VERSION"),
@@ -992,7 +994,7 @@ fn json_value(a: &Assessment) -> Value {
 
 /// The columns of the least-squares estimate in the CSV, after the columns of the triplet. They are filled on the row of the
 /// finest triplet (L1-L3) of each quantity, which carries the value of the finest level; the other rows leave them empty.
-const LS_COLUMNS: [&str; 8] = ["ls_u_pct", "ls_u_abs", "ls_p", "ls_fit", "ls_sigma", "ls_fs", "ls_phi0", "ls_result"];
+const LS_COLUMNS: [&str; 9] = ["ls_u_pct", "ls_u_abs", "ls_p", "ls_fit", "ls_sigma", "ls_fs", "ls_phi0", "ls_result", "ls_flags"];
 
 /// The least-squares estimate of the quantity of a row, on the row of its finest triplet only.
 fn ls_of_row<'a>(a: &'a Assessment, r: &Row) -> Option<&'a cfd::gci::LsQuantity> {
@@ -1004,7 +1006,7 @@ fn ls_cells(a: &Assessment, r: &Row) -> Vec<String> {
     let Some(l) = ls_of_row(a, r) else { return vec![String::new(); LS_COLUMNS.len()] };
     let mut out = match l.estimate.as_ref().filter(|_| l.computed) {
         Some(e) => vec![
-            e10(100.0 * e.u_fine_relative()),
+            e.u_fine_relative().map_or(String::new(), |u| e10(100.0 * u)),
             e10(e.u_fine()),
             e.p.map_or(String::new(), e10),
             e.selected.name(),
@@ -1012,10 +1014,10 @@ fn ls_cells(a: &Assessment, r: &Row) -> Vec<String> {
             e10(e.fs),
             e10(e.selected.phi0),
         ],
-        None => vec![String::new(); LS_COLUMNS.len() - 1],
+        None => vec![String::new(); LS_COLUMNS.len() - 2],
     };
     out.push(csv_field(&l.status()));
-    debug_assert_eq!(out.len(), LS_COLUMNS.len());
+    out.push(csv_field(&l.flags.join("; ")));
     out
 }
 
@@ -1028,7 +1030,7 @@ fn ls_fit_json(f: &cfd::gci::LsFit) -> Value {
 fn ls_json_fields(a: &Assessment, r: &Row, v: &mut Value) {
     let l = ls_of_row(a, r);
     let e = l.filter(|l| l.computed).and_then(|l| l.estimate.as_ref());
-    v["ls_u_pct"] = json!(e.map(|e| 100.0 * e.u_fine_relative()));
+    v["ls_u_pct"] = json!(e.and_then(|e| e.u_fine_relative()).map(|u| 100.0 * u));
     v["ls_u_abs"] = json!(e.map(|e| e.u_fine()));
     v["ls_p"] = json!(e.and_then(|e| e.p));
     v["ls_fit"] = json!(e.map(|e| e.selected.name()));
@@ -1036,6 +1038,7 @@ fn ls_json_fields(a: &Assessment, r: &Row, v: &mut Value) {
     v["ls_fs"] = json!(e.map(|e| e.fs));
     v["ls_phi0"] = json!(e.map(|e| e.selected.phi0));
     v["ls_result"] = json!(l.map(|l| l.status()));
+    v["ls_flags"] = json!(l.map(|l| &l.flags));
     v["least_squares"] = match l {
         None => Value::Null,
         Some(l) => {
@@ -1056,11 +1059,18 @@ fn ls_json_fields(a: &Assessment, r: &Row, v: &mut Value) {
                     "u_abs_by_level": if l.computed { json!(e.u) } else { Value::Null },
                 })
             });
-            json!({"computed": l.computed, "result": l.status(), "gates": l.gates.iter().map(gate_json).collect::<Vec<_>>(), "estimate": est, "error": l.error})
+            json!({"computed": l.computed, "result": l.status(), "flags": l.flags, "warnings": l.warnings, "gates": l.gates.iter().map(gate_json).collect::<Vec<_>>(), "estimate": est, "error": l.error})
         }
     };
     v["preferred_uncertainty"] = match (r.triplet.first_level == 0).then(|| a.preferred(&r.key)).flatten() {
-        Some(p) => json!({"source": p.source.name(), "percent": 100.0 * p.fraction, "abs": p.abs}),
+        Some(p) => json!({
+            "source": p.source.name(),
+            "percent": p.fraction.map(|f| 100.0 * f),
+            "abs": p.abs,
+            "fs": p.fs,
+            "poor_fit": p.poor_fit,
+            "poor_fit_factor": p.poor_fit_factor,
+        }),
         None => Value::Null,
     };
 }
@@ -1078,13 +1088,14 @@ fn ls_json_top(a: &Assessment, out: &mut Value) {
         "safety_factor": {"value": c.safety_factor, "when": format!("{} <= p < {} and sigma < Delta", c.order_min, c.reliable_order_max), "otherwise": c.safety_factor_poor},
         "uncertainty": "sigma < Delta: Fs |delta(h1)| + sigma + |f1 - fit(h1)|; otherwise 3 (sigma/Delta) (|delta(h1)| + sigma + |f1 - fit(h1)|)",
         "gates": "G1 to G4 over all levels; G4: every case converged and the iterative uncertainty at most iterative_fraction of Delta",
-        "precedence": "where both are computed, the larger of the reported GCI (gci_fine_abs) and the least-squares uncertainty (ls_u_abs); otherwise the one that is computed (preferred_uncertainty)",
+        "precedence": "where both are computed, the larger of the reported GCI (gci_fine_abs) and the least-squares uncertainty (ls_u_abs); otherwise the one that is computed (preferred_uncertainty, with its estimator, safety factor and poor-fit factor)",
+        "flags": {"unresolved_above_fraction_of_f1": a.criteria.gci_unresolved, "poor_fit": "sigma >= Delta", "no_relative_form": "f1 = 0"},
+        "exit_status": "summary.complete: every quantity has the GCI of its finest triplet or a least-squares uncertainty",
     });
-    let (either, n) = a.counts_either();
+    let (either, _) = a.counts_either();
     out["summary"]["least_squares_computed"] = json!(a.counts_least_squares());
     out["summary"]["either_computed"] = json!(either);
     out["summary"]["complete"] = json!(a.complete());
-    debug_assert_eq!(n, a.least_squares.len());
 }
 
 /// The block of the least-squares estimate printed after the table of the triplets.
@@ -1120,8 +1131,10 @@ fn ls_table_text(a: &Assessment) -> String {
             .estimate
             .as_ref()
             .map_or_else(|| a.finest_rows().find(|r| r.key == l.key).map_or("-".into(), |r| sig(r.triplet.values[0], 5)), |e| sig(e.values[0], 5));
-        let result = if l.computed {
+        let result = if l.computed && l.flags.is_empty() {
             "computed".to_string()
+        } else if l.computed {
+            format!("computed ({})", l.flags.join(", "))
         } else {
             match l.gates.iter().find(|g| !g.passed()) {
                 Some(g) => {
@@ -1134,7 +1147,7 @@ fn ls_table_text(a: &Assessment) -> String {
             l.key.quantity.clone(),
             l.key.case_label(),
             f1,
-            e.map_or("-".into(), |e| sig(100.0 * e.u_fine_relative(), 3)),
+            e.and_then(|e| e.u_fine_relative()).map_or("-".into(), |u| sig(100.0 * u, 3)),
             e.map_or("-".into(), |e| sig(e.u_fine(), 3)),
             e.and_then(|e| e.p).map_or("-".into(), |p| sig(p, 3)),
             e.map_or("-".into(), |e| e.selected.name()),

@@ -786,7 +786,11 @@ fn assert_ls_csv_matches_json(csv: &Path, json: &Path) {
     for (i, r) in rows.iter().enumerate() {
         assert_eq!(r.len(), head.len(), "record {i} ({}) has {} fields against {} in the header", r[0], r.len(), head.len());
     }
-    assert_eq!(&head[head.len() - 8..], ["ls_u_pct", "ls_u_abs", "ls_p", "ls_fit", "ls_sigma", "ls_fs", "ls_phi0", "ls_result"], "the columns come last");
+    assert_eq!(
+        &head[head.len() - 9..],
+        ["ls_u_pct", "ls_u_abs", "ls_p", "ls_fit", "ls_sigma", "ls_fs", "ls_phi0", "ls_result", "ls_flags"],
+        "the columns come last"
+    );
     let j: Value = serde_json::from_str(&std::fs::read_to_string(json).unwrap()).unwrap();
     for (r, res) in rows[1..].iter().zip(results(&j)) {
         let at = |c: &str| &r[head.iter().position(|h| h == c).unwrap()];
@@ -799,6 +803,8 @@ fn assert_ls_csv_matches_json(csv: &Path, json: &Path) {
         }
         assert_eq!(at("ls_fit"), res["ls_fit"].as_str().unwrap_or(""));
         assert_eq!(at("ls_result"), res["ls_result"].as_str().unwrap_or(""));
+        let flags: Vec<&str> = res["ls_flags"].as_array().map_or(Vec::new(), |a| a.iter().map(|f| f.as_str().unwrap()).collect());
+        assert_eq!(at("ls_flags"), &flags.join("; "));
         assert_eq!(!at("ls_result").is_empty(), finest, "{} {}", res["quantity"], res["triplet"]);
     }
 }
@@ -836,6 +842,10 @@ fn four_levels_give_a_least_squares_uncertainty_beside_the_gci() {
     let g = r["gci_fine_abs"].as_f64().unwrap();
     assert_eq!(pref["abs"].as_f64().unwrap(), g.max(u));
     assert_eq!(pref["source"], if u > g { "least_squares" } else { "gci" });
+    // what a conversion to a standard uncertainty needs: the safety factor and whether the fit was poor
+    assert_eq!((pref["fs"].as_f64(), pref["poor_fit"].as_bool()), (Some(1.25), Some(false)));
+    assert!(pref["poor_fit_factor"].is_null() && (pref["percent"].as_f64().unwrap() - 100.0 * g.max(u) / 0.51).abs() < 1e-9);
+    assert_eq!(j["summary"]["either_computed"], 5);
     // the coarser triplet carries no least-squares field
     let coarse = results(&j).into_iter().find(|x| x["quantity"] == "cn" && x["triplet"] == "L2-L4").unwrap();
     assert!(coarse["ls_u_abs"].is_null() && coarse["ls_result"].is_null() && coarse["least_squares"].is_null() && coarse["preferred_uncertainty"].is_null());
@@ -912,4 +922,34 @@ fn three_levels_say_that_the_least_squares_estimate_needs_four() {
     let r = find(&j, "cn", "alpha 4");
     assert!(r["ls_result"].as_str().unwrap().starts_with("not computed: G1 levels: the least-squares estimate needs at least 4 levels, got 3"), "{r}");
     assert_eq!(r["preferred_uncertainty"]["source"], "gci");
+}
+
+#[test]
+fn a_poor_least_squares_fit_and_an_uncertainty_above_the_value_are_flagged() {
+    // the second level jumps by four times the coefficient: the fit is poor (sigma >= Delta) and U exceeds the value of cn
+    BUMP.set(4.0);
+    let td = TempDir::new("gci_ls_poor");
+    let dirs = family_n(&td, 4, |_, _| {});
+    BUMP.set(0.0);
+    let (csv, js) = (td.join("g.csv"), td.join("g.json"));
+    let paths: Vec<&Path> = dirs.iter().map(|d| d.as_path()).collect();
+    let o = run_with(&paths, &["--out", csv.to_str().unwrap(), "--json", js.to_str().unwrap()]);
+    let (out, err) = text(&o);
+    assert_eq!(o.status.code(), Some(0), "flags do not change the exit status\n{out}\n{err}");
+    assert!(out.contains("warning[IY-F545]: the least-squares uncertainty is "), "{out}");
+    assert!(out.contains("warning[IY-F546]: the least-squares fit is poor (sigma = "), "{out}");
+    assert!(out.contains("computed (U above 100 % of f1: not resolved, poor fit: sigma >= Delta)"), "{out}");
+    assert_csv_matches_json(&csv, &js);
+    assert_ls_csv_matches_json(&csv, &js);
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
+    let r = find(&j, "cn", "alpha 4");
+    assert_eq!(r["ls_result"], "computed", "{r}");
+    assert_eq!(r["ls_flags"], json!(["U above 100 % of f1: not resolved", "poor fit: sigma >= Delta"]));
+    assert!(r["ls_u_pct"].as_f64().unwrap() > 100.0 && r["ls_fs"] == 3.0, "{r}");
+    let warnings = r["least_squares"]["warnings"].as_array().unwrap();
+    assert!(warnings[0].as_str().unwrap().starts_with("[IY-F545]") && warnings[1].as_str().unwrap().starts_with("[IY-F546]"), "{r}");
+    let pref = &r["preferred_uncertainty"];
+    assert_eq!((pref["source"].as_str(), pref["fs"].as_f64(), pref["poor_fit"].as_bool()), (Some("least_squares"), Some(3.0), Some(true)));
+    assert_eq!(pref["poor_fit_factor"], r["least_squares"]["estimate"]["poor_fit_factor"]);
+    assert!(pref["poor_fit_factor"].as_f64().unwrap() >= 3.0);
 }

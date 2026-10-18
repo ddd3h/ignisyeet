@@ -765,3 +765,151 @@ fn quiet_still_prints_the_conditional_estimate_statement() {
     );
     assert!(!out.contains("Gates of the levels"), "{out}");
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The least-squares estimate (Eça and Hoekstra 2014) with four or more levels
+
+fn family_n(root: &Path, n: i32, tweak: impl Fn(i32, &mut Spec)) -> Vec<PathBuf> {
+    (0..n)
+        .map(|i| {
+            let mut s = spec(i);
+            tweak(i, &mut s);
+            level_dir(root, &format!("level{}", i + 1), &s)
+        })
+        .collect()
+}
+
+/// The least-squares columns of the CSV are those of the JSON, filled on the rows of the finest triplet only.
+fn assert_ls_csv_matches_json(csv: &Path, json: &Path) {
+    let rows = parse_csv(&std::fs::read_to_string(csv).unwrap());
+    let head = &rows[0];
+    for (i, r) in rows.iter().enumerate() {
+        assert_eq!(r.len(), head.len(), "record {i} ({}) has {} fields against {} in the header", r[0], r.len(), head.len());
+    }
+    assert_eq!(&head[head.len() - 8..], ["ls_u_pct", "ls_u_abs", "ls_p", "ls_fit", "ls_sigma", "ls_fs", "ls_phi0", "ls_result"], "the columns come last");
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(json).unwrap()).unwrap();
+    for (r, res) in rows[1..].iter().zip(results(&j)) {
+        let at = |c: &str| &r[head.iter().position(|h| h == c).unwrap()];
+        let finest = res["triplet"] == "L1-L3";
+        for c in ["ls_u_pct", "ls_u_abs", "ls_p", "ls_sigma", "ls_fs", "ls_phi0"] {
+            match res[c].as_f64() {
+                Some(v) => assert!((at(c).parse::<f64>().unwrap() - v).abs() <= 1e-9 * v.abs(), "{c}: {} against {v}", at(c)),
+                None => assert!(at(c).is_empty(), "{c}: {}", at(c)),
+            }
+        }
+        assert_eq!(at("ls_fit"), res["ls_fit"].as_str().unwrap_or(""));
+        assert_eq!(at("ls_result"), res["ls_result"].as_str().unwrap_or(""));
+        assert_eq!(!at("ls_result").is_empty(), finest, "{} {}", res["quantity"], res["triplet"]);
+    }
+}
+
+#[test]
+fn four_levels_give_a_least_squares_uncertainty_beside_the_gci() {
+    let td = TempDir::new("gci_ls_ok");
+    let dirs = family_n(&td, 4, |_, _| {});
+    let (csv, js) = (td.join("g.csv"), td.join("g.json"));
+    let paths: Vec<&Path> = dirs.iter().map(|d| d.as_path()).collect();
+    let o = run_with(&paths, &["--out", csv.to_str().unwrap(), "--json", js.to_str().unwrap()]);
+    let (out, err) = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{out}\n{err}");
+    assert!(out.contains("Least-squares uncertainty (Eça and Hoekstra 2014) of the finest level over all 4 levels"), "{out}");
+    assert!(out.contains("5 of 5 quantities have a least-squares uncertainty; 5 of 5 have an uncertainty from either estimator."), "{out}");
+    assert_csv_matches_json(&csv, &js);
+    assert_ls_csv_matches_json(&csv, &js);
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
+    assert_eq!((j["summary"]["least_squares_computed"].as_u64(), j["summary"]["complete"].as_bool()), (Some(5), Some(true)));
+    assert!(j["method"]["least_squares"]["reference"].as_str().unwrap().contains("10.1016/j.jcp.2014.01.006"));
+    // cn = 0.5 + 0.04 h^2: an exact power law of order 2, so U = 1.25 |f1 - f0| (the cell counts are whole numbers: to 1e-3)
+    let r = find(&j, "cn", "alpha 4");
+    assert_eq!(r["triplet"], "L1-L3");
+    assert_eq!(r["ls_result"], "computed", "{r}");
+    let u = r["ls_u_abs"].as_f64().unwrap();
+    assert!((u - 1.25 * 0.01).abs() < 1e-3 * 0.0125, "U {u}");
+    assert!((r["ls_u_pct"].as_f64().unwrap() - 100.0 * u / 0.51).abs() < 1e-12);
+    assert!((r["ls_p"].as_f64().unwrap() - 2.0).abs() < 1e-2 && r["ls_fs"] == 1.25 && (r["ls_phi0"].as_f64().unwrap() - 0.5).abs() < 1e-4, "{r}");
+    // the cell counts are rounded: the fitted order is 2 to 1e-5 and may lie just above 2, where the fit of h^2 takes over
+    assert!(["power_law", "second_order"].iter().any(|k| r["ls_fit"].as_str().unwrap().starts_with(k)), "{r}");
+    assert_eq!(r["least_squares"]["gates"].as_array().unwrap().len(), 4);
+    assert_eq!(r["least_squares"]["estimate"]["u_abs_by_level"].as_array().unwrap().len(), 4);
+    // the precedence: the larger of the two
+    let pref = &r["preferred_uncertainty"];
+    let g = r["gci_fine_abs"].as_f64().unwrap();
+    assert_eq!(pref["abs"].as_f64().unwrap(), g.max(u));
+    assert_eq!(pref["source"], if u > g { "least_squares" } else { "gci" });
+    // the coarser triplet carries no least-squares field
+    let coarse = results(&j).into_iter().find(|x| x["quantity"] == "cn" && x["triplet"] == "L2-L4").unwrap();
+    assert!(coarse["ls_u_abs"].is_null() && coarse["ls_result"].is_null() && coarse["least_squares"].is_null() && coarse["preferred_uncertainty"].is_null());
+}
+
+#[test]
+fn a_family_the_triplets_refuse_is_complete_with_its_least_squares_uncertainty() {
+    // the second level goes up and comes back: every triplet is oscillatory (G5), the fit over the four levels stands
+    BUMP.set(0.5);
+    let td = TempDir::new("gci_ls_oscillating");
+    let dirs = family_n(&td, 4, |_, _| {});
+    BUMP.set(0.0);
+    let (csv, js) = (td.join("g.csv"), td.join("g.json"));
+    let paths: Vec<&Path> = dirs.iter().map(|d| d.as_path()).collect();
+    let o = run_with(&paths, &["--out", csv.to_str().unwrap(), "--json", js.to_str().unwrap()]);
+    let (out, err) = text(&o);
+    assert_eq!(o.status.code(), Some(0), "a quantity counts when either estimator is computed\n{out}\n{err}");
+    assert!(out.contains("0 of 5 quantities computed.") && out.contains("5 of 5 quantities have a least-squares uncertainty"), "{out}");
+    assert_csv_matches_json(&csv, &js);
+    assert_ls_csv_matches_json(&csv, &js);
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
+    assert_eq!((j["summary"]["all_computed"].as_bool(), j["summary"]["complete"].as_bool()), (Some(false), Some(true)));
+    let r = find(&j, "cn", "alpha 4");
+    assert!(r["result"].as_str().unwrap().starts_with("not computed: G5"), "{r}");
+    assert_eq!(r["ls_result"], "computed");
+    assert_eq!(r["preferred_uncertainty"]["source"], "least_squares");
+    assert_eq!(r["preferred_uncertainty"]["abs"], r["ls_u_abs"]);
+    // the exact value is 0.5 (f1 = 0.51): the uncertainty contains it
+    assert!(r["ls_u_abs"].as_f64().unwrap() >= 0.01, "{r}");
+}
+
+#[test]
+fn a_case_that_is_not_converged_on_the_finest_level_leaves_neither_estimate() {
+    let td = TempDir::new("gci_ls_stalled");
+    let dirs = family_n(&td, 4, |i, s| {
+        if i == 0 {
+            s.convergence_a4 = "stalled";
+        }
+    });
+    let (csv, js) = (td.join("g.csv"), td.join("g.json"));
+    let paths: Vec<&Path> = dirs.iter().map(|d| d.as_path()).collect();
+    let o = run_with(&paths, &["--out", csv.to_str().unwrap(), "--json", js.to_str().unwrap()]);
+    let (out, err) = text(&o);
+    assert_eq!(o.status.code(), Some(3), "{out}\n{err}");
+    assert!(
+        err.contains("INCOMPLETE RESULTS: [IY-O048] cfd-gci: 4 of 5 quantities have neither a GCI nor a least-squares uncertainty (1 GCI computed, 1 least-squares computed)"),
+        "{err}"
+    );
+    assert!(out.contains("not computed: G4 iterative (not_converged)") && out.contains("Least-squares estimate not computed"), "{out}");
+    assert_csv_matches_json(&csv, &js);
+    assert_ls_csv_matches_json(&csv, &js);
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
+    let r = find(&j, "cn", "alpha 4");
+    assert!(r["ls_result"].as_str().unwrap().starts_with("not computed: G4 iterative: every case used has to be converged: level 1 is stalled"), "{r}");
+    assert!(r["ls_u_abs"].is_null() && r["preferred_uncertainty"].is_null());
+    // the estimate is still there for inspection
+    assert!(r["least_squares"]["estimate"]["selected"]["fit"].is_string() && r["least_squares"]["estimate"]["u_abs_by_level"].is_null());
+    // the axial force at alpha 0 does not depend on the stalled case: both estimators
+    assert_eq!(find(&j, "ca_cfd", "alpha 0")["ls_result"], "computed");
+}
+
+#[test]
+fn three_levels_say_that_the_least_squares_estimate_needs_four() {
+    let td = TempDir::new("gci_ls_three");
+    let dirs = family(&td, |_, _| {});
+    let (csv, js) = (td.join("g.csv"), td.join("g.json"));
+    let paths: Vec<&Path> = dirs.iter().map(|d| d.as_path()).collect();
+    let o = run_with(&paths, &["--out", csv.to_str().unwrap(), "--json", js.to_str().unwrap()]);
+    let (out, _) = text(&o);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(out.contains("Least-squares uncertainty (Eça and Hoekstra 2014): needs at least 4 levels, 3 given"), "{out}");
+    assert_ls_csv_matches_json(&csv, &js);
+    let j: Value = serde_json::from_str(&std::fs::read_to_string(&js).unwrap()).unwrap();
+    let r = find(&j, "cn", "alpha 4");
+    assert!(r["ls_result"].as_str().unwrap().starts_with("not computed: G1 levels: the least-squares estimate needs at least 4 levels, got 3"), "{r}");
+    assert_eq!(r["preferred_uncertainty"]["source"], "gci");
+}

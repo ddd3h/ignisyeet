@@ -29,7 +29,9 @@
 //! and Magnus columns) or 18 (without `cmpa`).
 
 use crate::model::{axial_alpha_factor, AeroModel};
-use crate::quality::{code_bridged, code_origin_rank, code_status_rank, ComputedHull, Convergence, NodeQuality, Origin, Provenance, QualityMap, Q_SIGNIFICANCE};
+use crate::quality::{
+    code_bridged, code_origin_rank, code_status_rank, ComputedHull, Convergence, NodeQuality, Origin, Provenance, QualityMap, Q_SIGNIFICANCE,
+};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -2668,7 +2670,8 @@ mod tests {
         let t = quality_table(|i, j| node(Origin::Interpolated, Some(Convergence::Unknown)).with_bridged((i, j) == (1, 2)));
         let g = t.to_general(vec![-10.0, -4.0, 0.0, 4.0, 10.0], vec![-4.0, 0.0, 4.0]);
         let m = g.meta.quality.as_ref().unwrap();
-        assert!(m.node((1 * 5 + 3) * 3 + 1).unwrap().bridged && !m.node((0 * 5 + 3) * 3 + 1).unwrap().bridged);
+        let idx = |im: usize| (im * 5 + 3) * 3 + 1;
+        assert!(m.node(idx(1)).unwrap().bridged && !m.node(idx(0)).unwrap().bridged);
         g.lookup6(1.0, 4.0f64.to_radians(), 0.0);
         assert_eq!(g.quality_stats().bridged.lookups, 1);
     }

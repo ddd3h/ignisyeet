@@ -549,7 +549,8 @@ mod tests {
         assert_eq!(back, m);
         assert_eq!(back.node(2), Some(bridged));
         // A map written before the mark existed has none.
-        let old: QualityMap = serde_json::from_value(serde_json::json!({"states": [{"origin": "computed", "convergence": "stalled"}], "runs": [[0, 4]]})).unwrap();
+        let old: QualityMap =
+            serde_json::from_value(serde_json::json!({"states": [{"origin": "computed", "convergence": "stalled"}], "runs": [[0, 4]]})).unwrap();
         assert_eq!(old.bridged_count(), 0);
         // The marks set from a list of flags.
         let flagged = old.with_bridged(&[false, true, true, false]);

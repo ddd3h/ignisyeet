@@ -53,7 +53,7 @@ jobs:
 
       # Builds the manual (release binary, example results, figures and screenshots, Sphinx with -W:
       # any warning fails the job) and the website, merges them into site/, checks the redirect pages
-      # and the internal links, and builds the search index.
+      # and the internal links, and writes sitemap.xml and the search index.
       - name: Build the website and the manual
         run: scripts/build_site.sh
 

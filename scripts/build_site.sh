@@ -26,6 +26,7 @@ cp -r web/dist site
 cp -r doc/build/html site/docs
 
 python3 scripts/check_site.py site web/src/redirects.json
+python3 scripts/make_sitemap.py site
 # The search covers the pages that mark their body with data-pagefind-body (web/src/layouts/Base.astro and the manual's
 # _templates/page.html); the redirect pages and Sphinx's index pages are left out.
 npx --prefix web pagefind --site site

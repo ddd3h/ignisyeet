@@ -1,0 +1,64 @@
+---
+// Page frame of the website: <head>, theme, icons and the top bar.
+import "../styles/vendor/furo.css";
+import "../styles/theme.css";
+import "../styles/landing.css";
+import Icons from "../components/Icons.astro";
+import ThemeScript from "../components/ThemeScript.astro";
+import Nav from "../components/Nav.astro";
+
+interface Props {
+  title: string;
+  description: string;
+  ogTitle?: string;
+  ogDescription?: string;
+  ogType?: string;
+  hreflang?: Record<string, string>;
+  navCurrent?: "research-index" | "research";
+}
+const { title, description, ogTitle, ogDescription, ogType = "website", hreflang = {}, navCurrent } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+const pageUrl = new URL(Astro.url.pathname, Astro.site).href;
+const ogImage = new URL(base + "ogp.png", Astro.site).href;
+---
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="icon" href={base + "favicon.svg"} />
+    <meta property="og:title" content={ogTitle ?? title} />
+    <meta property="og:description" content={ogDescription ?? description} />
+    <meta property="og:type" content={ogType} />
+    <meta property="og:url" content={pageUrl} />
+    <meta property="og:site_name" content="IgnisYeet" />
+    <meta property="og:image" content={ogImage} />
+    <meta property="og:image:alt" content="IgnisYeet: CAD データからの空力推算と 6 自由度飛翔・落下分散解析" />
+    <meta name="twitter:card" content="summary_large_image" />
+    {Object.entries(hreflang).map(([lang, href]) => <link rel="alternate" hreflang={lang} href={href} />)}
+    <slot name="head" />
+  </head>
+  <body>
+    <ThemeScript />
+    <Icons />
+    {/* The frame of a Furo page, so that landing.css and furo.css lay the page out as on the manual. */}
+    <div class="page"><div class="main"><div class="content"><div class="article-container">
+      <div class="content-icon-container">
+        <div class="theme-toggle-container theme-toggle-content">
+          <button class="theme-toggle" aria-label="配色を切り替える">
+            <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+            <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+            <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+            <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+          </button>
+        </div>
+      </div>
+      <article role="main" data-pagefind-body>
+        <div class="iy iy-nav-wrap"><Nav current={navCurrent} /></div>
+        <slot />
+      </article>
+    </div></div></div></div>
+  </body>
+</html>

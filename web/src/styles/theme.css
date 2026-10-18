@@ -1,0 +1,24 @@
+/* The variables Furo writes into the <head> of every manual page: its code colours and the dark-theme
+   text colours of doc/source/conf.py (dark_css_variables). */
+body {
+  --color-code-background: #f2f2f2;
+  --color-code-foreground: #1e1e1e;
+}
+@media not print {
+  body[data-theme="dark"] {
+    --color-code-background: #202020;
+    --color-code-foreground: #d0d0d0;
+    --color-foreground-primary: #f4f5f6;
+    --color-foreground-secondary: #e2e4e7;
+    --color-foreground-muted: #9ea3a9;
+  }
+  @media (prefers-color-scheme: dark) {
+    body:not([data-theme="light"]) {
+      --color-code-background: #202020;
+      --color-code-foreground: #d0d0d0;
+      --color-foreground-primary: #f4f5f6;
+      --color-foreground-secondary: #e2e4e7;
+      --color-foreground-muted: #9ea3a9;
+    }
+  }
+}

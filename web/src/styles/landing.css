@@ -1,5 +1,5 @@
-/* Landing page and research page (index.html, research/index.html; loaded from _templates/page.html).
-   Colours come from Furo's variables, so light, dark and auto themes follow the theme toggle. */
+/* Website pages (web/src). Colours come from Furo's variables (styles/vendor/furo.css), so light, dark and auto
+   follow the theme toggle. The pages keep Furo's frame (layouts/Base.astro), which the rules below adjust. */
 
 .iy {
   --iy-accent: #c2380f;          /* text and borders on the page background */
@@ -37,14 +37,6 @@ body[data-theme="dark"] .iy {
 .main { width: 100%; }
 .article-container { width: 100%; max-width: none; padding: 0; position: relative; }
 article[role="main"] { padding: 0; margin: 0; }
-.back-to-top, .related-pages, .bottom-of-page, .edit-this-page, .view-this-page, .toc-content-icon { display: none !important; }
-footer { display: none; }
-/* The document title is the page's h1; the hero shows the product name instead. */
-article[role="main"] > section > h1 {
-  position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
-}
-/* Furo shows its sidebar from 63em on; the top page never shows it */
-.sidebar-drawer, .toc-drawer, .sidebar-overlay, .toc-overlay { display: none !important; }
 @media (min-width: 67em) {
   /* The colour-theme button sits in the top bar, vertically centred on its links. */
   .content-icon-container {
@@ -412,10 +404,9 @@ a.iy-badge:hover { border-color: var(--iy-accent); color: var(--iy-accent) !impo
 .iy-copy.is-done .iy-ico-done { display: block; color: #6fdc8c; }
 
 /* ---- top bar on phones and narrow windows: logo, colour theme, menu; Furo's own header is not used here ---- */
-.mobile-header { display: none !important; }
 .iy-nav-tools { display: none; }
 @media (max-width: 66.99em) {
-  /* The top bar sits in its own wrapper (_templates/page.html), so the wrapper is what sticks. */
+  /* The top bar sits in its own wrapper (layouts/Base.astro), so the wrapper is what sticks. */
   .iy-nav-wrap { position: sticky; top: 0; z-index: 20; }
   .iy-nav {
     display: flex; align-items: center; gap: 12px; position: relative;

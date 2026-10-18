@@ -88,42 +88,77 @@ const docs = base + "docs/";
       <li><a class="iy-card" href={docs + "geometry.html"}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/></svg>
         <h3>CAD から形状を取り出す</h3>
-        <p>CAD（STEP / IGES / BREP、STL も可）→ 半径分布、フィン寸法（自動検出）</p>
+        <ul>
+          <li>対応形式：STEP / IGES / BREP（STL も可）</li>
+          <li>取り出す形状：半径分布、フィン寸法（自動検出）</li>
+        </ul>
         <span class="iy-more">形状の取り込みと抽出</span></a></li>
       <li><a class="iy-card" href={docs + "aerodynamics.html"}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8c4-3 6 3 9 0s5-3 9 0M3 14c4-3 6 3 9 0s5-3 9 0M3 20c4-3 6 3 9 0s5-3 9 0"/></svg>
         <h3>空力の推算</h3>
-        <p>Barrowman / パネル法 / CFD / 外部の係数表。減衰、見かけ質量、Magnus 力、誘導ロール</p>
+        <ul>
+          <li>Barrowman</li>
+          <li>パネル法</li>
+          <li>CFD</li>
+          <li>外部の係数表</li>
+          <li>減衰、見かけ質量、Magnus 力、誘導ロール</li>
+        </ul>
         <span class="iy-more">空力解析</span></a></li>
       <li><a class="iy-card" href={docs + "cfd_usage.html"}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h18v18H3z"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>
         <h3>SU2 による CFD</h3>
-        <p>Euler / RANS（SU2 8.3.0）。収束は残差と係数の変化で判定</p>
+        <ul>
+          <li>Euler / RANS（SU2 8.3.0）</li>
+          <li>収束は残差と係数の変化で判定</li>
+        </ul>
         <span class="iy-more">CFD による空力表の作成</span></a></li>
       <li><a class="iy-card" href={docs + "dynamics.html"}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M2 12h20"/><path d="m12 2-3 3m3-3 3 3M22 12l-3-3m3 3-3 3M12 22l3-3m-3 3-3-3M2 12l3 3m-3-3 3-3"/></svg>
         <h3>6 自由度の飛翔</h3>
-        <p>ランチャ滑走から着地まで、剛体 6 自由度。地球：平ら・自転　大気：US Standard Atmosphere 1976　風：一定・べき乗則・対数・プロファイル　積分：RK4・RK45・DOP853</p>
+        <ul>
+          <li>ランチャ滑走から着地まで、剛体 6 自由度</li>
+          <li>地球：平ら・自転</li>
+          <li>大気：US Standard Atmosphere 1976</li>
+          <li>風：一定・べき乗則・対数・プロファイル</li>
+          <li>積分：RK4・RK45・DOP853</li>
+        </ul>
         <span class="iy-more">運動方程式</span></a></li>
       <li><a class="iy-card" href={docs + "descent.html"}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 0 1 18 0c-1.5-1.5-3-1.5-4.5 0-1.5-1.5-3-1.5-4.5 0-1.5-1.5-3-1.5-4.5 0C6 9.5 4.5 9.5 3 11Z"/><path d="m3 11 9 9 9-9M12 11v9"/></svg>
         <h3>降下とパラシュート</h3>
-        <p>弾道落下 / 単一のパラシュート / 二段開傘（ドローグとメイン）</p>
+        <ul>
+          <li>弾道落下</li>
+          <li>単一のパラシュート</li>
+          <li>二段開傘（ドローグとメイン）</li>
+        </ul>
         <span class="iy-more">降下方式</span></a></li>
       <li><a class="iy-card" href={docs + "dispersion.html"}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="9" ry="6" transform="rotate(-25 12 12)"/><circle cx="10" cy="11" r=".9"/><circle cx="13" cy="13" r=".9"/><circle cx="14" cy="9.5" r=".9"/><circle cx="9" cy="14" r=".9"/></svg>
         <h3>落下分散と保安距離</h3>
-        <p>風の格子、または Monte Carlo。誤差楕円、着地距離のパーセンタイル、保安距離</p>
+        <ul>
+          <li>風の格子、または Monte Carlo</li>
+          <li>誤差楕円、着地距離のパーセンタイル、保安距離</li>
+        </ul>
         <span class="iy-more">落下分散</span></a></li>
       <li><a class="iy-card" href={docs + "usage.html"}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h8M9 17h8"/></svg>
         <h3>レポート、KML、プロット</h3>
-        <p>CSV / JSON / HTML レポート / KML（Google Earth）/ プロット</p>
+        <ul>
+          <li>CSV</li>
+          <li>JSON</li>
+          <li>HTML レポート</li>
+          <li>KML（Google Earth）</li>
+          <li>プロット</li>
+        </ul>
         <span class="iy-more">使い方</span></a></li>
       <li><a class="iy-card" href={docs + "verification.html"}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.2 8 11 4.6-1.8 8-6 8-11V5l-8-3Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>
         <h3>再現性と検証</h3>
-        <p>入力が同じなら係数表を再利用。レポートに設定と飛翔結果のハッシュ。検証・相互比較・妥当性確認</p>
+        <ul>
+          <li>入力が同じなら係数表を再利用</li>
+          <li>レポートに設定と飛翔結果のハッシュ</li>
+          <li>検証・相互比較・妥当性確認</li>
+        </ul>
         <span class="iy-more">検証</span></a></li>
     </ul>
   </div>

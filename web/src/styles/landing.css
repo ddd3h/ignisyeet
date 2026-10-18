@@ -148,6 +148,10 @@ a.iy-badge:hover { border-color: var(--iy-accent); color: var(--iy-accent) !impo
 .iy-card svg { width: 28px; height: 28px; fill: none; stroke: var(--iy-accent); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; margin-bottom: 0.7rem; }
 .iy-card h3 { font-size: 1.05rem; font-weight: 700; margin-bottom: 0.4rem; }
 .iy-card p { font-size: 0.88rem; line-height: 1.7; color: var(--color-foreground-secondary); flex: 1 1 auto; }
+.iy .iy-card ul { flex: 1 1 auto; margin: 0; padding: 0 0 0 1.15em; list-style: disc; font-size: 0.88rem; line-height: 1.7; color: var(--color-foreground-secondary); word-break: auto-phrase; }
+.iy .iy-card li { padding-left: 0.1em; }
+.iy .iy-card li + li { margin-top: 0.1em; }
+.iy .iy-card li::marker { color: var(--iy-accent); }
 .iy-more { display: block; margin-top: 0.8rem; font-size: 0.85rem; font-weight: 700; color: var(--iy-accent); }
 .iy-more::after { content: " \2192"; }
 

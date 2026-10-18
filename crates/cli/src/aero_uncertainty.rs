@@ -10,12 +10,11 @@
 //!
 //! `cfd-gci` gives every quantity one uncertainty `U` of its finest level (`preferred_uncertainty` in the JSON): the larger of
 //! the reported GCI of the three finest levels (the conservative rule of Oberkampf and Roy) and, with four or more levels, the
-//! least-squares uncertainty of Eca and Hoekstra; where only one is computed, that one. `U` is an expanded uncertainty (about
-//! 95 %, a bound of two standard deviations) that was made with a factor of safety `Fs`, which the result records (3, or 1.25
-//! for a well-behaved sequence). The standard deviation is half of the uncertainty of the factor 3, scaled to the factor that was
-//! used ([`standard_deviation`]): `U / 2` for `Fs = 3` and `U / 1.25 / 2` for `Fs = 1.25`.
-//! The iterative uncertainty of the finest level, where `cfd-gci` has it, is added in quadrature: the two are magnitudes
-//! of independent errors.
+//! least-squares uncertainty of Eca and Hoekstra; where only one is computed, that one. `U` is read as an expanded uncertainty
+//! with a coverage of about 95 % (k = 2: a bound of two standard deviations), whichever factor of safety `Fs` (3, or 1.25 for a
+//! well-behaved sequence) produced it, so the standard deviation is `U / 2` ([`standard_deviation`], [`COVERAGE_FACTOR`]). The
+//! factor of safety stays in the result and in the `source` of the rows. The iterative uncertainty of the finest level, where
+//! `cfd-gci` has it, is added in quadrature: the two are magnitudes of independent errors.
 //!
 //! The three families of the table come from these quantities of the result, per Mach number:
 //!
@@ -36,12 +35,9 @@ use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-/// The coverage factor that turns the reported uncertainty of the factor of safety 3 (an expanded uncertainty, about 95 %) into
-/// a standard deviation.
+/// The coverage factor k: the uncertainty `U` of `cfd-gci` is read as an expanded uncertainty with a coverage of about 95 %, so it
+/// is two standard deviations, whichever factor of safety produced it.
 pub const COVERAGE_FACTOR: f64 = 2.0;
-
-/// The factor of safety of a well-behaved sequence (observed order close to the formal one); the other one is 3.
-const FS_WELL_BEHAVED: f64 = 1.25;
 
 /// A reported GCI above this fraction of the value is not a resolved relative uncertainty.
 const UNRESOLVED_GCI: f64 = 1.0;
@@ -236,14 +232,10 @@ fn short_reason(result: &str) -> String {
     }
 }
 
-/// The standard deviation that goes with an expanded uncertainty `u` of the finest level computed with the factor of safety `fs`:
-/// `u / 2` for the factor 3 (the half of the GCI of the conservative rule) and `u / 1.25 / 2` for the factor 1.25. A result that
-/// does not record the factor (or records another one) is treated as the factor 3.
-pub fn standard_deviation(u: f64, fs: Option<f64>) -> f64 {
-    match fs {
-        Some(f) if (f - FS_WELL_BEHAVED).abs() < 1e-9 => u / FS_WELL_BEHAVED / COVERAGE_FACTOR,
-        _ => u / COVERAGE_FACTOR,
-    }
+/// The standard deviation that goes with an expanded uncertainty `u` of the finest level: `u / 2` (coverage factor k = 2), for every
+/// factor of safety.
+pub fn standard_deviation(u: f64) -> f64 {
+    u / COVERAGE_FACTOR
 }
 
 /// The uncertainty `cfd-gci` reports for the finest level of a row: its absolute value, factor of safety and estimator.
@@ -307,9 +299,9 @@ fn row_value(r: &Value, family: Family) -> Result<(f64, Estimate), String> {
     let f1 = first_value(r).unwrap_or(0.0);
     let iter = r.get("iterative_uncertainty").and_then(Value::as_array).and_then(|v| v.first()).and_then(Value::as_f64).filter(|x| x.is_finite() && *x >= 0.0);
     let (disc, iter) = match family {
-        Family::Xcp => (standard_deviation(est.u_abs, est.fs), iter.unwrap_or(0.0)),
+        Family::Xcp => (standard_deviation(est.u_abs), iter.unwrap_or(0.0)),
         _ if f1 == 0.0 => return Err(format!("{quantity} has an uncertainty but no relative one (its value is zero)")),
-        _ => (standard_deviation(est.u_abs, est.fs) / f1.abs(), iter.map_or(0.0, |u| u / f1.abs())),
+        _ => (standard_deviation(est.u_abs) / f1.abs(), iter.map_or(0.0, |u| u / f1.abs())),
     };
     let sigma = disc.hypot(iter);
     if sigma.is_finite() && sigma >= 0.0 {
@@ -450,7 +442,7 @@ pub fn run(input: &Path, out: &Path) -> Result<Option<String>> {
     let quiet = crate::ui::ui().mode == crate::ui::Mode::Quiet;
     if !quiet {
         println!("Aero uncertainty from {} ({} Mach numbers with a normal-force, axial or centre-of-pressure quantity)", input.display(), c.machs);
-        println!("  standard deviation from the uncertainty U that cfd-gci prefers (the larger of the GCI and the least-squares uncertainty): U / {COVERAGE_FACTOR} for the factor of safety 3, U / {FS_WELL_BEHAVED} / {COVERAGE_FACTOR} for {FS_WELL_BEHAVED},");
+        println!("  standard deviation = U / {COVERAGE_FACTOR}, U the uncertainty that cfd-gci prefers (the larger of the GCI and the least-squares uncertainty) read as an expanded uncertainty of about 95 %,");
         println!("  with the iterative uncertainty of the finest level added in quadrature; the largest over the quantities of a Mach number; a Mach number where a family has none gets no row");
         if !c.rows.is_empty() {
             println!("  {:>8}  {:>10}  {:>10}  {:>12}  source", "mach", "cn_rel", "ca_rel", "xcp_abs [m]");
@@ -553,8 +545,8 @@ mod tests {
         assert_eq!(r.mach, 2.0);
         assert!((r.cn_rel - (0.02f64).hypot(3e-4 / 3.0)).abs() < 1e-15, "{}", r.cn_rel);
         assert!((r.ca_rel - (0.03f64).hypot(6e-4 / 0.12)).abs() < 1e-15, "{}", r.ca_rel);
-        // xcp (factor of safety 1.25): U = GCI x |f1| = 0.008 m for the angle, sigma = U / 1.25 / 2 = 0.0032 m, plus its iterative 2e-4 m
-        assert!((r.xcp_abs - (0.0032f64).hypot(2e-4)).abs() < 1e-15, "{}", r.xcp_abs);
+        // xcp (factor of safety 1.25, which does not enter): U = GCI x |f1| = 0.008 m for the angle, sigma = U / 2 = 0.004 m, plus its iterative 2e-4 m
+        assert!((r.xcp_abs - (0.004f64).hypot(2e-4)).abs() < 1e-15, "{}", r.xcp_abs);
         assert_eq!(r.source, "numerical (cfd-gci L1-L3; Fs cn=3 ca=3 xcp=1.25)");
         // the rows are a valid table
         AeroUncertainty::new(c.rows).unwrap();
@@ -669,7 +661,7 @@ mod tests {
         assert_eq!(run(&input, &out).unwrap(), None);
         let u = AeroUncertainty::load(&out).unwrap();
         assert_eq!(u.rows().len(), 2);
-        assert!((u.at(0.8).cn_rel - 0.02).abs() < 1e-15 && (u.at(2.0).ca_rel - 0.03).abs() < 1e-15 && (u.at(2.0).xcp_abs - 0.0032).abs() < 1e-15);
+        assert!((u.at(0.8).cn_rel - 0.02).abs() < 1e-15 && (u.at(2.0).ca_rel - 0.03).abs() < 1e-15 && (u.at(2.0).xcp_abs - 0.004).abs() < 1e-15);
         assert!(u.rows()[0].source.starts_with("numerical (cfd-gci L1-L3;"));
         // a third Mach number without the axial force: the file has the two rows, the exit status is 3
         v.push(row("cna", 3.0, None, true, 0.04, 3.0, 0.0, 3.0, S3, "L1-L3"));
@@ -768,12 +760,28 @@ mod tests {
     }
 
     #[test]
-    fn the_factor_of_safety_sets_the_standard_deviation_of_an_expanded_uncertainty() {
-        // factor 3: half of the uncertainty; factor 1.25: half of the uncertainty with the factor taken out
-        assert!((standard_deviation(0.1, Some(3.0)) - 0.05).abs() < 1e-15);
-        assert!((standard_deviation(0.1, Some(1.25)) - 0.04).abs() < 1e-15);
-        // a result that does not say, or says something else, is read as the factor 3
-        assert!((standard_deviation(0.1, None) - 0.05).abs() < 1e-15 && (standard_deviation(0.1, Some(2.0)) - 0.05).abs() < 1e-15);
+    fn the_standard_deviation_is_half_the_uncertainty_whatever_the_factor_of_safety() {
+        assert_eq!(standard_deviation(0.1), 0.05);
+        assert_eq!(COVERAGE_FACTOR, 2.0);
+        // rows that differ only in the factor of safety (3, 1.25, 2, none) give the same standard deviation
+        let sigma = |fs: Option<f64>| {
+            let mut ca = row("ca_cfd", 1.0, Some(0.0), true, 0.04, 0.1, 0.0, 3.0, S3, "L1-L3");
+            match fs {
+                Some(f) => ca["preferred_uncertainty"]["fs"] = json!(f),
+                None => {
+                    ca["preferred_uncertainty"].as_object_mut().unwrap().remove("fs");
+                }
+            }
+            let g = study(vec![
+                row("cna", 1.0, None, true, 0.04, 3.0, 0.0, 3.0, S3, "L1-L3"),
+                ca,
+                row("xcp_alpha0", 1.0, None, true, 0.04, 0.4, 0.0, 3.0, S3, "L1-L3"),
+            ]);
+            convert(&g).unwrap().rows[0].ca_rel
+        };
+        for fs in [Some(3.0), Some(1.25), Some(2.0), None] {
+            assert!((sigma(fs) - 0.02).abs() < 1e-15, "{fs:?}: {}", sigma(fs));
+        }
     }
 
     #[test]
@@ -789,9 +797,9 @@ mod tests {
         let r = &c.rows[0];
         // cna: U = 0.12 (factor 3), sigma = 0.06 of 3.0 = 0.02, iterative 3e-4 / 3.0 = 1e-4
         assert!((r.cn_rel - (0.02f64).hypot(1e-4)).abs() < 1e-15, "{}", r.cn_rel);
-        // ca_cfd: U = 0.005 (factor 1.25), sigma = 0.005 / 1.25 / 2 = 0.002 of 0.1 = 0.02, iterative 1e-4 / 0.1 = 1e-3
-        assert!((r.ca_rel - (0.02f64).hypot(1e-3)).abs() < 1e-15, "{}", r.ca_rel);
-        assert!((r.xcp_abs - 0.0032).abs() < 1e-15);
+        // ca_cfd: U = 0.005 (factor 1.25), sigma = 0.005 / 2 = 0.0025 of 0.1 = 0.025, iterative 1e-4 / 0.1 = 1e-3
+        assert!((r.ca_rel - (0.025f64).hypot(1e-3)).abs() < 1e-15, "{}", r.ca_rel);
+        assert!((r.xcp_abs - 0.004).abs() < 1e-15);
         assert_eq!(r.source, "numerical (cfd-gci L1-L3; Fs cn=3 ca=1.25 xcp=1.25; least squares cn ca)");
     }
 
@@ -876,7 +884,7 @@ mod tests {
             r.as_object_mut().unwrap().remove("preferred_uncertainty");
         }
         let r = convert(&study(v)).unwrap().rows.remove(0);
-        assert!((r.cn_rel - 0.02).abs() < 1e-15 && (r.ca_rel - 0.04 / 1.25 / 2.0).abs() < 1e-15 && (r.xcp_abs - 0.04 * 0.4 / 2.0).abs() < 1e-15, "{r:?}");
+        assert!((r.cn_rel - 0.02).abs() < 1e-15 && (r.ca_rel - 0.04 / 2.0).abs() < 1e-15 && (r.xcp_abs - 0.04 * 0.4 / 2.0).abs() < 1e-15, "{r:?}");
         assert!(r.source.contains("Fs cn=3 ca=1.25 xcp=3"), "{}", r.source);
     }
 
@@ -896,9 +904,9 @@ mod tests {
         assert_eq!(m.reasons.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), vec!["cn_rel", "ca_rel"]);
         assert!(m.reasons[0].1.starts_with("cna not computed (G4 iterative); least squares not computed (G4 iterative)"), "{:?}", m.reasons);
         assert!(m.reasons[1].1.starts_with("ca_cfd not computed (G4 iterative); least squares not computed (G4 iterative)"), "{:?}", m.reasons);
-        // the centre of pressure: the larger least-squares U of the two quantities (xcp_alpha0, 0.0031560 m, factor 1.25), sigma = U / 1.25 / 2
+        // the centre of pressure: the larger least-squares U of the two quantities (xcp_alpha0, 0.0031560 m, factor 1.25), sigma = U / 2
         assert_eq!(m.available.len(), 1);
-        let want = (0.0031560022368578976f64 / 1.25 / 2.0).hypot(4.159604797079873e-05);
+        let want = (0.0031560022368578976f64 / 2.0).hypot(4.159604797079873e-05);
         assert!((m.available[0].1 - want).abs() < 1e-12, "{} vs {want}", m.available[0].1);
         // with a normal force and an axial force from the least squares as well, the Mach number gets its row
         let mut rows = g["results"].as_array().unwrap().clone();
@@ -912,7 +920,7 @@ mod tests {
         assert_eq!((c.rows.len(), c.missing.len(), c.warnings.len()), (1, 0, 0), "{:?} {:?}", c.missing, c.warnings);
         let r = &c.rows[0];
         assert!((r.xcp_abs - want).abs() < 1e-12);
-        assert!((r.cn_rel - (0.012f64 / 1.25 / 2.0 / 3.0566).hypot(3.4e-4 / 3.0566)).abs() < 1e-12, "{}", r.cn_rel);
+        assert!((r.cn_rel - (0.012f64 / 2.0 / 3.0566).hypot(3.4e-4 / 3.0566)).abs() < 1e-12, "{}", r.cn_rel);
         assert!((r.ca_rel - (0.0012f64 / 2.0 / 0.096).hypot(1.3e-5 / 0.096)).abs() < 1e-12, "{}", r.ca_rel);
         assert!(r.source.ends_with("; least squares cn ca xcp)") && r.source.contains("Fs cn=1.25 ca=3 xcp=1.25"), "{}", r.source);
     }

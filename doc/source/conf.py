@@ -37,18 +37,6 @@ html_logo = "../IgnisYeet-logo.svg"
 html_favicon = "_static/logo-mark.svg"
 html_static_path = ["_static"]
 html_css_files = ["custom.css"]
-# Furo's default sidebar plus a link back to the top page of the website under the product name.
-html_sidebars = {
-    "**": [
-        "sidebar/scroll-start.html",
-        "sidebar/brand.html",
-        "sidebar/home.html",
-        "sidebar/search.html",
-        "sidebar/navigation.html",
-        "sidebar/ethical-ads.html",
-        "sidebar/scroll-end.html",
-    ]
-}
 html_theme_options = {
     "source_repository": "https://github.com/ddd3h/ignisyeet",
     "source_branch": "main",

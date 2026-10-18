@@ -214,7 +214,7 @@ fn code_link(code: &str) -> String {
         Some(b'F') => "cfd",
         _ => "index",
     };
-    format!("<a class=\"code\" href=\"https://www.ddd3h.com/ignisyeet/errors/{area}.html#{}\">{}</a>", esc(&code.to_lowercase()), esc(code))
+    format!("<a class=\"code\" href=\"https://www.ddd3h.com/ignisyeet/docs/errors/{area}.html#{}\">{}</a>", esc(&code.to_lowercase()), esc(code))
 }
 
 /// One warning line: the leading `[IY-Xnnn]` becomes a link to the code's documentation.

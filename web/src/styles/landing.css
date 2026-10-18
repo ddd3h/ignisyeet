@@ -151,6 +151,18 @@ a.iy-badge:hover { border-color: var(--iy-accent); color: var(--iy-accent) !impo
 .iy .iy-card li { padding-left: 0.1em; }
 .iy .iy-card li + li { margin-top: 0.1em; }
 .iy .iy-card li::marker { color: var(--iy-accent); }
+/* join the community: a centred call to action over a faint glow, then four ways to take part */
+.iy-start { background-image: radial-gradient(60rem 22rem at 50% -4rem, var(--iy-soft), transparent 70%); }
+.iy-join { max-width: 46rem; margin: 0 auto; text-align: center; }
+.iy-join-eyebrow { margin-bottom: 0.7rem !important; font: 700 0.78rem/1 var(--font-stack--monospace); letter-spacing: 0.16em; text-transform: uppercase; color: var(--iy-accent); }
+.iy-join h2 { font-size: 2.1rem; }
+.iy-join-lead { margin: 1rem auto 0 !important; color: var(--color-foreground-secondary); }
+.iy-join .iy-cta { justify-content: center; margin-top: 1.8rem; }
+.iy-join .iy-btn { padding: 0.8rem 1.7rem; font-size: 1.05rem; }
+.iy-ways { margin-top: 3rem; }
+.iy-ways .iy-card { text-align: left; }
+.iy-join-lead, .iy-ways .iy-card p { word-break: auto-phrase; }
+.iy-join h2, .iy-join-lead { text-wrap: balance; }
 .iy-more { display: block; margin-top: 0.8rem; font-size: 0.85rem; font-weight: 700; color: var(--iy-accent); }
 .iy-more::after { content: " \2192"; }
 

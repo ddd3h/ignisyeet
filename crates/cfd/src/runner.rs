@@ -1067,8 +1067,8 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             }
         };
         let files = CaseFiles { mesh: mesh.clone(), restart_from: Some(restart_from), stage: Stage::Final, conservative };
-        let cfg = su2_config_case(opt, &spec, &setup.dims, &setup.atm, &files);
         crate::formulation::write_record(&dir.join("restart.dat"), opt)?;
+        let cfg = su2_config_case(opt, &spec, &setup.dims, &setup.atm, &files);
         // Stop when converged, or early when the solution diverges (instead of running into the iteration limit). The
         // decision (rows then, verdict) is what the case is judged on (see `judged_at_stop`).
         let decision: std::cell::RefCell<Option<(usize, RansVerdict)>> = std::cell::RefCell::new(None);

@@ -206,7 +206,8 @@ pub enum Scheme {
 #[serde(rename_all = "snake_case")]
 pub enum Limiter {
     /// The node-based Venkatakrishnan limiter with `VENKAT_LIMITER_COEFF = 0.05`: the gradient at a node is limited so that
-    /// the reconstructed value stays within the range of the values at all neighbours of the node.
+    /// the reconstructed value stays essentially within the range of the values at all neighbours of the node (the function
+    /// is smooth, so a small excursion remains possible).
     #[default]
     Venkatakrishnan,
     /// The edge-based Van Albada limiter: each edge is limited by the difference between its own two nodes only, so the

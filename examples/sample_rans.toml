@@ -83,8 +83,10 @@ farfield = 20.0            # farfield radius [body lengths]
 yplus = 1.0                # target y+ of the first prism layer: <= 5 resolved wall (verified with 1), 30..150 wall function
 # rans_base = "model"      # "model": base drag from the empirical base term of the flight model | "cfd": the force RANS integrates on the base cap
 cfl = 5.0
+# scheme = "roe"           # "roe" | "hllc" | "jst"
+# limiter = "venkatakrishnan"  # slope limiter of the second-order stage of roe and hllc: "venkatakrishnan" (default) | "van_albada_edge"
 ranks_per_case = 4         # MPI ranks per case, 0 = automatic
-parallel_cases = 0         # concurrent cases, 0 = automatic (threads / ranks, then reduced to fit the memory budget)
+parallel_cases = 0        # concurrent cases, 0 = automatic (threads / ranks, then reduced to fit the memory budget)
 timeout_minutes = 0        # per-case limit, 0 = none
 workdir = "cfd"            # below output.dir
 

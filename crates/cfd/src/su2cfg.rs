@@ -73,9 +73,9 @@
 //! RANS (`scheme = "roe"` or `"hllc"`): the second-order stage uses MUSCL with the limiter of `aero.cfd.limiter`, never
 //! frozen (no `LIMITER_ITER`; the Venkatakrishnan limiter frozen at iteration 100 or 400 diverged at the sharp fin
 //! leading edge of the Basic Finner). `"venkatakrishnan"` (the default) writes `SLOPE_LIMITER_FLOW= VENKATAKRISHNAN` with
-//! `VENKAT_LIMITER_COEFF= 0.05`: a node-based limiter that keeps the reconstructed value at an edge within the range of
-//! the values at all neighbours of the node, so the reconstructed pressure and density stay bounded where very
-//! anisotropic cells meet a sharp edge. `"van_albada_edge"` writes `SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE`: each edge is
+//! `VENKAT_LIMITER_COEFF= 0.05`: a node-based limiter that keeps the reconstructed value at an edge essentially within
+//! the range of the values at all neighbours of the node (a smooth function: a small excursion remains possible), so the
+//! reconstructed pressure and density stay bounded where very anisotropic cells meet a sharp edge. `"van_albada_edge"` writes `SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE`: each edge is
 //! limited by the difference between its own two nodes only, which does not bound the reconstruction by the other
 //! neighbours. The first-order startup stage has no limiter. Roe writes `USE_ACCURATE_FLUX_JACOBIANS= YES`; SU2 8.3
 //! reads that flag in the AUSM+up(2) and SLAU(2) fluxes only, so it does not change the Roe flux, and HLLC does not get

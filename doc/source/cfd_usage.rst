@@ -409,13 +409,15 @@ Basic Finner の層の外側の帯は、倍率の 4 % 以内である。層の�
 
 .. code-block:: console
 
-   $ ignisyeet aero cfd.toml --set aero.cfd.size_factor=0.59 --out out_l1
-   $ ignisyeet aero cfd.toml --set aero.cfd.size_factor=0.768 --out out_l2
-   $ ignisyeet aero cfd.toml --set aero.cfd.size_factor=1.0   --out out_l3
+   $ ignisyeet aero cfd.toml --set aero.cfd.size_factor=0.5625 --out out_l1
+   $ ignisyeet aero cfd.toml --set aero.cfd.size_factor=0.75   --out out_l2
+   $ ignisyeet aero cfd.toml --set aero.cfd.size_factor=1.0    --out out_l3
    $ ignisyeet cfd-gci out_l1 out_l2 out_l3 --out gci.csv --json gci.json
 
-上の倍率は、隣り合う段の比が :math:`0.768/0.59=1.302` と :math:`1/0.768=1.302` で、セル数が段ごとに約 2.2 倍になる。
-前の節の :math:`2^{-1/3}` ずつの倍率は比が 1.26 で、1.3 を下回るという警告（:ref:`IY-F540 <IY-F540>`）が出る。
+上の倍率は、隣り合う段の公称の比が :math:`0.75/0.5625=1/0.75=4/3=1.333` で、セル数は理論どおりなら段ごとに :math:`(4/3)^3=2.37` 倍になる。
+実際のメッシュのセル数から求める実測の比は、公称の比より 1 % ほど小さくなる傾向があるので、この倍率なら実測の比も 1.3 を下回らない。
+4 段目を加えるときは 0.421875（:math:`=0.75^3`）にする。公称の比は同じ 1.333 である。
+前の節の :math:`2^{-1/3}` ずつの倍率は比が 1.26 で、1.3 を下回るという警告（:ref:`IY-F540 <IY-F540>`）が出る。公称の比が 1.3 をわずかに上回るだけの倍率でも、実測の比が 1.3 を下回れば同じ警告が出る。
 4 つ以上の段を渡すと、連続する 3 段ごとに求め、漸近範囲（:ref:`sec-cfd-gci`）も確かめる。
 
 読むのは、各段の出力先の ``cfd_cases.csv``、``cfd_report.json``、``aero_table.json`` と、作業ディレクトリのメッシュの統計（``mesh/mesh_stats.json``。Mach 数ごとにメッシュを作る実行では ``mesh-M<Mach 数>/mesh_stats.json``、または ``cfd_report.json`` の ``mach_meshes``）、遠方境界の記録（各メッシュの ``params.json``）、ケースごとの ``done.json``、``case.cfg``、``history.csv``\ （RANS の壁と底面の力の反復の不確かさに使う）である。

@@ -13,6 +13,7 @@ use crate::integrator::{self, State};
 use crate::motor::Motor;
 use crate::stepper::Stepper;
 use aero::table::{aero_angles, induced_roll, Coeffs6, StaticMargins, TableKind};
+use aero::uncertainty::AeroUncertainty;
 use aero::{AeroCoeffs, AeroTable};
 use anyhow::{bail, Result};
 use geom::{Mat3, Quat, Vec3};
@@ -273,6 +274,51 @@ impl AeroScale {
     }
 }
 
+/// The standard-normal draws of one run for the three families of the Mach-dependent uncertainty: the normal-force family,
+/// the axial family and the centre-of-pressure position. One draw per family applies at every Mach number, so the error of a
+/// family is fully correlated across Mach.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct AeroDraw {
+    pub cn: f64,
+    pub ca: f64,
+    pub xcp: f64,
+}
+
+/// The Mach-dependent aerodynamic uncertainty of a run: the 1-sigma profile of the table and the draws of the run.
+///
+/// At Mach `M` the normal-force family is scaled by `max(1 + cn_rel(M) z_cn, 0.05)` (on top of [`AeroScale::cn`], so every
+/// coefficient `cn_scale` scales), the axial family by `max(1 + ca_rel(M) z_ca, 0.05)`, and the centre of pressure moves by
+/// `xcp_abs(M) z_xcp` metres aft of the nose tip (a positive value moves it aft: the normal force acts further from the nose and
+/// the static margin grows by `xcp_abs z_xcp / d` calibres).
+#[derive(Debug, Clone, Copy)]
+pub struct MachUncertainty<'a> {
+    pub sigma: &'a AeroUncertainty,
+    pub draw: AeroDraw,
+}
+
+impl MachUncertainty<'_> {
+    /// Factor on the normal-force family at `mach`.
+    pub fn cn_factor(&self, mach: f64) -> f64 {
+        mach_factor(self.sigma.at(mach).cn_rel, self.draw.cn)
+    }
+
+    /// Factor on the axial family at `mach`.
+    pub fn ca_factor(&self, mach: f64) -> f64 {
+        mach_factor(self.sigma.at(mach).ca_rel, self.draw.ca)
+    }
+
+    /// Shift of the centre of pressure at `mach` \[m\] (+ = aft).
+    pub fn xcp_shift(&self, mach: f64) -> f64 {
+        self.sigma.at(mach).xcp_abs * self.draw.xcp
+    }
+}
+
+/// `max(1 + sigma z, 0.05)`: the factor of a relative error with the 1-sigma `sigma` and the draw `z`, with the floor of the
+/// scalar dispersions.
+pub fn mach_factor(sigma: f64, z: f64) -> f64 {
+    crate::dispersion::factor(sigma * z)
+}
+
 /// Inertia tensor of a point mass `m` at offset `d` from the reference point: m (|d|^2 E - d d^T).
 pub fn parallel_axis(m: f64, d: Vec3) -> Mat3 {
     let d2 = d.dot(d);
@@ -308,6 +354,8 @@ pub struct Simulation<'a> {
     pub thrust_line: ThrustLine,
     /// Fin cant \[deg\]; the roll forcing is `cl_delta * (cant - table.fin_cant_ref_deg)` on top of the table.
     pub fin_cant_deg: f64,
+    /// The Mach-dependent uncertainty of the table (Monte Carlo with `aero_uncertainty = "table"`); None: none.
+    pub aero_unc: Option<MachUncertainty<'a>>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -655,9 +703,19 @@ impl<'a> Simulation<'a> {
 
     /// Table lookup with the dispersion multipliers applied. `q` is the dynamic pressure of the state [Pa]; the table keeps
     /// the largest one of each class of lookups (see `AeroTable::lookup_q`).
+    ///
+    /// With a Mach-dependent uncertainty the centre of pressure `xcp` moves by the shift of the run. That moves the point where
+    /// the normal force acts: the static moment about the CG, the stability margin, the resonance roll rate and the arm of the
+    /// Magnus force (it acts at the centre of pressure). The damping sums, the rotation-induced force and the lag (apparent-mass)
+    /// terms keep their positions; the damping sums follow the normal-force factor only, the lag terms not even that.
     fn lookup(&self, mach: f64, alpha: f64, q: f64) -> AeroCoeffs {
         let mut c = self.table.lookup_q(mach, alpha, q);
-        let AeroScale { cn, ca, cl, clp, lag, magnus, damp, cnq: _ } = self.aero_scale;
+        let AeroScale { mut cn, mut ca, cl, clp, lag, magnus, damp, cnq: _ } = self.aero_scale;
+        if let Some(u) = &self.aero_unc {
+            cn *= u.cn_factor(mach);
+            ca *= u.ca_factor(mach);
+            c.xcp += u.xcp_shift(mach);
+        }
         c.cn *= cn;
         c.cna *= cn;
         c.damp = c.damp.map(|d| d * cn * damp);
@@ -675,9 +733,18 @@ impl<'a> Simulation<'a> {
 
     /// General-table lookup with the dispersion multipliers applied (`cn` scales every normal-force
     /// and moment coefficient and the damping sums, `ca` the axial force).
+    ///
+    /// A shift of the centre of pressure adds the moment of the (scaled) transverse force at the shifted arm to the moments
+    /// about the nose tip; what it moves and what it leaves is as for [`Simulation::lookup`].
     fn lookup6(&self, mach: f64, alpha: f64, beta: f64, q: f64) -> Coeffs6 {
         let mut c = self.table.lookup6_q(mach, alpha, beta, q);
-        let AeroScale { cn, ca, cl, clp, lag, magnus, damp, cnq: _ } = self.aero_scale;
+        let AeroScale { mut cn, mut ca, cl, clp, lag, magnus, damp, cnq: _ } = self.aero_scale;
+        let mut dx = 0.0;
+        if let Some(u) = &self.aero_unc {
+            cn *= u.cn_factor(mach);
+            ca *= u.ca_factor(mach);
+            dx = u.xcp_shift(mach);
+        }
         c.cl *= cl;
         c.cl_delta *= cl;
         c.clp *= clp;
@@ -689,11 +756,23 @@ impl<'a> Simulation<'a> {
         c.sr = c.sr.map(|d| d * cn * damp);
         c.cx_on *= ca;
         c.cx_off *= ca;
+        if dx != 0.0 {
+            // The moments about the nose tip are the transverse force times the arm x_cp (Cm = x_cp Cz / d,
+            // Cn = -x_cp Cy / d): moving the centre of pressure aft by `dx` adds the moment of the (scaled) force at that arm.
+            let d = self.table.meta.ref_diameter;
+            c.cm += dx * c.cz / d;
+            c.cn -= dx * c.cy / d;
+        }
         c.lag_l0 *= lag;
         c.lag_l1 *= lag;
         c.cnpa *= magnus;
         c.cmpa *= magnus;
         c
+    }
+
+    /// Shift of the centre of pressure of the run at `mach` \[m\] (+ = aft); 0 without a Mach-dependent uncertainty.
+    fn xcp_shift(&self, mach: f64) -> f64 {
+        self.aero_unc.map_or(0.0, |u| u.xcp_shift(mach))
     }
 
     /// Effective centre of pressure [m aft of the nose] of the transverse force of a general table:
@@ -713,7 +792,8 @@ impl<'a> Simulation<'a> {
     /// for both table kinds. The state's own angle of attack does not enter (see
     /// [`Summary::min_stability_cal`]).
     fn margins(&self, aux: &Aux) -> StaticMargins {
-        self.table.static_margins(aux.mach, aux.x_cg)
+        // The centre of pressure of the run is the table's plus its shift, which is the table's with the CG moved forward by it.
+        self.table.static_margins(aux.mach, aux.x_cg - self.xcp_shift(aux.mach))
     }
 
     /// Resonance roll rate [rad/s] at a free-flight state (`aux` from [`deriv`](Self::deriv) at time
@@ -725,7 +805,8 @@ impl<'a> Simulation<'a> {
     fn pitch_frequency(&self, t: f64, aux: &Aux) -> f64 {
         let ms = self.mass_at(t);
         let it = 0.5 * (ms.inertia.0[1][1] + ms.inertia.0[2][2]);
-        let r = self.table.restoring_derivative(aux.mach, aux.x_cg) * self.aero_scale.cn;
+        let cn = self.aero_scale.cn * self.aero_unc.map_or(1.0, |u| u.cn_factor(aux.mach));
+        let r = self.table.restoring_derivative(aux.mach, aux.x_cg - self.xcp_shift(aux.mach)) * cn;
         let wn = (r.max(0.0) * aux.qdyn * self.table.meta.ref_area * self.table.meta.ref_diameter / it).sqrt();
         let gyro = 1.0 - ms.inertia.0[0][0] / it;
         if gyro > 0.0 {
@@ -1712,6 +1793,7 @@ mod tests {
             aero_scale: AeroScale::default(),
             thrust_line: ThrustLine::default(),
             fin_cant_deg: 0.0,
+            aero_unc: None,
         }
     }
 
@@ -2022,6 +2104,7 @@ mod tests {
             aero_scale: AeroScale::default(),
             thrust_line: ThrustLine::default(),
             fin_cant_deg: 0.0,
+            aero_unc: None,
         }
     }
 
@@ -2980,5 +3063,226 @@ mod tests {
         // Ballistic runs open nothing.
         let b = sim.run(Descent::Ballistic, false).unwrap().summary;
         assert_eq!((b.drogue_deploy_speed, b.drogue_deploy_q, b.main_deploy_speed, b.main_deploy_q), (None, None, None, None));
+    }
+
+    // ----- Mach-dependent aerodynamic uncertainty -------------------------------------------------------------------
+
+    fn uncertainty(rows: &[(f64, f64, f64, f64)]) -> AeroUncertainty {
+        AeroUncertainty::new(
+            rows.iter().map(|&(mach, cn_rel, ca_rel, xcp_abs)| aero::uncertainty::Row { mach, cn_rel, ca_rel, xcp_abs, source: "test".into() }).collect(),
+        )
+        .unwrap()
+    }
+
+    /// Two rows with different sigmas: at Mach 1 (halfway) the sigmas are 0.2, 0.3 and 0.02 m.
+    fn profile() -> AeroUncertainty {
+        uncertainty(&[(0.5, 0.1, 0.2, 0.01), (1.5, 0.3, 0.4, 0.03)])
+    }
+
+    fn axisymmetric_table() -> AeroTable {
+        axisymmetric_table_xcp(0.6)
+    }
+
+    /// `axisymmetric_table` with the centre of pressure `xcp` [m] at every node.
+    fn axisymmetric_table_xcp(xcp: f64) -> AeroTable {
+        let meta = TableMeta {
+            source_hash: String::new(),
+            ref_area: 0.01,
+            ref_diameter: 0.1,
+            length: 1.0,
+            machs: vec![0.0, 3.0],
+            alphas_deg: vec![0.0, 10.0, 90.0],
+            extrapolation: Extrapolation::Clamp,
+            ..Default::default()
+        };
+        AeroTable::from_fn(meta, |_, a| AeroCoeffs {
+            cn: 2.0 * a.to_radians(),
+            cna: 2.0,
+            xcp,
+            ca_on: 0.7,
+            ca_off: 0.5,
+            damp: [1.0, 0.5, 0.25],
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn the_factor_of_a_mach_dependent_sigma_follows_the_table_at_the_mach_number_and_keeps_the_floor() {
+        let u = profile();
+        let m = MachUncertainty { sigma: &u, draw: AeroDraw { cn: -1.5, ca: 2.0, xcp: -1.0 } };
+        // halfway between the rows: sigma_cn 0.2, sigma_ca 0.3, sigma_xcp 0.02 m
+        assert!((m.cn_factor(1.0) - 0.7).abs() < 1e-15, "{}", m.cn_factor(1.0));
+        assert!((m.ca_factor(1.0) - 1.6).abs() < 1e-15);
+        assert!((m.xcp_shift(1.0) + 0.02).abs() < 1e-15);
+        // at the rows and held outside them
+        assert!((m.cn_factor(0.5) - 0.85).abs() < 1e-15 && (m.cn_factor(0.0) - 0.85).abs() < 1e-15);
+        assert!((m.cn_factor(1.5) - 0.55).abs() < 1e-15 && (m.cn_factor(4.0) - 0.55).abs() < 1e-15);
+        // the floor of the scalar dispersions
+        let low = MachUncertainty { sigma: &u, draw: AeroDraw { cn: -10.0, ca: -10.0, xcp: 0.0 } };
+        assert_eq!((low.cn_factor(1.0), low.ca_factor(1.0), low.xcp_shift(1.0)), (0.05, 0.05, 0.0));
+        assert!((mach_factor(0.15, -1.0) - 0.85).abs() < 1e-15);
+        assert_eq!(mach_factor(1.0, -3.0), 0.05);
+    }
+
+    #[test]
+    fn one_draw_scales_every_mach_number_by_its_own_sigma() {
+        // fully correlated across Mach: the relative deviation divided by the sigma of the Mach number is the draw at all of them
+        let u = profile();
+        let m = MachUncertainty { sigma: &u, draw: AeroDraw { cn: 0.8, ca: -0.4, xcp: 1.3 } };
+        for mach in [0.2, 0.5, 0.8, 1.0, 1.4, 2.5] {
+            let s = u.at(mach);
+            assert!(((m.cn_factor(mach) - 1.0) / s.cn_rel - 0.8).abs() < 1e-12);
+            assert!(((m.ca_factor(mach) - 1.0) / s.ca_rel + 0.4).abs() < 1e-12);
+            assert!((m.xcp_shift(mach) / s.xcp_abs - 1.3).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn an_axisymmetric_lookup_scales_the_families_and_moves_the_centre_of_pressure_aft_by_the_shift() {
+        let table = axisymmetric_table();
+        let (_, motor) = vacuum_parts();
+        let mut sim = vacuum_sim(&table, &motor);
+        let nominal = sim.lookup(1.0, 0.1, 1000.0);
+        let u = profile();
+        sim.aero_unc = Some(MachUncertainty { sigma: &u, draw: AeroDraw { cn: -1.5, ca: 2.0, xcp: 1.0 } });
+        let c = sim.lookup(1.0, 0.1, 1000.0);
+        // sigma(1.0): cn 0.2, ca 0.3, xcp 0.02 m
+        assert!((c.xcp - (nominal.xcp + 0.02)).abs() < 1e-14, "{} vs {}", c.xcp, nominal.xcp);
+        assert!((c.cn / nominal.cn - 0.7).abs() < 1e-12 && (c.cna / nominal.cna - 0.7).abs() < 1e-12);
+        assert!((c.damp[1] / nominal.damp[1] - 0.7).abs() < 1e-12);
+        assert!((c.ca_on / nominal.ca_on - 1.6).abs() < 1e-12 && (c.ca_off / nominal.ca_off - 1.6).abs() < 1e-12);
+        // a negative draw moves it forward
+        sim.aero_unc = Some(MachUncertainty { sigma: &u, draw: AeroDraw { cn: 0.0, ca: 0.0, xcp: -2.0 } });
+        assert!((sim.lookup(1.0, 0.1, 1000.0).xcp - (nominal.xcp - 0.04)).abs() < 1e-14);
+        // zero draws, or no uncertainty at all: the table as it is
+        sim.aero_unc = Some(MachUncertainty { sigma: &u, draw: AeroDraw::default() });
+        let zero = sim.lookup(1.0, 0.1, 1000.0);
+        sim.aero_unc = None;
+        let none = sim.lookup(1.0, 0.1, 1000.0);
+        for c in [zero, none] {
+            assert_eq!((c.xcp.to_bits(), c.cn.to_bits(), c.ca_on.to_bits()), (nominal.xcp.to_bits(), nominal.cn.to_bits(), nominal.ca_on.to_bits()));
+        }
+        // the scalar scale and the table's factor multiply
+        sim.aero_scale = AeroScale { cn: 1.1, ..AeroScale::default() };
+        sim.aero_unc = Some(MachUncertainty { sigma: &u, draw: AeroDraw { cn: -1.5, ca: 0.0, xcp: 0.0 } });
+        assert!((sim.lookup(1.0, 0.1, 1000.0).cn / nominal.cn - 1.1 * 0.7).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_general_lookup_moves_the_effective_centre_of_pressure_aft_by_the_shift() {
+        let axisymmetric = axisymmetric_table();
+        let general = axisymmetric.to_general(aero::table::angle_axis(180.0, 30.0, 2.0, 10.0), aero::table::angle_axis(90.0, 30.0, 2.0, 10.0));
+        assert_eq!(general.kind(), TableKind::General);
+        let (_, motor) = vacuum_parts();
+        let mut sim = vacuum_sim(&general, &motor);
+        let u = profile();
+        for (alpha, beta) in [(4f64, 0f64), (6.0, 3.0), (-5.0, 2.0), (0.0, 6.0)] {
+            let (a, b) = (alpha.to_radians(), beta.to_radians());
+            sim.aero_unc = None;
+            let nominal = sim.lookup6(1.0, a, b, 1000.0);
+            let x0 = sim.eff_xcp(&nominal, 1.0, 1000.0).unwrap();
+            sim.aero_unc = Some(MachUncertainty { sigma: &u, draw: AeroDraw { cn: -1.5, ca: 2.0, xcp: 1.0 } });
+            let c = sim.lookup6(1.0, a, b, 1000.0);
+            let x1 = sim.eff_xcp(&c, 1.0, 1000.0).unwrap();
+            // the transverse force is scaled by the normal-force factor and acts 0.02 m further aft
+            assert!((x1 - (x0 + 0.02)).abs() < 1e-9, "alpha {alpha} beta {beta}: {x1} vs {x0}");
+            assert!((c.cz - 0.7 * nominal.cz).abs() < 1e-12 && (c.cy - 0.7 * nominal.cy).abs() < 1e-12);
+            assert!((c.cx_on / nominal.cx_on - 1.6).abs() < 1e-9);
+            // the moments about the nose tip are the scaled force times the shifted arm
+            let d = general.meta.ref_diameter;
+            assert!((c.cm - (c.cz * x1 / d)).abs() < 1e-9 && (c.cn + c.cy * x1 / d).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn the_stability_margin_of_a_run_moves_with_the_centre_of_pressure() {
+        let table = axisymmetric_table();
+        let (_, motor) = vacuum_parts();
+        let mut sim = vacuum_sim(&table, &motor);
+        let aux = Aux {
+            thrust: 0.0,
+            mass: 10.0,
+            x_cg: 0.4,
+            x_cp: 0.0,
+            airspeed: 100.0,
+            mach: 1.0,
+            alpha: 0.0,
+            qdyn: 1000.0,
+            cn: 0.0,
+            ca: 0.0,
+            beta: 0.0,
+            cl: 0.0,
+            cy: 0.0,
+        };
+        let nominal = sim.margins(&aux);
+        assert!((nominal.pitch - (0.6 - 0.4) / 0.1).abs() < 1e-9, "{nominal:?}");
+        let u = profile();
+        sim.aero_unc = Some(MachUncertainty { sigma: &u, draw: AeroDraw { cn: 5.0, ca: 5.0, xcp: 1.0 } });
+        let m = sim.margins(&aux);
+        // 0.02 m aft is 0.2 calibres of the 0.1 m reference diameter; the normal-force factor does not enter a margin
+        assert!((m.pitch - nominal.pitch - 0.2).abs() < 1e-9 && (m.yaw - nominal.yaw - 0.2).abs() < 1e-9, "{m:?} vs {nominal:?}");
+        // the same for the general table
+        let general = table.to_general(aero::table::angle_axis(180.0, 30.0, 2.0, 10.0), aero::table::angle_axis(90.0, 30.0, 2.0, 10.0));
+        let mut g = vacuum_sim(&general, &motor);
+        let n = g.margins(&aux);
+        g.aero_unc = sim.aero_unc;
+        let m = g.margins(&aux);
+        assert!((m.pitch - n.pitch - 0.2).abs() < 1e-9 && (m.yaw - n.yaw - 0.2).abs() < 1e-9, "{m:?} vs {n:?}");
+        // the resonance roll rate follows the restoring derivative of the shifted centre of pressure and the normal-force factor
+        sim.aero_unc = Some(MachUncertainty { sigma: &u, draw: AeroDraw { cn: 0.0, ca: 0.0, xcp: 0.0 } });
+        let w0 = sim.pitch_frequency(1.0, &aux);
+        sim.aero_unc = Some(MachUncertainty { sigma: &u, draw: AeroDraw { cn: -1.5, ca: 0.0, xcp: 0.0 } });
+        let w1 = sim.pitch_frequency(1.0, &aux);
+        assert!(w0.is_finite() && w1.is_finite() && (w1 / w0 - 0.7f64.sqrt()).abs() < 1e-9, "{w0} {w1}");
+    }
+
+    /// Angular acceleration [rad/s^2] of the body at an airflow of 100 m/s, 5 deg off the axis towards body z, no spin, after
+    /// burnout, for `table` with the uncertainty draw `xcp_draw` of `unc`.
+    fn angular_acceleration(table: &AeroTable, motor: &Motor, unc: Option<&AeroUncertainty>, xcp_draw: f64) -> Vec3 {
+        let mut sim = vacuum_sim(table, motor);
+        sim.aero_unc = unc.map(|u| MachUncertainty { sigma: u, draw: AeroDraw { cn: 0.0, ca: 0.0, xcp: xcp_draw } });
+        let frame = Frame::new(&sim.earth, &sim.launch);
+        let cx = Ctx {
+            frame,
+            rail: frame.from_launch_enu(sim.launch.rail_dir_enu()),
+            cd_s: Default::default(),
+            segment: std::cell::Cell::new(sim.motor.segment_after(10.0)),
+            gravity_off: true,
+        };
+        let q = sim.initial_attitude(&frame);
+        let axes = q.to_mat();
+        let a = 5f64.to_radians();
+        let s = State { pos: frame.origin(), vel: axes.col(0) * (100.0 * a.cos()) + axes.col(2) * (100.0 * a.sin()), q, w: Vec3::ZERO };
+        sim.deriv(&cx, 10.0, &s, Phase::Free).0.w
+    }
+
+    #[test]
+    fn a_shift_of_the_centre_of_pressure_changes_the_pitching_moment_of_the_flight() {
+        let (_, motor) = vacuum_parts();
+        // 0.02 m at every Mach number
+        let u = uncertainty(&[(0.0, 0.0, 0.0, 0.02), (5.0, 0.0, 0.0, 0.02)]);
+        for general in [false, true] {
+            let make = |xcp: f64| {
+                let t = axisymmetric_table_xcp(xcp);
+                if general {
+                    t.to_general(aero::table::angle_axis(180.0, 30.0, 2.0, 10.0), aero::table::angle_axis(90.0, 30.0, 2.0, 10.0))
+                } else {
+                    t
+                }
+            };
+            let (t0, t_aft, t_fwd) = (make(0.6), make(0.62), make(0.58));
+            let nominal = angular_acceleration(&t0, &motor, None, 0.0);
+            let aft = angular_acceleration(&t0, &motor, Some(&u), 1.0);
+            let fwd = angular_acceleration(&t0, &motor, Some(&u), -1.0);
+            // The airflow is in the x-z plane, so the moment is about body y; the centre of pressure is behind the CG, the moment restores.
+            assert!(nominal.y < 0.0 && nominal.x.abs() < 1e-9 * nominal.y.abs() && nominal.z.abs() < 1e-9 * nominal.y.abs(), "general {general}: {nominal:?}");
+            // A centre of pressure 0.02 m further aft restores more, 0.02 m further forward less (arm 0.1 m: 20 %).
+            assert!(aft.y < nominal.y && nominal.y < fwd.y, "general {general}: {aft:?} {nominal:?} {fwd:?}");
+            assert!(((aft.y - nominal.y) / nominal.y - 0.2).abs() < 1e-6 && ((fwd.y - nominal.y) / nominal.y + 0.2).abs() < 1e-6, "general {general}");
+            // The draw flies as a table whose centre of pressure is moved by hand.
+            for (flown, by_hand) in [(aft, angular_acceleration(&t_aft, &motor, None, 0.0)), (fwd, angular_acceleration(&t_fwd, &motor, None, 0.0))] {
+                assert!((flown - by_hand).norm() < 1e-9 * nominal.norm(), "general {general}: {flown:?} vs {by_hand:?}");
+            }
+        }
     }
 }

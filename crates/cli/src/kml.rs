@@ -755,6 +755,7 @@ pub fn load_monte_carlo(dir: &Path, hash: &str) -> Result<Option<MonteCarlo>, St
             lag_scale: g("lag_scale"),
             magnus_scale: g("magnus_scale"),
             cmq_scale: g("cmq_scale"),
+            aero_unc: None,
         };
         let result = if t.text(r, "status") == Some("ok") {
             Ok(summary_from_row(&t, r).map_err(|e| format!("{}: {e}", csv.display()))?)

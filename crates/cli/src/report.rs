@@ -1372,6 +1372,43 @@ fn wind_grid(meta: &Value, dir: &Path) -> Result<String> {
     Ok(o)
 }
 
+/// Where the aerodynamic uncertainty of the Monte Carlo study came from: the two scalar sigmas, or the table of sigmas per Mach
+/// number (its file, its hash and its rows). Nothing for results without the record.
+fn aero_uncertainty_block(sum: &Value) -> String {
+    let Some(a) = sum.get("aero_uncertainty") else { return String::new() };
+    match get_str(a, "mode") {
+        Some("scalar") => format!(
+            "<p>Aerodynamic uncertainty: scalar. The normal-force family is scaled with a relative standard deviation of {} and the axial family with {}, the same at every Mach number; the centre of pressure is not moved.</p>",
+            q(get(a, "cn_scale"), 2, ""),
+            q(get(a, "ca_scale"), 2, "")
+        ),
+        Some("table") => {
+            let rows: Vec<&Value> = a.get("sigma").and_then(Value::as_array).map(|r| r.iter().collect()).unwrap_or_default();
+            let mut o = format!(
+                "<p>Aerodynamic uncertainty: table <code>{}</code> (hash {}, {} Mach numbers). The normal-force family, the axial family and the centre of pressure are scaled and shifted by the standard deviations below, interpolated at the Mach number of each lookup and held beyond the first and last row. Each family is drawn once per sample, the same at every Mach number, so its error is fully correlated across Mach. The scalar <code>cn_scale</code> and <code>ca_scale</code> are not used.</p>",
+                esc(get_str(a, "file").unwrap_or("n/a")),
+                esc(get_str(a, "hash").unwrap_or("n/a")),
+                rows.len()
+            );
+            o.push_str("<div class=\"scroll\"><table class=\"grid\"><thead><tr><th scope=\"col\" class=\"r\">Mach</th><th scope=\"col\" class=\"r\">cn_rel</th><th scope=\"col\" class=\"r\">ca_rel</th><th scope=\"col\" class=\"r\">xcp_abs [m]</th><th scope=\"col\">Source</th></tr></thead><tbody>");
+            for r in rows {
+                let _ = write!(
+                    o,
+                    "<tr><td class=\"r\">{}</td><td class=\"r\">{}</td><td class=\"r\">{}</td><td class=\"r\">{}</td><td>{}</td></tr>",
+                    q(get(r, "mach"), 3, ""),
+                    q(get(r, "cn_rel"), 4, ""),
+                    q(get(r, "ca_rel"), 4, ""),
+                    q(get(r, "xcp_abs"), 5, ""),
+                    esc(get_str(r, "source").unwrap_or(""))
+                );
+            }
+            o.push_str("</tbody></table></div>");
+            o
+        }
+        _ => String::new(),
+    }
+}
+
 fn monte_carlo(sum: &Value, dir: &Path) -> Result<String> {
     let descents: Vec<&Value> = sum.get("descents").and_then(Value::as_array).map(|a| a.iter().collect()).unwrap_or_default();
     let mut o = String::from("<h3>Monte Carlo</h3>");
@@ -1386,6 +1423,7 @@ fn monte_carlo(sum: &Value, dir: &Path) -> Result<String> {
             String::new()
         }
     );
+    o += &aero_uncertainty_block(sum);
     let mut cols = String::new();
     let mut rows: Vec<Vec<String>> = Vec::new();
     let labels = [
@@ -1816,6 +1854,39 @@ mod tests {
         for needle in ["2141\u{a0}m", "1990\u{a0}m", "2 landings", "1\u{3c3} ellipse", "Farthest Monte Carlo landing"] {
             assert!(r.html.contains(needle), "missing {needle:?}");
         }
+    }
+
+    #[test]
+    fn the_monte_carlo_section_names_the_source_of_the_aerodynamic_uncertainty() {
+        let summary = |extra: &str| format!(r#"{{"samples":3,"seed":1,"config_hash":"cccc","warnings":[],"descents":[]{extra}}}"#);
+        let html = |extra: &str| {
+            let d = TempDir::new("report_mc_unc");
+            std::fs::write(d.join("dispersion_summary.json"), summary(extra)).unwrap();
+            build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap().html
+        };
+        // the table: file, hash, rows
+        let h = html(
+            r#","aero_uncertainty":{"mode":"table","file":"/out/aero_uncertainty.csv","hash":"0123456789abcdef","mach_correlation":1.0,"sigma":[{"mach":0.8,"cn_rel":0.06,"ca_rel":0.1,"xcp_abs":0.004,"source":"numerical (cfd-gci L1-L3; Fs cn=3 ca=3 xcp=1.25)"},{"mach":2.0,"cn_rel":0.07,"ca_rel":0.09,"xcp_abs":0.005,"source":"numerical+model"}]}"#,
+        );
+        for needle in [
+            "Aerodynamic uncertainty: table <code>/out/aero_uncertainty.csv</code> (hash 0123456789abcdef, 2 Mach numbers)",
+            "fully correlated across Mach",
+            "<td class=\"r\">0.800</td><td class=\"r\">0.0600</td><td class=\"r\">0.1000</td><td class=\"r\">0.00400</td><td>numerical (cfd-gci L1-L3; Fs cn=3 ca=3 xcp=1.25)</td>",
+            "xcp_abs [m]",
+        ] {
+            assert!(h.contains(needle), "missing {needle:?}");
+        }
+        // the scalar sigmas
+        let h = html(r#","aero_uncertainty":{"mode":"scalar","cn_scale":0.1,"ca_scale":0.15}"#);
+        assert!(
+            h.contains(
+                "Aerodynamic uncertainty: scalar. The normal-force family is scaled with a relative standard deviation of 0.10 and the axial family with 0.15"
+            ),
+            "{h}"
+        );
+        assert!(!h.contains("fully correlated"));
+        // results without the record say nothing about it
+        assert!(!html("").contains("Aerodynamic uncertainty:"));
     }
 
     /// A CFD table sidecar (Mach 0, 1, 2 x alpha 0, 5, 10) with provenance, hull and a quality map.

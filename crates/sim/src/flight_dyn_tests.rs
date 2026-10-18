@@ -151,6 +151,7 @@ fn base_sim<'a>(table: &'a AeroTable, motor: &'a Motor, b: &Body, wind: Wind, at
         aero_scale: AeroScale::default(),
         thrust_line: ThrustLine::default(),
         fin_cant_deg: 0.0,
+        aero_unc: None,
     }
 }
 
@@ -431,6 +432,7 @@ fn sample_sim<'a>(table: &'a AeroTable, motor: &'a Motor, wind: f64) -> Simulati
         aero_scale: AeroScale::default(),
         thrust_line: ThrustLine::default(),
         fin_cant_deg: 0.0,
+        aero_unc: None,
     }
 }
 

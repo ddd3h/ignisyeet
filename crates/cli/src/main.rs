@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke)
 mod aero_quality;
+mod aero_uncertainty;
 mod config;
 mod gci;
 mod kml;
@@ -45,7 +46,7 @@ const LONG_VERSION: &str = concat!(
     long_version = LONG_VERSION,
     about = "IgnisYeet by 西濱大将 (NISHIHAMA Daisuke): STL-based rocket aerodynamics, 6-DoF trajectory and landing dispersion",
     after_help = "Exit status: 0 success; 1 error (invalid configuration, missing input, failed step); 2 usage error; \
-3 the run finished and wrote its outputs but the results are incomplete or not usable (a flight did not land within sim.max_time, dispersion cases/samples failed or did not land, or the rocket is statically UNSTABLE: smallest static margin below 0 cal, or its static stability could not be evaluated; see `stable` (null when unknown), `static_margin_min_cal` and `stability_unknown` in summary.json; for `cfd-gci`: a quantity has neither a GCI nor, with four or more levels, a least-squares uncertainty, because a gate failed).\n\n\
+3 the run finished and wrote its outputs but the results are incomplete or not usable (a flight did not land within sim.max_time, dispersion cases/samples failed or did not land, or the rocket is statically UNSTABLE: smallest static margin below 0 cal, or its static stability could not be evaluated; see `stable` (null when unknown), `static_margin_min_cal` and `stability_unknown` in summary.json; for `cfd-gci`: a quantity has neither a GCI nor, with four or more levels, a least-squares uncertainty, because a gate failed; for `cfd-uncertainty`: a Mach number has no row).\n\n\
 Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke). License GPL-3.0-or-later: <https://www.gnu.org/licenses/>. This is free software; there is NO WARRANTY."
 )]
 struct Cli {
@@ -116,6 +117,17 @@ enum Cmd {
         /// Write the same results as JSON, with the gates of the levels.
         #[arg(long, value_name = "FILE")]
         json: Option<PathBuf>,
+    },
+    /// Write the aerodynamic uncertainty table (aero_uncertainty.csv) from the --json output of `cfd-gci`.
+    ///
+    /// For every Mach number at which an uncertainty of the normal-force slope (cna), of the axial force (ca_cfd) and of the centre of pressure (xcp_alpha0, xcp) is available, one row. The uncertainty U is the one cfd-gci prefers (`preferred_uncertainty`: the larger of the GCI of the three finest levels and, with four or more levels, the least-squares uncertainty); U is read as an expanded uncertainty of about 95 % (k = 2), whichever factor of safety produced it, so the standard deviation is U / 2, with the iterative uncertainty of the finest level added in quadrature, relative for cn_rel and ca_rel and in metres for xcp_abs; where several quantities of a family are available at a Mach number, the largest. A Mach number where a family has no uncertainty (a gate failed) gets no row and nothing is made up for it: they are listed and the command exits with status 3. Rows that rest on an unresolved relative uncertainty or a poor least-squares fit get a warning. The table is used by `dispersion.monte_carlo.aero_uncertainty = "table"`; put the file beside the aero table or name it with `aero_uncertainty_file`.
+    CfdUncertainty {
+        /// The file written by `ignisyeet cfd-gci DIR DIR DIR --json FILE`.
+        #[arg(value_name = "GCI_JSON")]
+        gci: PathBuf,
+        /// Write the table to FILE (aero_uncertainty.csv).
+        #[arg(long, value_name = "FILE", required = true)]
+        out: PathBuf,
     },
     /// Write one self-contained HTML report (report.html) from the result files of an output directory. Reads files only; sections whose files are missing are left out.
     Report {
@@ -318,6 +330,9 @@ fn run() -> Result<()> {
         }
         Cmd::CfdGci { dirs, out, json } => {
             incomplete = gci::run(&dirs, out.as_deref(), json.as_deref())?;
+        }
+        Cmd::CfdUncertainty { gci, out } => {
+            incomplete = aero_uncertainty::run(&gci, &out)?;
         }
         Cmd::Report { config, out, output, no_plots } => {
             let ov = ConfigArgs { set: Vec::new(), out };
@@ -1266,6 +1281,9 @@ fn run_hash(cfg: &Config, kind: RunKind) -> String {
         files.push(cfg.cfd_options().step_file);
     }
     files.extend(cfg.wind.profile.as_deref().map(|p| cfg.resolve(p)));
+    if kind == RunKind::MonteCarlo && cfg.dispersion.monte_carlo.aero_uncertainty == sim::AeroUncertaintyMode::Table {
+        files.push(aero_uncertainty::path(cfg));
+    }
     if let Some(t) = cfg.aero.table.as_deref().map(|p| cfg.resolve(p)) {
         // The JSON sidecar (reference area and diameter, length, extrapolation, ...) belongs to the table.
         files.push(t.with_extension("json"));
@@ -1502,7 +1520,8 @@ fn aero_table_inner(cfg: &Config, force: bool, sub: Sub) -> Result<AeroTable> {
 }
 
 /// Files of the aero step that are copied with a reused table (the ones that exist).
-const AERO_SIDE_FILES: [&str; 7] = ["geometry.json", "profile.csv", "aero_drag.csv", "aero_drag_cfd.csv", "panel_cp.csv", "cfd_report.json", "cfd_cases.csv"];
+const AERO_SIDE_FILES: [&str; 8] =
+    ["geometry.json", "profile.csv", "aero_drag.csv", "aero_drag_cfd.csv", "panel_cp.csv", "cfd_report.json", "cfd_cases.csv", aero::uncertainty::FILE_NAME];
 
 /// Removes the `aero_drag_cfd.csv` of an earlier CFD table from an output directory that now gets a table of another method.
 fn remove_stale_cfd_drag(cfg: &Config) {
@@ -1901,6 +1920,7 @@ fn simulation<'a>(cfg: &Config, p: &'a Prepared) -> Result<Simulation<'a>> {
         aero_scale: if cfg.sim.quasi_steady { sim::AeroScale::quasi_steady() } else { sim::AeroScale::default() },
         thrust_line: cfg.motor.thrust_line(),
         fin_cant_deg: r.cant_deg(),
+        aero_unc: None,
     })
 }
 
@@ -2505,11 +2525,16 @@ fn remove_stale_dispersion_outputs(cfg: &Config) {
 
 fn run_dispersion(cfg: &Config) -> Result<Option<String>> {
     let u = ui();
+    // Before the table is built: a missing or invalid uncertainty table is reported at once. A table taken from another
+    // output directory (`--aero-table`) brings its uncertainty table with it, so that file is looked for once it is in place.
+    let early = if cfg.aero_table_source.is_none() { aero_uncertainty::load(cfg)? } else { None };
     let p = prepare(cfg)?;
+    let unc = if cfg.aero_table_source.is_some() { aero_uncertainty::load(cfg)? } else { early };
     let base = simulation(cfg, &p)?;
     let (mut warnings, nominal) = nominal_warnings(cfg, &p, &base);
     if cfg.dispersion.mode == sim::DispersionMode::MonteCarlo {
-        return run_monte_carlo(cfg, &p, &base, warnings, nominal.as_ref());
+        let base = Simulation { aero_unc: unc.as_ref().map(|l| sim::MachUncertainty { sigma: &l.table, draw: sim::AeroDraw::default() }), ..base };
+        return run_monte_carlo(cfg, &p, &base, warnings, nominal.as_ref(), unc.as_ref());
     }
     let start = std::time::Instant::now();
     let total = sim::dispersion::wind_grid_runs(&cfg.dispersion, cfg.recovery.enabled);
@@ -2574,7 +2599,7 @@ fn run_dispersion(cfg: &Config) -> Result<Option<String>> {
     warnings.extend(instability_warnings(&instab, "wind-grid cases"));
     let path = out_path(cfg, "dispersion.csv")?;
     write_wind_grid_csv(&path, &results, &errors)?;
-    let mut meta = serde_json::json!({ "config_hash": run_hash(cfg, RunKind::WindGrid), "flight_config_hash": run_hash(cfg, RunKind::Flight), "cases": results.len(), "failed": failed, "errored": errored, "warnings": stored_warnings(cfg, &warnings), "aero_table_range": aero_range_json(&range), "aero_quality": aero_quality::json(&quality, &p.table, &method_name(cfg)) });
+    let mut meta = serde_json::json!({ "config_hash": run_hash(cfg, RunKind::WindGrid), "flight_config_hash": run_hash(cfg, RunKind::Flight), "cases": results.len(), "failed": failed, "errored": errored, "warnings": stored_warnings(cfg, &warnings), "aero_table_range": aero_range_json(&range), "aero_quality": aero_quality::json(&quality, &p.table, &method_name(cfg)), "aero_uncertainty": aero_uncertainty::json_wind_grid() });
     meta.as_object_mut().unwrap().extend(stability_json(nominal.as_ref()).as_object().unwrap().clone());
     meta.as_object_mut().unwrap().extend(instability_json(&instab).as_object().unwrap().clone());
     meta.as_object_mut().unwrap().extend(wind_json(&base.wind));
@@ -2705,7 +2730,14 @@ fn descent_name(d: Descent) -> &'static str {
     }
 }
 
-fn run_monte_carlo(cfg: &Config, p: &Prepared, base: &Simulation, mut warnings: Vec<String>, nominal: Option<&Summary>) -> Result<Option<String>> {
+fn run_monte_carlo(
+    cfg: &Config,
+    p: &Prepared,
+    base: &Simulation,
+    mut warnings: Vec<String>,
+    nominal: Option<&Summary>,
+    unc: Option<&aero_uncertainty::Loaded>,
+) -> Result<Option<String>> {
     let u = ui();
     let start = std::time::Instant::now();
     let mc = &cfg.dispersion.monte_carlo;
@@ -2732,6 +2764,9 @@ fn run_monte_carlo(cfg: &Config, p: &Prepared, base: &Simulation, mut warnings: 
     }
     warnings.extend(wind_scale_warning(cfg, "Monte Carlo sample", r.rows.iter().filter_map(|row| row.result.as_ref().ok())));
     warnings.extend(aero_sigma_warnings(cfg, &p.table));
+    if let Some(l) = unc {
+        warnings.extend(aero_uncertainty::warnings(cfg, l, p.table.meta.length));
+    }
     warnings.extend(profile_top_warning(
         cfg,
         "Monte Carlo samples",
@@ -2770,11 +2805,15 @@ fn run_monte_carlo(cfg: &Config, p: &Prepared, base: &Simulation, mut warnings: 
     json["warnings"] = stored_warnings(cfg, &warnings);
     json["aero_table_range"] = aero_range_json(&range);
     json["aero_quality"] = aero_quality::json(&quality, &p.table, &method_name(cfg));
+    json["aero_uncertainty"] = aero_uncertainty::json(cfg, unc, &p.table.meta.source_hash);
     json.as_object_mut().unwrap().extend(stability_json(nominal).as_object().unwrap().clone());
     json.as_object_mut().unwrap().extend(instability_json(&instab).as_object().unwrap().clone());
     json.as_object_mut().unwrap().extend(wind_json(&base.wind));
     outfile::write(&spath, serde_json::to_string_pretty(&json)?)?;
     u.done_line("Monte Carlo", &format!("{} samples x {} descent modes", r.summary.samples, r.summary.descents.len()), start.elapsed());
+    if let (Some(l), true) = (unc, u.mode != ui::Mode::Quiet) {
+        println!("  Aero uncertainty: table {} ({} Mach rows, hash {})", l.path.display(), l.table.rows().len(), l.table.hash_hex());
+    }
     if u.plain() {
         println!(
             "Monte Carlo: {} samples x {} descent modes in {:.2?} -> {}, {}",
@@ -2856,11 +2895,14 @@ fn write_monte_carlo_csv(path: &Path, rows: &[sim::dispersion::McRow]) -> Result
 }
 
 fn write_monte_carlo_csv_to(f: &mut impl Write, rows: &[sim::dispersion::McRow]) -> Result<()> {
+    // The standard normals of the uncertainty table come after the columns of every other study.
+    let table_mode = rows.iter().any(|r| r.perturbation.aero_unc.is_some());
     writeln!(
         f,
         "sample,descent,status,thrust_scale,burn_time_scale,dry_mass,cg,cn_scale,ca_scale,elevation_deg,azimuth_deg,roll_deg,wind_speed_delta,wind_direction_deg_delta,parachute_cd_s_scale,\
 wind_speed,wind_direction_deg,landing_east,landing_north,landing_lat,landing_lon,landing_distance,landing_time,landing_speed,apogee,apogee_time,max_mach,rail_exit_speed,min_stability_cal,\
-thrust_misalignment_y_deg,thrust_misalignment_z_deg,thrust_offset_y,thrust_offset_z,fin_cant_deg,cg_lateral_y,cg_lateral_z,cl_scale,clp_scale,lag_scale,magnus_scale,cmq_scale,stable,broadside_time"
+thrust_misalignment_y_deg,thrust_misalignment_z_deg,thrust_offset_y,thrust_offset_z,fin_cant_deg,cg_lateral_y,cg_lateral_z,cl_scale,clp_scale,lag_scale,magnus_scale,cmq_scale,stable,broadside_time{}",
+        if table_mode { ",aero_cn_z,aero_ca_z,aero_xcp_z" } else { "" }
     )?;
     for row in rows {
         let p = &row.perturbation;
@@ -2906,7 +2948,7 @@ thrust_misalignment_y_deg,thrust_misalignment_z_deg,thrust_offset_y,thrust_offse
         }
         writeln!(
             f,
-            ",{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            ",{},{},{},{},{},{},{},{},{},{},{},{},{},{}{}",
             p.misalignment_y_deg,
             p.misalignment_z_deg,
             p.offset_y,
@@ -2920,7 +2962,8 @@ thrust_misalignment_y_deg,thrust_misalignment_z_deg,thrust_offset_y,thrust_offse
             p.magnus_scale,
             p.cmq_scale,
             row.result.as_ref().ok().and_then(stable_flag).map_or(String::new(), |b| b.to_string()),
-            broadside_field(row.result.as_ref().ok())
+            broadside_field(row.result.as_ref().ok()),
+            if table_mode { p.aero_unc.map_or(",,,".to_string(), |d| format!(",{},{},{}", d.cn, d.ca, d.xcp)) } else { String::new() }
         )?;
     }
     f.flush()?;

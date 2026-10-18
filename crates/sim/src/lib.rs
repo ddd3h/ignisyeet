@@ -15,7 +15,10 @@ pub mod tableau;
 #[path = "../../../testutil/tmp.rs"]
 mod test_tmp;
 
-pub use dispersion::{DispersionConfig, DispersionMode, McResult, McRow, MonteCarloConfig, Perturbation};
+pub use dispersion::{AeroUncertaintyMode, DispersionConfig, DispersionMode, McResult, McRow, MonteCarloConfig, Perturbation};
 pub use env::{AtmosphereConfig, AtmosphereModel, AttitudeKind, Earth, EarthConfig, EarthModel, GravityModel, IntegratorKind, Wind, WindConfig, WindModel};
-pub use flight::{AeroScale, Descent, Launch, MassProperties, MassState, Recovery, RollResonance, Settings, SimResult, Simulation, Summary, ThrustLine};
+pub use flight::{
+    AeroDraw, AeroScale, Descent, Launch, MachUncertainty, MassProperties, MassState, Recovery, RollResonance, Settings, SimResult, Simulation, Summary,
+    ThrustLine,
+};
 pub use motor::Motor;

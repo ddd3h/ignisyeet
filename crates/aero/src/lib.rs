@@ -7,6 +7,7 @@ pub mod table;
 #[cfg(test)]
 #[path = "../../../testutil/tmp.rs"]
 mod test_tmp;
+pub mod uncertainty;
 
 pub use model::{AeroModel, AeroOptions};
 pub use table::{AeroCoeffs, AeroTable, Extrapolation};

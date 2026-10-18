@@ -40,6 +40,8 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
      - CFD に必要なツール（SU2、MPI、gmsh。``surface = "stl"`` では manifold3d も）の有無と版、ケース数を表示する。``--mesh`` は壁面のメッシュも作って品質を表示する。``surface = "stl"`` では形状の忠実度、``surface = "step"`` では CAD のモデルの読み込みと位置合わせも表示する。必要なツールが足りないときは終了ステータス 1 で終わる。
    * - ``cfd-gci <dir> <dir> <dir>... [--out FILE] [--json FILE]``
      - ``size_factor`` だけが違う 3 つ以上の CFD の出力先から、格子収束指標（GCI）を求める。適用の条件（G1 から G7）が満たされた量だけ求め、満たされなければ、その条件を示す。4 つ以上では、すべての段に誤差の式を当てはめる最小二乗の不確かさ（:ref:`sec-cfd-gci-ls`）も求める。表を画面に出し、``--out`` で CSV、``--json`` で JSON に書く。どちらの見積もりも求められない量があると終了ステータス 3 で終わる（:ref:`sec-cfd-gci`）。
+   * - ``cfd-uncertainty <gci.json> --out FILE``
+     - ``cfd-gci --json`` の結果から、落下分散で使う不確かさの表 ``aero_uncertainty.csv`` を書く。マッハ数ごとに、法線力の傾き ``cna``、軸力 ``ca_cfd``、圧力中心 ``xcp`` の不確かさ（3 段の GCI と最小二乗の不確かさの大きいほう）から標準偏差を求める。三つがそろわないマッハ数は行を持たず、終了ステータス 3 で終わる（:ref:`sec-cfd-uncertainty`）。
    * - ``sample-stl <path>``
      - 付属のサンプル機体の STL（mm 単位、ノーズ +z 向き）を ``<path>`` に書く。
 
@@ -201,7 +203,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
 ``--aero-table PATH``
    別の出力先で作った係数表 ``PATH``\ （``aero_table.csv``、またはそれを含むディレクトリ）を使う。
    表は、この設定と同じ機体と空力の設定で作ったものでなければならない（違えば :ref:`IY-O004` のエラーで止まる）。
-   表、付随の JSON、同じディレクトリにある ``geometry.json`` ``profile.csv`` ``aero_drag.csv`` ``panel_cp.csv`` ``cfd_report.json`` ``cfd_cases.csv`` は出力先に写され、以後その出力先の保存済みの表として使われる。
+   表、付随の JSON、同じディレクトリにある ``geometry.json`` ``profile.csv`` ``aero_drag.csv`` ``aero_drag_cfd.csv`` ``panel_cp.csv`` ``cfd_report.json`` ``cfd_cases.csv`` ``aero_uncertainty.csv`` は出力先に写され、以後その出力先の保存済みの表として使われる。
    ``aero.method = "table"``\ （:ref:`IY-O002`）および ``aero --force``\ （:ref:`IY-O003`）とは併用できない。
 
 たとえば、パネル法の係数表を 1 回作り、風だけを変えた飛翔に使い回す。
@@ -465,6 +467,9 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - ``cfd-gci`` で、格子収束指標も（4 段以上では）最小二乗の不確かさも求められない量がある。
      - ``INCOMPLETE RESULTS``
      - :ref:`IY-O048`
+   * - ``cfd-uncertainty`` で、不確かさの表の三つの列がそろわないマッハ数がある。
+     - ``INCOMPLETE RESULTS``
+     - :ref:`IY-O061`
    * - 静的に不安定な飛翔（``sim`` と、``dispersion`` の公称の飛翔）。
      - ``RESULTS NOT USABLE``
      - :ref:`IY-O020`
@@ -597,6 +602,9 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - ``<workdir>/``
      - ``aero``
      - ``method = "cfd"``。CFD の作業ディレクトリ（:ref:`sec-file-mesh`）
+   * - ``aero_uncertainty.csv``
+     - ``cfd-uncertainty``
+     - マッハ数ごとの空力の不確かさ。``aero_uncertainty = "table"`` の ``dispersion`` が読む。手で書いてもよい（:ref:`sec-aero-uncertainty-file`）
    * - ``trajectory.csv``
      - ``sim``
      - 飛翔の時刻歴（:ref:`sec-file-trajectory`）
@@ -874,6 +882,8 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
      - 警告の文字列の配列
    * - ``aero_table_range`` / ``aero_quality``
      - 係数表の範囲外の引き出しの集計と、使ったノードの由来と収束の状態の集計。項目は :ref:`sec-file-summary` と同じで、全ケースを合わせて数える。エラーで止まったケースは数えない。収束していない CFD のケースに依存するノードを 1 回でも使うと、終了ステータスは 3 になる（:ref:`IY-O034`）
+   * - ``aero_uncertainty``
+     - 空力のばらつきを使ったかどうか。風の格子は機体を公称のまま飛ばすので、``mode`` は常に ``"none"`` で、理由の ``note`` が付く（モンテカルロの同名の項目は :ref:`sec-dispersion-aero-uncertainty`）
    * - ``static_margin_min_cal`` / ``stable``
      - 公称の飛翔の最小の静安定余裕 [cal] と、それが 0 以上かを示す真偽値（公称の飛翔は、設定した風での弾道落下）。公称の飛翔が失敗して余裕が求まらないときと、静的な安定を判定できないときは、``stable`` が ``null`` である
    * - ``unstable`` / ``unstable_min_static_margin_cal``
@@ -907,6 +917,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
 続く 9 列（``thrust_misalignment_y_deg`` から ``clp_scale``）は、ロールと非対称について引いた値、その次の 3 列（``lag_scale``、``magnus_scale``、``cmq_scale``）は空力の遅れ、Magnus 力、減衰の和について引いた割合である（:ref:`sec-mc`）。
 列 ``stable`` は、そのサンプルが静的に安定か（``summary.json`` の ``stable`` と同じ判定で、安定なら ``true``、不安定なら ``false``）で、判定できないサンプルと失敗したサンプルでは空である（:ref:`sec-dispersion-unstable`）。
 最後の列 ``broadside_time`` は ``dispersion.csv`` と同じで、失敗したサンプルでは空である。
+``aero_uncertainty = "table"`` の計算だけは、この後ろに ``aero_cn_z``、``aero_ca_z``、``aero_xcp_z`` の 3 列が付く。サンプルが引いた、法線力の群、軸力の群、圧力中心の標準正規乱数である（:ref:`sec-dispersion-aero-uncertainty`）。このとき ``cn_scale`` と ``ca_scale`` の列は 0 である。
 
 ``dispersion_summary.json``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -923,6 +934,8 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
      - サンプル数と乱数の種
    * - ``truncate_sigma``
      - 標準正規乱数を切る範囲（``dispersion.monte_carlo.truncate_sigma`` の値。切らないときは ``null``。:ref:`sec-mc`）
+   * - ``aero_uncertainty``
+     - 空力のばらつきの出どころ。``mode`` は ``"scalar"``\ （``cn_scale`` と ``ca_scale`` の値を併せて書く）か ``"table"``。``"table"`` では、読んだファイル ``file``、その内容のハッシュ ``hash``、そのとき飛ばした係数表の ``source_hash``\ （``aero_table_source_hash``）、マッハ数ごとの標準偏差の行 ``sigma``\ （``mach``、``cn_rel``、``ca_rel``、``xcp_abs``、``source``）、マッハ数の間の誤差の相関 ``mach_correlation``\ （1）を書く（:ref:`sec-dispersion-aero-uncertainty`）
    * - ``descents``
      - 降下モードごとの配列（下表）
    * - ``config_hash`` / ``flight_config_hash``

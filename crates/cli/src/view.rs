@@ -128,6 +128,7 @@ pub fn config_panel(cfg: &Config, config_path: &std::path::Path, sub: Sub, motor
                     o.span.is_some(),
                     o.sweep.is_some(),
                     o.thickness.is_some(),
+                    o.te_thickness.is_some(),
                     o.x_le_root.is_some(),
                     o.cant_deg.is_some()
                 ]
@@ -402,7 +403,12 @@ pub fn geometry_panel(g: &Geometry) -> Panel {
                     val(format!("{:.4}", f.span), "m")
                 ),
             );
-            p.row("", format!("sweep {:.4} m{s}thickness {:.4} m{s}at x {:.4} m", f.sweep, f.thickness, f.x_le_root));
+            let te = if (f.trailing_edge_thickness() - f.thickness).abs() > 5e-5 {
+                format!("{s}trailing edge {:.4} m", f.trailing_edge_thickness())
+            } else {
+                String::new()
+            };
+            p.row("", format!("sweep {:.4} m{s}thickness {:.4} m{te}{s}at x {:.4} m", f.sweep, f.thickness, f.x_le_root));
         }
         None => {
             p.row("fins", dim("none detected").to_string());

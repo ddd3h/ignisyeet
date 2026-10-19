@@ -593,15 +593,16 @@ impl AeroModel {
         }
         let base = base_cd(m) * base_area / aref;
 
+        // Fin edges. The rounded leading edge scales with the thickness of the section; the square trailing edge is the
+        // base drag of its aft-facing face, so it scales with the width of that face (`te_thickness`), which for a wedge
+        // is about twice the mean thickness.
         let mut fins = 0.0;
         if let Some(f) = &g.fins {
-            let frontal = f.count as f64 * f.span * f.thickness / aref;
             if self.opt.fin_le_rounded {
+                let frontal = f.count as f64 * f.span * f.thickness / aref;
                 fins += le_cd(m) * f.le_sweep().cos().powi(2) * frontal;
             }
-            if self.opt.fin_te_square {
-                fins += base_cd(m) * frontal;
-            }
+            fins += self.fin_te_cd(m, f.trailing_edge_thickness());
         }
 
         let mut boattail = 0.0;
@@ -618,6 +619,15 @@ impl AeroModel {
         }
 
         DragBreakdown { friction, nose, base, fins, boattail, extra: self.opt.extra_cd, reynolds: re }
+    }
+
+    /// Base drag of the square fin trailing edges at Mach `m` for a trailing-edge face of width `te` \[m\]:
+    /// `base_cd(M) n b te / S`. 0 without fins or with `fin_te_square = false` (a tapered edge).
+    pub fn fin_te_cd(&self, m: f64, te: f64) -> f64 {
+        match &self.geom.fins {
+            Some(f) if self.opt.fin_te_square => base_cd(m) * f.count as f64 * f.span * te / self.geom.ref_area,
+            _ => 0.0,
+        }
     }
 
     fn nose_pressure_cd(&self, m: f64) -> f64 {

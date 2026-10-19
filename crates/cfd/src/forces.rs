@@ -431,7 +431,13 @@ pub fn fin_edge_increment(model: &AeroModel, mach: f64, fin_edges_in_cfd: bool) 
     if fin_edges_in_cfd {
         return 0.0;
     }
-    model.cd0(mach, false).fins * (1.0 - rebuilt_lens_edge_fraction())
+    let fins = model.cd0(mach, false).fins;
+    let Some(f) = &model.geom.fins else { return fins };
+    // The lens carries its fraction of the edge terms at the mean thickness (its trailing-edge face is a fraction of the
+    // lens thickness); the model's trailing-edge term is that of the real face width. For a fin of constant thickness
+    // the two agree and this is `fins (1 - fraction)`.
+    let lens = rebuilt_lens_edge_fraction() * (fins - model.fin_te_cd(mach, f.trailing_edge_thickness()) + model.fin_te_cd(mach, f.thickness));
+    (fins - lens).max(0.0)
 }
 
 /// The fin trailing edges lie flush with the base plane: both the root and the tip trailing edge are within
@@ -445,7 +451,8 @@ pub fn fin_te_flush(model: &AeroModel) -> bool {
     f.count > 0 && (root - g.length).abs() <= tol && (tip - g.length).abs() <= tol
 }
 
-/// Trailing-edge base drag of fins flush with the base (the Barrowman square trailing edge, `base_cd(M) n b t / S`).
+/// Trailing-edge base drag of fins flush with the base (the Barrowman square trailing edge, `base_cd(M) n b t_te / S`
+/// with `t_te` the width of the aft-facing trailing-edge face, [`geom::FinSet::trailing_edge_thickness`]).
 /// On an STL / STEP surface (`fin_edges_in_cfd`) the leading edges are in the CFD wall, but flush trailing-edge faces
 /// are in the `base` marker, whose force is replaced by the model (Euler, RANS `rans_base = "model"`), so this term
 /// stands in for them; it is added together with the body base term. 0 for inset trailing edges (their faces are in
@@ -455,7 +462,7 @@ pub fn fin_te_base_increment(model: &AeroModel, mach: f64, fin_edges_in_cfd: boo
         return 0.0;
     }
     let (g, f) = (&model.geom, model.geom.fins.as_ref().expect("flush implies fins"));
-    aero::model::base_cd(mach) * f.count as f64 * f.span * f.thickness / g.ref_area
+    aero::model::base_cd(mach) * f.count as f64 * f.span * f.trailing_edge_thickness() / g.ref_area
 }
 
 /// Axial breakdown of one RANS case for `cfd_report.json` (all coefficients positive aft).
@@ -743,7 +750,9 @@ mod tests {
             let b = m.cd0(mach, false);
             assert!(b.fins > 0.0);
             let inc = fin_edge_increment(&m, mach, false);
-            assert!((inc - b.fins * (1.0 - f)).abs() < 1e-15 && inc > 0.0 && inc < b.fins);
+            // The plate fin of the sample has the same width at the trailing edge as everywhere, to the 5e-6 (relative) that
+            // the extractor's two measurements of it differ by: 5e-6 of the trailing-edge term (< 0.06) in the lens fraction.
+            assert!((inc - b.fins * (1.0 - f)).abs() < 1e-7 && inc > 0.0 && inc < b.fins);
             assert_eq!(fin_edge_increment(&m, mach, true), 0.0, "STL / STEP: the edges are in the wall");
             let cad = hybrid_axial(FlowModel::Rans, false, true, &m, mach, 0.0, 0.3).1;
             let real = hybrid_axial(FlowModel::Rans, true, true, &m, mach, 0.0, 0.3).1;
@@ -777,7 +786,7 @@ mod tests {
         assert!(!fin_te_flush(&finned(2e-4 * flush.geom.length, true)), "outside the mesh base_tol");
         for mach in [0.5, 1.2, 2.4] {
             let f = flush.geom.fins.as_ref().unwrap();
-            let want = aero::model::base_cd(mach) * f.count as f64 * f.span * f.thickness / flush.geom.ref_area;
+            let want = aero::model::base_cd(mach) * f.count as f64 * f.span * f.trailing_edge_thickness() / flush.geom.ref_area;
             assert!(want > 0.0);
             let inc = fin_te_base_increment(&flush, mach, true);
             assert!((inc - want).abs() < 1e-15);
@@ -813,6 +822,91 @@ mod tests {
         assert_eq!(AxialReportEntry::new(&flush, 2.4, 0.0, &both, true, true).fin_te_base_increment, 0.0);
         assert_eq!(AxialReportEntry::new(&flush, 2.4, 0.0, &none, false, true).fin_te_base_increment, 0.0);
         assert_eq!(AxialReportEntry::new(&flush, 2.4, 0.0, &both, false, false).fin_te_base_increment, 0.0);
+    }
+
+    /// The Basic Finner of examples/basic_finner as the model sees it: STL extraction, fins flush with the base at 300 mm,
+    /// `fin_te = "square"`, the geometry the RANS and Euler tables of the validation are built for.
+    fn basic_finner() -> AeroModel {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/basic_finner/basic_finner.stl");
+        let tris: Vec<_> = geom::stl::read_stl(&path).unwrap().iter().map(|t| t.map(|v| v * 0.001)).collect();
+        let opt = ExtractOptions { nose_direction: Some(geom::math::Vec3::new(-1.0, 0.0, 0.0)), ..Default::default() };
+        let g = extract(&tris, &opt).unwrap();
+        AeroModel::new(g, AeroOptions { fin_te_square: true, extra_cd: 0.0, ..Default::default() })
+    }
+
+    /// The fin trailing-edge term of the CX0 of the Basic Finner uses the area of the aft-facing trailing-edge faces
+    /// (`n b t_te`, the width of the face, 2.4 mm), not the mean section thickness (1.35 mm).
+    ///
+    /// The faces of the SU2 base marker of the baseline mesh have 292.04 mm^2 in the full model; the extracted fin set
+    /// gives 4 x 30.02 mm x 2.40 mm = 288.3 mm^2 (1.3 % less: the junction slivers of the mesh have no part in the
+    /// extracted fin). The term with the mean thickness was 161.9 mm^2, 44.6 % short of the faces.
+    #[test]
+    fn rans_fin_trailing_edge_term_of_the_basic_finner_uses_the_trailing_edge_face_area() {
+        let m = basic_finner();
+        let f = m.geom.fins.clone().unwrap();
+        assert!(fin_te_flush(&m));
+        let (te, mean) = (f.trailing_edge_thickness(), f.thickness);
+        assert!((te - 2.4e-3).abs() < 5e-5 && (mean - 1.35e-3).abs() < 5e-5, "te {te} mean {mean}");
+        let area = f.count as f64 * f.span * te;
+        assert!((area / 292.04e-6 - 1.0).abs() < 0.02, "area {} mm2 against the 292.04 mm2 of the base marker", area * 1e6);
+        let mean_area = f.count as f64 * f.span * mean;
+        assert!((mean_area * 1e6 - 161.9).abs() < 1.0 && area > 1.75 * mean_area, "mean area {} mm2", mean_area * 1e6);
+        for mach in [1.077, 1.832, 2.375, 4.3] {
+            let want = aero::model::base_cd(mach) * area / m.geom.ref_area;
+            assert!((fin_te_base_increment(&m, mach, true) - want).abs() < 1e-12);
+            // RANS with the model base: the CFD wall value plus the model base, the roughness and this term.
+            let rans = hybrid_axial(FlowModel::Rans, true, false, &m, mach, 0.0, 0.3).1;
+            let b = m.cd0(mach, false);
+            assert!((rans - (0.3 + b.base + b.extra + want + roughness_increment(&m, mach))).abs() < 1e-12);
+            // Euler: the same term on top of the CFD value, the model base and friction.
+            let euler = hybrid_axial(FlowModel::Euler, true, false, &m, mach, 0.0, 0.2).1;
+            assert!((euler - (0.2 + b.friction + b.base + want + b.boattail + b.extra)).abs() < 1e-12);
+            assert!((axial_terms(FlowModel::Rans, true, false, &m, mach, 0.0, 0.3).fin_te_base - want).abs() < 1e-12);
+            // The term at the mean thickness is the one the face width replaces.
+            assert!((want / (aero::model::base_cd(mach) * mean_area / m.geom.ref_area) - te / mean).abs() < 1e-9);
+        }
+        // M 2.375: 0.0429 against 0.0241 with the mean thickness.
+        let at = fin_te_base_increment(&m, 2.375, true);
+        assert!((at - 0.0429).abs() < 5e-4, "{at}");
+    }
+
+    /// The width of the trailing-edge face enters the square-trailing-edge terms of the rebuilt (CAD) surface, the
+    /// Barrowman fin term and the panel table, and nothing else: the leading-edge term and `thickness` stay.
+    #[test]
+    fn trailing_edge_width_scales_the_square_edge_terms_only() {
+        let mut m = finned(0.0, true);
+        let f = m.geom.fins.clone().unwrap();
+        let (mach, aref) = (2.0, m.geom.ref_area);
+        let base = m.cd0(mach, false);
+        let le = |m: &AeroModel| m.cd0(mach, false).fins - m.fin_te_cd(mach, m.geom.fins.as_ref().unwrap().trailing_edge_thickness());
+        // A fin of constant thickness: the term is base_cd n b t_te / S (the extractor measures the thickness and the
+        // trailing-edge width on different slices, so they differ by its centring noise, 5e-6 of the width).
+        let te = f.trailing_edge_thickness();
+        assert!((te - f.thickness).abs() < 1e-5 * f.thickness);
+        let want = aero::model::base_cd(mach) * f.count as f64 * f.span * te / aref;
+        assert!((m.fin_te_cd(mach, te) - want).abs() < 1e-15);
+        // Twice the width at the trailing edge: only that term doubles (wedge-like fin), friction does not move.
+        m.geom.fins.as_mut().unwrap().te_thickness = Some(2.0 * te);
+        let wide = m.cd0(mach, false);
+        assert!((wide.fins - base.fins - want).abs() < 1e-12, "{} {}", wide.fins, base.fins);
+        assert!((le(&m) - le(&finned(0.0, true))).abs() < 1e-15);
+        assert_eq!((wide.friction, wide.base, wide.nose), (base.friction, base.base, base.nose));
+        // A tapered edge has no face: the term is 0 whatever the width.
+        let tapered = AeroModel::new(m.geom.clone(), AeroOptions { fin_te_square: false, extra_cd: 0.0, ..Default::default() });
+        assert_eq!(tapered.fin_te_cd(mach, 1.0), 0.0);
+        // Rebuilt (CAD) surface, RANS: the lens carries its fraction of the edge terms at the mean thickness, so a trailing
+        // edge twice as wide adds the extra face to the increment and a pointed one (width 0) takes its term away; the
+        // increment never goes below 0.
+        let lens = rebuilt_lens_edge_fraction();
+        let plate = fin_edge_increment(&finned(0.0, true), mach, false);
+        assert!((plate - base.fins * (1.0 - lens)).abs() < 1e-7);
+        assert!((fin_edge_increment(&m, mach, false) - (plate + want)).abs() < 1e-7);
+        // Pointed: the increment loses the trailing-edge term of the real edge (the lens still carries its fraction of the
+        // mean-thickness terms, which does not depend on the width).
+        m.geom.fins.as_mut().unwrap().te_thickness = Some(0.0);
+        let pointed = fin_edge_increment(&m, mach, false);
+        assert!((pointed - (plate - want)).abs() < 1e-7, "{pointed}");
+        assert!(pointed >= 0.0);
     }
 
     #[test]

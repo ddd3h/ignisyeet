@@ -226,6 +226,8 @@ pub struct FinOverride {
     pub span: Option<f64>,
     pub sweep: Option<f64>,
     pub thickness: Option<f64>,
+    /// Width of the fin's trailing-edge face \[m\]; unset: the value extracted from the geometry.
+    pub te_thickness: Option<f64>,
     pub x_le_root: Option<f64>,
     /// Fin cant \[deg\]; replaces `rocket.fin_cant_deg`.
     pub cant_deg: Option<f64>,
@@ -569,7 +571,9 @@ impl Config {
         non_negative("rocket.roughness", r.roughness)?;
         non_negative("rocket.extra_cd", r.extra_cd)?;
         if let Some(o) = &r.fin_override {
-            for (k, v) in [("root_chord", o.root_chord), ("tip_chord", o.tip_chord), ("span", o.span), ("thickness", o.thickness)] {
+            for (k, v) in
+                [("root_chord", o.root_chord), ("tip_chord", o.tip_chord), ("span", o.span), ("thickness", o.thickness), ("te_thickness", o.te_thickness)]
+            {
                 if let Some(v) = v {
                     non_negative(&format!("rocket.fin_override.{k}"), v)?;
                 }

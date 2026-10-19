@@ -596,6 +596,9 @@ fn geometry_section(g: Option<&Value>, dir: &Path, traj: Option<&Traj>, cfg: &Co
         fins.push(("Span (beyond the body surface)", t(q(get(f, "span"), 4, "m"))));
         fins.push(("Leading-edge sweep", t(q(get(f, "sweep"), 4, "m"))));
         fins.push(("Thickness", t(q(get(f, "thickness"), 4, "m"))));
+        if let Some(te) = get(f, "te_thickness") {
+            fins.push(("Trailing-edge thickness", t(q(Some(te), 4, "m"))));
+        }
         fins.push(("Root leading edge, aft of the nose tip", t(q(get(f, "x_le_root"), 3, "m"))));
         if let Some(c) = get(f, "cant_deg").filter(|c| *c != 0.0) {
             fins.push(("Cant angle", t(q(Some(c), 2, "deg"))));

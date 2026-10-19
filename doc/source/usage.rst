@@ -636,7 +636,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
 
 ``geom`` と、係数表を作る ``aero`` が書く、抽出した形状である。
 全長 ``length``、基準半径 ``ref_radius`` と基準面積 ``ref_area``、底面半径 ``base_radius``、ノーズ ``nose``、ボートテール ``boattail``、胴体のぬれ面積 ``wetted_area_body`` と体積 ``volume``、
-フィンの平面形の面積 ``planform_area`` と重心位置 ``planform_centroid``、フィン ``fins``、入力の座標との対応 ``frame``\ （``axis_point``、``aft_direction``、``nose_offset``）、断面ごとの ``profile`` を持つ。
+フィンの平面形の面積 ``planform_area`` と重心位置 ``planform_centroid``、フィン ``fins``\ （枚数 ``count``、翼弦、スパン、後退長、厚さ ``thickness``、後縁の厚さ ``te_thickness``、根元前縁の位置 ``x_le_root`` など。``te_thickness`` は測れなかったときは書かず、その場合は ``thickness`` として扱う）、入力の座標との対応 ``frame``\ （``axis_point``、``aft_direction``、``nose_offset``）、断面ごとの ``profile`` を持つ。
 機体軸 :math:`x_b,y_b,z_b` を入力の座標で表した単位ベクトル ``body_x``、``body_y``、``body_z`` も書く（:ref:`sec-body-basis`）。
 抽出の妥当性についての所見は、文字列の配列 ``warnings`` に書く（疑わしい点がなければ空。:ref:`sec-geometry-warnings`）。各文字列は ``[IY-G5nn] …`` の形で、コードを角括弧のまま先頭に付ける（:ref:`errors`）。
 

@@ -30,7 +30,7 @@ Definitions (d = 30 mm, S = pi d^2 / 4, moment reference x_cg = 0.165 m = 5.50 c
   Cma      -CNa (x_cp - x_cg) / d
   CX0      Euler: ca_cfd(alpha = 0) (pressure on the wall: nose, body, fins; base excluded)
                   + friction + base of the Barrowman build-up (aero_drag.csv, linear in Mach) + the base drag of the flush fin
-                  trailing edges (base_cd(M) n b t / S), as the CFD table does
+                  trailing edges (base_cd(M) n b t_te / S, t_te the trailing-edge thickness), as the CFD table does
            RANS:  wall axial force (pressure and friction) + base term; rans_base = "model" adds the Barrowman base
                   term and the flush fin trailing-edge term, rans_base = "cfd" the pressure integrated on the base
   Clp      the CFD roll-damping pair (cfd_report.json, per p d/(2V))
@@ -70,11 +70,12 @@ def drag_terms(barrowman):
 
 
 def fin_te_base(barrowman):
-    """Barrowman square trailing-edge base drag of the fins flush with the base: base_cd(M) n b t / S_ref with the
-    extracted mean fin thickness (the term IgnisYeet adds to the Euler and rans_base = model tables on STEP surfaces)."""
+    """Barrowman square trailing-edge base drag of the fins flush with the base: base_cd(M) n b t_te / S_ref with the
+    extracted trailing-edge thickness (the width of the aft-facing face; the term IgnisYeet adds to the Euler and
+    rans_base = model tables on STEP surfaces). A geometry.json without te_thickness gives the thickness."""
     g = json.load(open(Path(barrowman) / "geometry.json"))
     f = g["fins"]
-    k = f["count"] * f["span"] * f["thickness"] / g["ref_area"]
+    k = f["count"] * f["span"] * f.get("te_thickness", f["thickness"]) / g["ref_area"]
     return lambda m: (0.12 + 0.13 * m * m if m < 1 else 0.25 / m) * k
 
 
@@ -160,7 +161,7 @@ def main():
           f"cn, ca_pressure: CFD wall integrals (base excluded; the base marker holds the body base and the fin trailing-edge "
           f"faces flush with it); xcp in cal from the nose tip; cna = cn / alpha; "
           f"friction_model, base_model: Barrowman build-up terms added by the CFD table (aero_drag.csv of the barrowman run); "
-          f"fin_te_base_model: base drag of the flush fin trailing edges (base_cd(M) n b t / S, t = extracted mean fin thickness); "
+          f"fin_te_base_model: base drag of the flush fin trailing edges (base_cd(M) n b t_te / S, t_te = extracted trailing-edge thickness); "
           f"cx0 = ca_pressure + friction_model + base_model + fin_te_base_model at alpha 0.",
           ["base_treatment", "mach", "alpha_deg", "status", "iterations", "residual_last", "cn", "ca_pressure", "xcp_cal",
            "cna", "friction_model", "base_model", "fin_te_base_model", "cx0", "cells", "wall_seconds", "ignisyeet"], euler_rows)

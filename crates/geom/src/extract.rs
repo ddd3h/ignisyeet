@@ -25,8 +25,10 @@
 //!   with fin points whose summed span is largest; the root is the range of slices with a segment
 //!   crossing the body surface. Tip chord comes from the fin area (trapezoid of equal area),
 //!   sweep from the first slice reaching 97 % of the span, thickness from the circumferential
-//!   width of each cluster (median over slices and fins). The leading and trailing edge are
-//!   extrapolated linearly from the first two root slices (at most three slice intervals).
+//!   width of each cluster (median over slices and fins); the trailing-edge thickness from the
+//!   width on the last root slice over the fin points above 20 % of the span (median over the fins). The
+//!   leading and trailing edge are extrapolated linearly from the first two root slices (at most
+//!   three slice intervals).
 //! * **Orientation.** Fin root centre more than 0.08 L from the middle decides the aft end;
 //!   otherwise the end with the smaller summed radius of its two end slices is the nose.
 
@@ -87,7 +89,17 @@ pub struct FinSet {
     pub span: f64,
     /// Axial distance from root leading edge to tip leading edge.
     pub sweep: f64,
+    /// Fin thickness \[m\]: the median over the slices and fins of the circumferential width of the fin. It is the
+    /// thickness of the section as a whole (meshing, friction, the panel half-thickness), not of the trailing edge
+    /// (see `te_thickness`): for a wedge it is about half the width at the trailing edge.
     pub thickness: f64,
+    /// Circumferential width of the fin at its trailing edge \[m\]: the width of the aft-facing trailing-edge face
+    /// of a blunt (square) edge, near zero for a pointed one. Measured on the last slice of the root chord, over the
+    /// fin points above 20 % of the span (clear of the junction fillets), as the median over the fins. `None` when it
+    /// was not measured (a `geometry.json` without the field, a fin set given without a geometry to extract it from):
+    /// [`FinSet::trailing_edge_thickness`] then returns `thickness`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub te_thickness: Option<f64>,
     /// Root leading edge, distance aft of the nose tip.
     pub x_le_root: f64,
     /// Body radius at the fin root.
@@ -98,6 +110,11 @@ pub struct FinSet {
 }
 
 impl FinSet {
+    /// Width of the trailing-edge face \[m\]: `te_thickness` where it is known, otherwise `thickness` (a fin of
+    /// constant thickness has the same width everywhere).
+    pub fn trailing_edge_thickness(&self) -> f64 {
+        self.te_thickness.unwrap_or(self.thickness)
+    }
     /// Planform area of a single fin.
     pub fn area(&self) -> f64 {
         0.5 * (self.root_chord + self.tip_chord) * self.span
@@ -765,22 +782,41 @@ fn detect_fins(slices: &[Slice], info: &[FinSlice], dx: f64) -> Option<FinSet> {
 
     let mut th: Vec<f64> = Vec::new();
     for k in group {
-        for cl in &info[k].clusters {
-            let (sx, sy) = cl.iter().fold((0.0, 0.0), |acc, p| (acc.0 + p.1.cos(), acc.1 + p.1.sin()));
-            let phi = sy.atan2(sx);
-            let lim = slices[k].r_body + 0.9 * span;
-            let d: Vec<f64> = cl.iter().filter(|p| p.0 < lim).map(|p| p.0 * (p.1 - phi).sin()).collect();
-            if d.len() >= 2 {
-                let lo = d.iter().copied().fold(f64::INFINITY, f64::min);
-                let hi = d.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                th.push(hi - lo);
-            }
+        th.extend(cluster_widths(&slices[k], &info[k], 0.0, 0.9 * span));
+    }
+    let thickness = median(&mut th).unwrap_or(0.0);
+
+    // The trailing-edge face: the width on the last slice of the root chord (or the nearest slice before it that has
+    // measurable fin points), over the points above 20 % of the span. The lower limit keeps the junction fillets of a
+    // CAD fin out of the width; there is no upper limit, because the cut of a flat face has its points at the edges of
+    // its triangles and the outer edge of the fin is the one that always lies in the band.
+    let te_thickness = (r0..=r1).rev().find_map(|k| median(&mut cluster_widths(&slices[k], &info[k], 0.2 * span, f64::INFINITY)));
+
+    Some(FinSet { count, root_chord, tip_chord, span, sweep, thickness, te_thickness, x_le_root, body_radius, cant_deg: 0.0 })
+}
+
+/// Circumferential width of each fin cluster of a slice \[m\], measured over the points between `lo` and `hi` above
+/// the body surface: the extent, across the mid-plane of the cluster, of `r sin(angle - mid angle)`. A cluster with
+/// fewer than two points in the band gives no width.
+fn cluster_widths(s: &Slice, f: &FinSlice, lo: f64, hi: f64) -> Vec<f64> {
+    let (r_lo, r_hi) = (s.r_body + lo, s.r_body + hi);
+    let mut out = Vec::new();
+    for cl in &f.clusters {
+        let (sx, sy) = cl.iter().fold((0.0, 0.0), |acc, p| (acc.0 + p.1.cos(), acc.1 + p.1.sin()));
+        let phi = sy.atan2(sx);
+        let d: Vec<f64> = cl.iter().filter(|p| p.0 >= r_lo && p.0 < r_hi).map(|p| p.0 * (p.1 - phi).sin()).collect();
+        if d.len() >= 2 {
+            let (min, max) = (d.iter().copied().fold(f64::INFINITY, f64::min), d.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+            out.push(max - min);
         }
     }
-    th.sort_by(|a, b| a.total_cmp(b));
-    let thickness = if th.is_empty() { 0.0 } else { th[th.len() / 2] };
+    out
+}
 
-    Some(FinSet { count, root_chord, tip_chord, span, sweep, thickness, x_le_root, body_radius, cant_deg: 0.0 })
+/// Median (the upper middle element of an even count) of `v`, which is sorted by the call; `None` when empty.
+fn median(v: &mut [f64]) -> Option<f64> {
+    v.sort_by(|a, b| a.total_cmp(b));
+    v.get(v.len() / 2).copied()
 }
 
 #[cfg(test)]
@@ -934,6 +970,99 @@ mod tests {
         assert!(f.sweep.abs() <= dx, "sweep {}", f.sweep);
         assert!(close(f.x_le_root, 0.270, dx), "x_le {}", f.x_le_root);
         assert!(fin_overhang_warning(&f, g.length).is_none(), "{:?}", fin_overhang_warning(&f, g.length));
+    }
+
+    /// The trailing-edge width of the Basic Finner wedge fin is the 2.4 mm (0.08 cal) of the drawing, not the mean
+    /// thickness of the section (1.35 mm, the median width of the wedge over its chord). The width is read on the last
+    /// slice of the root chord, whose centre lies 0.2 mm ahead of the edge (slice interval 0.5 mm), where the wedge is
+    /// 0.08 x 0.2 mm = 0.016 mm thinner; with the tessellation of the STL the tolerance is 0.05 mm (2 %).
+    #[test]
+    fn basic_finner_trailing_edge_width_is_the_drawing_thickness() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/basic_finner/basic_finner.stl");
+        let tris: Vec<Triangle> = crate::stl::read_stl(&path).unwrap().iter().map(|t| t.map(|v| v * 0.001)).collect();
+        let opt = ExtractOptions { nose_direction: Some(Vec3::new(-1.0, 0.0, 0.0)), ..Default::default() };
+        let f = extract(&tris, &opt).unwrap().fins.expect("fins detected");
+        let te = f.te_thickness.expect("the trailing-edge width is measured");
+        assert!(close(te, 2.4e-3, 5e-5), "te_thickness {te}");
+        assert_eq!(f.trailing_edge_thickness(), te);
+        // The mean thickness of the wedge is about half the trailing-edge width.
+        assert!(close(f.thickness, 1.35e-3, 5e-5) && te > 1.7 * f.thickness, "thickness {}", f.thickness);
+    }
+
+    /// Closed prism of the convex section polygon `(x, w)` (`w` across the fin) extruded from radius `r0` to `r1` along
+    /// the radial direction at angle `phi` about the x axis.
+    fn prism(section: &[(f64, f64)], phi: f64, r0: f64, r1: f64) -> Vec<Triangle> {
+        let er = Vec3::new(0.0, phi.cos(), phi.sin());
+        let et = Vec3::new(0.0, -phi.sin(), phi.cos());
+        let p = |s: (f64, f64), r: f64| Vec3::new(s.0, 0.0, 0.0) + er * r + et * s.1;
+        let n = section.len();
+        let mut t = Vec::new();
+        for i in 1..n - 1 {
+            t.push([p(section[0], r0), p(section[i + 1], r0), p(section[i], r0)]);
+            t.push([p(section[0], r1), p(section[i], r1), p(section[i + 1], r1)]);
+        }
+        for i in 0..n {
+            let j = (i + 1) % n;
+            t.push([p(section[i], r0), p(section[j], r0), p(section[j], r1)]);
+            t.push([p(section[i], r0), p(section[j], r1), p(section[i], r1)]);
+        }
+        t
+    }
+
+    /// A fin section `(x, w)` polygon with the radii `(r0, r1)` of its prism.
+    type Section = (Vec<(f64, f64)>, f64, f64);
+
+    /// Sample body with four unswept fins (root chord 0.2 m, span 0.1 m, flush with the base) of the given section(s):
+    /// each entry of `sections` is a prism between the radii `(r0, r1)` measured from the axis.
+    fn finned_body(sections: &[Section]) -> Vec<Triangle> {
+        let mut mesh = SampleRocket { fin_count: 0, ..Default::default() }.mesh();
+        for k in 0..4 {
+            let phi = PI / 4.0 + k as f64 * PI / 2.0;
+            for (sec, r0, r1) in sections {
+                mesh.extend(prism(sec, phi, *r0, *r1));
+            }
+        }
+        mesh
+    }
+
+    /// A fin of constant thickness has the same width at the trailing edge as everywhere (the sample plate fin), also
+    /// with a block of three times the thickness at the root that stands for a junction fillet: the fillet lies below
+    /// 20 % of the span, outside the band of the trailing-edge width.
+    #[test]
+    fn plate_fin_has_the_trailing_edge_width_of_its_thickness_also_with_a_root_fillet() {
+        let rk = SampleRocket::default();
+        let g = extract(&rk.mesh(), &ExtractOptions::default()).unwrap();
+        let f = g.fins.expect("fins detected");
+        // The two widths come from different slices and sets of points, so they agree to the centring of the cluster
+        // mid-plane (about 2e-8 m here), not to the rounding error; 1e-6 m is 0.03 % of the 4 mm.
+        assert!(close(f.te_thickness.unwrap(), f.thickness, 1e-6), "te {:?} mean {}", f.te_thickness, f.thickness);
+        assert!(close(f.te_thickness.unwrap(), rk.thickness, 1e-6), "te {:?}", f.te_thickness);
+
+        let (x0, x1, h) = (1.3, 1.5, 0.002);
+        let plate = (vec![(x0, -h), (x1, -h), (x1, h), (x0, h)], 0.045, 0.15);
+        let fillet = (vec![(x0, -3.0 * h), (x1, -3.0 * h), (x1, 3.0 * h), (x0, 3.0 * h)], 0.045, 0.062);
+        let f0 = extract(&finned_body(std::slice::from_ref(&plate)), &ExtractOptions::default()).unwrap().fins.expect("fins detected");
+        let f1 = extract(&finned_body(&[plate, fillet]), &ExtractOptions::default()).unwrap().fins.expect("fins detected");
+        assert!(close(f0.te_thickness.unwrap(), 2.0 * h, 1e-6), "plate te {:?}", f0.te_thickness);
+        assert!(close(f1.te_thickness.unwrap(), 2.0 * h, 1e-6), "plate with fillet te {:?}", f1.te_thickness);
+        // The mean thickness does not look past the fillet; the trailing-edge width does.
+        assert!(f1.thickness > 2.5 * f0.thickness, "{} {}", f1.thickness, f0.thickness);
+    }
+
+    /// A pointed trailing edge has no face: the biconvex fin (thickness 8 mm at mid-chord, pointed at both edges) gives a
+    /// trailing-edge width of the order of the lens thickness one half slice (1.25 mm of 200 mm) ahead of the edge,
+    /// about 0.2 mm, which is a few percent of the mean thickness.
+    #[test]
+    fn a_pointed_trailing_edge_has_no_face() {
+        let (x0, c, tmax) = (1.3, 0.2, 0.008);
+        let xi: Vec<f64> = (0..=40).map(|i| i as f64 / 40.0).collect();
+        let half = |x: f64| 0.5 * 4.0 * x * (1.0 - x) * tmax;
+        let mut sec: Vec<(f64, f64)> = xi.iter().map(|&x| (x0 + c * x, -half(x))).collect();
+        sec.extend(xi.iter().rev().skip(1).take(xi.len() - 2).map(|&x| (x0 + c * x, half(x))));
+        let f = extract(&finned_body(&[(sec, 0.045, 0.15)]), &ExtractOptions::default()).unwrap().fins.expect("fins detected");
+        let te = f.te_thickness.expect("measured");
+        assert!(te < 0.35e-3 && te < 0.1 * f.thickness, "te {te} thickness {}", f.thickness);
+        assert!(f.thickness > 4e-3, "thickness {}", f.thickness);
     }
 
     #[test]

@@ -1022,6 +1022,7 @@ fn geometry(cfg: &Config) -> Result<Geometry> {
             span: 0.0,
             sweep: 0.0,
             thickness: 0.0,
+            te_thickness: None,
             x_le_root: 0.0,
             body_radius: r_body,
             cant_deg: 0.0,
@@ -1032,6 +1033,8 @@ fn geometry(cfg: &Config) -> Result<Geometry> {
         f.span = o.span.unwrap_or(f.span);
         f.sweep = o.sweep.unwrap_or(f.sweep);
         f.thickness = o.thickness.unwrap_or(f.thickness);
+        // Unset keeps the extracted trailing-edge width (an override of the other fields leaves the trailing edge alone).
+        f.te_thickness = o.te_thickness.or(f.te_thickness);
         f.x_le_root = o.x_le_root.unwrap_or(f.x_le_root);
         if f.count == 0 || f.span <= 0.0 {
             g.fins = None;
@@ -1090,10 +1093,14 @@ fn print_geometry(g: &Geometry) {
         println!("  boattail        length {:.4} m, r {:.4} -> {:.4} m", b.length, b.r_fore, b.r_aft);
     }
     match &g.fins {
-        Some(f) => println!(
-            "  fins            {} x root {:.4} tip {:.4} span {:.4} sweep {:.4} t {:.4} at x {:.4} m",
-            f.count, f.root_chord, f.tip_chord, f.span, f.sweep, f.thickness, f.x_le_root
-        ),
+        Some(f) => {
+            // The trailing-edge width is named only where it differs from the thickness (a wedge or a lens, not a plate).
+            let te = if (f.trailing_edge_thickness() - f.thickness).abs() > 5e-5 { format!(" t_te {:.4}", f.trailing_edge_thickness()) } else { String::new() };
+            println!(
+                "  fins            {} x root {:.4} tip {:.4} span {:.4} sweep {:.4} t {:.4}{te} at x {:.4} m",
+                f.count, f.root_chord, f.tip_chord, f.span, f.sweep, f.thickness, f.x_le_root
+            )
+        }
         None => println!("  fins            none detected"),
     }
 }
@@ -1134,7 +1141,7 @@ fn aero_options(cfg: &Config) -> Result<AeroOptions> {
 
 /// Version of the aerodynamic model and of the table layout. Bump it whenever a change of the code
 /// alters the coefficients computed from the same inputs, so that older cached tables are rebuilt.
-const MODEL_VERSION: u32 = 13;
+const MODEL_VERSION: u32 = 14;
 
 /// The part of the aero settings that determines the table: unused method blocks and the
 /// resource/path-only CFD fields do not change the coefficients and are left out.
@@ -4637,6 +4644,45 @@ mod tests {
         assert!((r.summary.apogee - 4440.48).abs() < 0.5, "apogee {}", r.summary.apogee);
     }
 
+    /// `rocket.fin_override.te_thickness` sets the width of the trailing-edge face; unset keeps the extracted one, also
+    /// when other fields are overridden. The width is part of the geometry the table is built for (cache key, `CX0`).
+    #[test]
+    fn fin_override_te_thickness_sets_the_trailing_edge_width_and_unset_keeps_the_extracted_one() {
+        let (mut cfg, _g_cfg) = sample_config("te_override");
+        let extracted = geometry(&cfg).unwrap().fins.unwrap();
+        let te = extracted.te_thickness.expect("measured on the sample STL");
+        assert!((te - extracted.thickness).abs() < 1e-5 * te, "plate fin: te {te} thickness {}", extracted.thickness);
+        let key = source_hash(&cfg).unwrap();
+        // Another thickness alone leaves the trailing-edge width as extracted.
+        cfg.rocket.fin_override = Some(config::FinOverride { thickness: Some(0.003), ..Default::default() });
+        let f = geometry(&cfg).unwrap().fins.unwrap();
+        assert_eq!((f.thickness, f.te_thickness, f.trailing_edge_thickness()), (0.003, Some(te), te));
+        // The width alone leaves the thickness as extracted.
+        cfg.rocket.fin_override = Some(config::FinOverride { te_thickness: Some(0.0025), ..Default::default() });
+        let f = geometry(&cfg).unwrap().fins.unwrap();
+        assert_eq!((f.te_thickness, f.trailing_edge_thickness(), f.thickness), (Some(0.0025), 0.0025, extracted.thickness));
+        assert_ne!(source_hash(&cfg).unwrap(), key);
+        // A negative width is refused like the other fin lengths.
+        let text = include_str!("../../../examples/sample.toml").replacen("[launch]", "[rocket.fin_override]\nte_thickness = -0.001\n\n[launch]", 1);
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let e = Config::from_value(toml::from_str(&text).unwrap(), Some(&dir)).unwrap_err().to_string();
+        assert!(e.contains("rocket.fin_override.te_thickness"), "{e}");
+    }
+
+    /// A fin set without `te_thickness` (the `geometry.json` of an older version, or a fin set that was not extracted)
+    /// reads as the thickness, and one without the field does not write it.
+    #[test]
+    fn a_fin_set_without_the_trailing_edge_width_reads_as_the_thickness() {
+        let old = r#"{"count":4,"root_chord":0.03,"tip_chord":0.03,"span":0.03,"sweep":0.0,"thickness":0.00135,"x_le_root":0.27,"body_radius":0.015}"#;
+        let f: geom::FinSet = serde_json::from_str(old).unwrap();
+        assert_eq!((f.te_thickness, f.trailing_edge_thickness(), f.cant_deg), (None, 0.00135, 0.0));
+        assert!(!serde_json::to_string(&f).unwrap().contains("te_thickness"));
+        let g = geom::FinSet { te_thickness: Some(0.0024), ..f };
+        assert_eq!(g.trailing_edge_thickness(), 0.0024);
+        let back: geom::FinSet = serde_json::from_str(&serde_json::to_string(&g).unwrap()).unwrap();
+        assert_eq!(back.te_thickness, Some(0.0024));
+    }
+
     #[test]
     fn fin_cant_rolls_the_sample_and_reaches_the_geometry() {
         let (mut cfg, _g_cfg) = sample_config("cant");
@@ -4952,6 +4998,7 @@ mod tests {
             ("tip_chord", fa.tip_chord, fb.tip_chord),
             ("span", fa.span, fb.span),
             ("thickness", fa.thickness, fb.thickness),
+            ("te_thickness", fa.trailing_edge_thickness(), fb.trailing_edge_thickness()),
             ("x_le_root", fa.x_le_root, fb.x_le_root),
         ] {
             close(n, x, y, 5e-3);

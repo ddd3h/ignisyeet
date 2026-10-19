@@ -210,7 +210,7 @@ STL の読み方と形状の抽出は :ref:`page-theory-geometry` にある。
 
        ``rocket.fin_te``
           文字列、``"square"``
-     - フィンの後縁形状。切り落とし（底面抗力あり）、またはテーパ。選べる値は ``"square"``、``"tapered"``。
+     - フィンの後縁形状。切り落とし（後縁の面に底面抗力あり。面の幅は検出した後縁の厚さで、``rocket.fin_override.te_thickness`` で変えられる）、またはテーパ。選べる値は ``"square"``、``"tapered"``。
    * - .. _cfg-rocket-extra_cd:
 
        ``rocket.extra_cd``
@@ -268,7 +268,12 @@ CAD モデルから検出したフィンの寸法を上書きする。書いた�
 
        ``rocket.fin_override.thickness``
           数値、検出値
-     - フィンの厚さ [m]。``aero.method = "panel"`` と、``aero.method = "cfd"`` で ``aero.cfd.surface = "panel_mesh"`` のときは正。部品積み上げ法では抗力にだけ使う。0 以上。
+     - フィンの厚さ [m]（断面全体の厚さ。検出値は周方向の幅の中央値）。``aero.method = "panel"`` と、``aero.method = "cfd"`` で ``aero.cfd.surface = "panel_mesh"`` のときは正。部品積み上げ法では抗力にだけ使う。0 以上。
+   * - .. _cfg-rocket-fin_override-te_thickness:
+
+       ``rocket.fin_override.te_thickness``
+          数値、検出値
+     - フィンの後縁の厚さ [m]。後縁の面（後ろ向きの面）の周方向の幅で、``rocket.fin_te = "square"`` の底面抗力の面積 :math:`n\,b\,t_{te}` に使う。くさび断面では厚さの約 2 倍、とがった後縁では 0 に近い。書かないと検出値（厚さを上書きしたときも検出値のまま）。0 以上。
    * - .. _cfg-rocket-fin_override-x_le_root:
 
        ``rocket.fin_override.x_le_root``

@@ -1197,7 +1197,7 @@ mod tests {
     /// r = s = c = 1 cal: 8.71 /rad at Mach 2 and 6.38 at Mach 3. The measured values (Table IX of
     /// DREV-TM-9703) are about 11.4 and 8.8: the model leaves out the supersonic lift of the
     /// cylindrical afterbody, the body carry-over of the fins and the thickness term of the wedge
-    /// section (doc/data/validation/basic_finner/cna_decomposition.csv), and the remaining 11-13 %
+    /// section (doc/data/validation/basic_finner/cna_decomposition.csv), and the remaining 6-13 %
     /// is beyond linear theory; it is not meant to reach the measurement.
     #[test]
     fn basic_finner_supersonic_cna_is_the_linear_theory_build_up() {

@@ -48,9 +48,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[3]
-SUMMARY_CSV = ROOT / "doc" / "data" / "validation" / "basic_finner" / "summary_vs_measured.csv"
-EULER_CSV = ROOT / "doc" / "data" / "validation" / "basic_finner" / "cfd_euler.csv"
-MESH_CHECK_CSV = ROOT / "doc" / "data" / "validation" / "basic_finner" / "mesh_check.csv"
+# The product's Basic Finner tables as the report read them: copies under inputs/ of doc/data/validation/basic_finner/
+# as it was at commit 5408664 (cases/existing_data.py, INPUTS_REV); the product's validation data moved on after it.
+SUMMARY_CSV = HERE / "inputs" / "basic_finner" / "summary_vs_measured.csv"
+EULER_CSV = HERE / "inputs" / "basic_finner" / "cfd_euler.csv"
+MESH_CHECK_CSV = HERE / "inputs" / "basic_finner" / "mesh_check.csv"
 GCI_CSV = HERE / "results" / "gci_existing.csv"
 DEFAULT_OUT = HERE / "figures" / "validation_bands.svg"
 LAYER1_CSV = HERE / "results" / "layer1_cone.csv"

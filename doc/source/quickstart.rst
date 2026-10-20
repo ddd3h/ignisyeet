@@ -45,11 +45,11 @@
    ignisyeet --version
 
 期待する出力
-   バージョンとライセンスの 3 行が出る（バージョンはインストールした版である）。
+   バージョンとライセンスの 3 行が出る（バージョンはインストールした版、括弧の中はその版を作ったソースのコミットである）。
 
    .. code-block:: text
 
-      IgnisYeet 0.4.0 — Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke).
+      IgnisYeet 0.5.0 (commit <コミット>) — Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke).
       License GPL-3.0-or-later: <https://www.gnu.org/licenses/>.
       This is free software; there is NO WARRANTY.
 

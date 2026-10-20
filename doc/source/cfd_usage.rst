@@ -266,7 +266,7 @@ RANS で解く
    $ ignisyeet cfd-check level2.toml --mesh      # size_factor = 0.794, [output] dir = "out_l2"
    $ ignisyeet cfd-check level3.toml --mesh      # size_factor = 0.63,  [output] dir = "out_l3"
 
-:numref:`tbl-cfd-size-levels` は、サンプル機体（Euler、``wall_size`` 6 mm）と Basic Finner（RANS、STEP の表面、``wall_size`` 1.5 mm、:math:`M=1.832`）の 3 段である。
+:numref:`tbl-cfd-size-levels` は、サンプル機体（Euler、``wall_size`` 6 mm）と Basic Finner（RANS、STEP の表面、``wall_size`` 1.5 mm、:math:`M=1.832`、フィンの翼端の縁を細かくしないメッシュ ``tip_refinement = false``）の 3 段である。
 どちらも、次の段でセル数は 1.96 倍から 1.98 倍になる。節点数は 1.86 倍から 1.94 倍である。
 
 .. _tbl-cfd-size-levels:

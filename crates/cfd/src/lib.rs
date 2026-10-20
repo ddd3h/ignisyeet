@@ -1115,6 +1115,23 @@ mod tests {
         );
         let json = serde_json::to_value(&p).unwrap();
         assert_eq!(json["mesh"]["per_mach"][2], serde_json::json!({"mach": 3.147, "mesh_hash": "c3", "cells": 1_349_315, "nodes": 562_900}));
+        // The fin-tip edge refinement of each mesh, when the configuration asks for it: applied with its size, or the fallback
+        // and its reason; a mesh without a record has no field.
+        let tip = |status: &str, reason: Option<&str>, size: Option<f64>| tip_edges::TipRecord {
+            status: status.into(),
+            reason: reason.map(String::from),
+            size,
+            requested_size: Some(0.00014),
+            ..Default::default()
+        };
+        let mut with_tips = meshes.clone();
+        with_tips[0].stats.tip_refinement = Some(tip("applied", None, Some(0.00014)));
+        with_tips[1].stats.tip_refinement = Some(tip("fallback", Some("gmsh crashed in all 4 attempts"), None));
+        let p = cfd_provenance(&opt, &report, &mesh::MeshStats::default(), &with_tips, &[]);
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(json["mesh"]["per_mach"][0]["tip_refinement"], serde_json::json!({"status": "applied", "size": 0.00014}));
+        assert_eq!(json["mesh"]["per_mach"][1]["tip_refinement"], serde_json::json!({"status": "fallback", "reason": "gmsh crashed in all 4 attempts"}));
+        assert!(json["mesh"]["per_mach"][2].get("tip_refinement").is_none());
         // Euler: the record has no per-Mach list at all.
         let euler = cfd_provenance(&CfdOptions { wall_size: 0.002, ..Default::default() }, &report, &stats, &[], &[]);
         assert!(serde_json::to_value(&euler).unwrap()["mesh"].get("per_mach").is_none());

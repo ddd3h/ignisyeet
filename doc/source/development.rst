@@ -445,7 +445,7 @@ Basic Finner の :math:`C_{N\alpha}`、:math:`C_{m\alpha}`、:math:`x_{cp}`、:m
 * 対流フラックスに ``scheme = "hllc"`` を加えた。結果の精度は検証していない（:ref:`sec-cfd-int-discretization`）。
 * RANS の係数表は、底面抗力の出どころとラベル（``model base (default)`` または ``CFD base: unqualified cross-check``）と、Mach 数ごとの CFD の底面の力とモデルの底面抗力の相互比較を、1 回の計算で確かめる条件とともに記録するようにした。底面抗力の既定はモデルの値のままである。
   ``rans_base = "cfd"`` の表では :ref:`IY-F548 <IY-F548>`、その表を使う飛翔では :ref:`IY-O553 <IY-O553>` を出す。近い後流を細かくする ``aero.cfd.wake_refinement`` を加えた（既定は ``false``\ 。:ref:`sec-cfd-base-check`、:ref:`sec-cfd-wake-box`）。
-  Basic Finner の RANS の係数表では、セル数が約 2 割増え、迎角 0 の CFD の底面の力が最大 13 %（:math:`M=1.293`）小さくなる。モデルの底面抗力との差は、箱を置いても :math:`M=1.077` で 113 % 残る。
+  Basic Finner の RANS の係数表では、セル数が約 2 割増え、迎角 0 の CFD の底面の力が最大 13 %（:math:`M=1.293`。翼端の縁のメッシュの作り直しで壁面のメッシュもわずかに違う。:ref:`sec-cfd-wake-box`）小さくなる。モデルの底面抗力との差は、箱を置いても :math:`M=1.077` で 113 % 残る。
 * Basic Finner の実測と比べる規約（Table IX の 8 つの Mach 数、有効迎角、係数の定義、開発用と評価用の Mach 数の分け方）と、それで係数表と CFD の結果を採点するスクリプトを、``doc/data/validation/basic_finner/`` と ``doc/scripts/`` に加えた。
   採点は、値の元になるケースのどれかが収束していなければその値を無効とし、``alpha_mode = "mirror"`` の実行のケースの表からは、正負の迎角のケースで法線力とモーメントの奇関数の部分を作って読む（``sources.md``）。
   8 つの Mach 数は、評価用に分けたものも含めて結果を見ており、すべて開発に使ったデータである。比較は妥当性確認の性格を持つが、独立なデータでの確認ではない。採点の出力の参考の列（発ごとの当てはめの平均、迎角への依存の幅など）は実測を見たあとで読んだ値で、合否には使わない（:ref:`sec-lim-benchmark`）。

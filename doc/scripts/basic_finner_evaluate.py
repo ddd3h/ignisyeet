@@ -10,7 +10,11 @@ Usage:
                           centre of pressure at the table's angle grid; CX0 = ca_off at alpha = 0
   cfd_cases.csv           the per-case results of a CFD run: CN, nose moment, CA. CX0_cfd = ca_cfd at alpha = 0; the model terms that
                           complete CX0 come from the axial_breakdown of cfd_report.json beside it (--report; RANS) or from the
-                          ca_off of the aero_table.csv beside it (--table; Euler)
+                          ca_off of the aero_table.csv beside it (--table; Euler). The form of the file is read from its rows
+                          and named in the output header: the raw cases of a mirror run (+alpha and -alpha, no combined rows;
+                          the odd part CN = (cn_raw(+a) - cn_raw(-a)) / 2, the nose moment likewise and the even part
+                          CA = (ca(+a) + ca(-a)) / 2 are formed here), the product's own combined rows (used as they stand), or
+                          cases at positive angles only (single or offset mode)
   cfd_euler.csv           the stored Euler summary of doc/data/validation/basic_finner/ (--base-treatment fairing | flat)
 
 Every reference value, rule and the dev / held-out split is in protocol.json beside measured.csv; this script holds none of them.
@@ -26,7 +30,7 @@ Output: a readable table on stdout and, with --out, a CSV with one row per Mach 
 (columns mach, alpha_eff_deg, coefficient, unit, model, measured, error_pct, pe_pct, pe_source, within_1pct, flags, detail).
 error_pct = 100 (model - measured) / |measured|.
 within_1pct is yes or no, or invalid for a value that rests on a case that is not converged (the error is printed, the
-point is not counted).
+point is not counted). A mirror run's +alpha and -alpha cases both enter that rule.
 """
 
 import argparse
@@ -97,6 +101,7 @@ class Angle:
     cm: float
     flags: tuple = ()
     detail: str = ""
+    ca: float = None        # the axial coefficient of the same value (the even part in mirror mode); not used by the scoring
 
 
 @dataclass
@@ -260,6 +265,62 @@ class CfdCasesSource(Source):
             m = float(r["mach"])
             if self.relevant(m):
                 self.by_mach.setdefault(m, []).append(r)
+        self.form = self.detect_form()
+        self.notes.extend(self.form_notes())
+
+    def detect_form(self):
+        """The form of the file, from its rows: combined (the odd / even rows of the product, status combined), mirror_raw (the raw
+        cases of both signs of the angle and no combined row) or one_sided (cases at positive angles only: single or offset mode)."""
+        cases = [r for rows in self.by_mach.values() for r in rows]
+        if any(r["status"] == "combined" for r in cases):
+            return "combined"
+        if any(float(r["alpha_deg"]) < 0 for r in cases):
+            return "mirror_raw"
+        return "one_sided"
+
+    def form_notes(self):
+        """The input form read, for the header of the output; a report that disagrees with the rows is noted, the rows decide."""
+        said = f"the report says alpha_mode {self.alpha_mode}"
+        if self.form == "combined":
+            notes = ["input form: the odd / even rows of the run (status combined) are in the file and are used as they stand"]
+        elif self.form == "mirror_raw":
+            notes = ["input form: raw cases of both signs of the angle without combined rows; the odd part of CN and of the nose moment "
+                     "(value(+a) - value(-a)) / 2 and the even part of CA are formed here, at the 9 significant digits the product prints for its combined rows"]
+            if self.alpha_mode not in (None, "mirror"):
+                notes.append(f"{said}, the file holds cases of both signs of the angle: read as a mirror run")
+        else:
+            notes = ["input form: cases at positive angles only (the table columns of the run, or the raw columns in single mode)"]
+            if self.alpha_mode == "mirror":
+                notes.append(f"{said}, the file has no case at a negative angle and no combined row")
+        return notes
+
+    def odd_even_parts(self, rows, alpha):
+        """CN odd part, nose-moment odd part and CA even part (in the units of the file) of the raw cases at
+        +alpha and -alpha, as the mirror mode of the product combines them. With one partner without a value the other one is used with the
+        alpha = 0 case as the offset estimate (zero when that has no value either). None when neither partner has a value. The parts are
+        rounded to the 9 significant digits that the product prints for its combined rows, so that the raw and the combined form of one
+        run give the same numbers. Returns (cn, moment, ca, note)."""
+
+        def raw(sign):
+            for r in rows:
+                if r["status"] != "combined" and abs(float(r["alpha_deg"]) - sign * alpha) <= EPS:
+                    cn, mom, ca = (num(r[c]) for c in ("cn_raw", "nose_moment_raw", "ca_cfd"))
+                    return None if cn is None or mom is None else (cn, mom, ca)
+            return None
+
+        plus, minus = raw(1), raw(-1)
+        zero = next((v for v in [raw(0)] if v), (0.0, 0.0, None))
+        note = ""
+        if plus and minus:
+            cn, mom = 0.5 * (plus[0] - minus[0]), 0.5 * (plus[1] - minus[1])
+            ca = None if plus[2] is None or minus[2] is None else 0.5 * (plus[2] + minus[2])
+        elif plus or minus:
+            sign, (c, m, a) = (1, plus) if plus else (-1, minus)
+            cn, mom, ca = (c - zero[0], m - zero[1], a) if plus else (zero[0] - c, zero[1] - m, a)
+            note = f"no value at alpha {-sign * alpha:g}: the alpha {sign * alpha:g} case is corrected by the alpha = 0 offset"
+        else:
+            return None
+        return tuple(float(f"{x:.8e}") if x is not None else None for x in (cn, mom, ca)) + (note,)
 
     def machs(self):
         return sorted(self.by_mach)
@@ -291,22 +352,32 @@ class CfdCasesSource(Source):
     def data(self, node):
         rows = self.by_mach[node]
         md = MachData(node)
-        for a in sorted({float(r["alpha_deg"]) for r in rows if float(r["alpha_deg"]) > 0}):
+        mirror = any(float(r["alpha_deg"]) < 0 for r in rows)
+        for a in sorted({abs(float(r["alpha_deg"])) for r in rows if abs(float(r["alpha_deg"])) > EPS}):
             same = [r for r in rows if abs(float(r["alpha_deg"]) - a) <= EPS]
             used = [r for r in same if r["status"] == "combined" and num(r["cn"]) is not None and num(r["nose_moment"]) is not None]
             used = used or [r for r in same if r["status"] != "combined" and num(r["cn"]) is not None and num(r["nose_moment"]) is not None]
             flags, detail = self.convergence(rows, a)
             cn_col, mom_col = "cn", "nose_moment"
-            if not used and self.alpha_mode == "single":
+            parts = None
+            if not used and mirror:
+                # the raw cases of both signs of the angle: the odd and even parts are formed here
+                parts = self.odd_even_parts(rows, a)
+            if not used and parts is None and self.alpha_mode == "single":
                 # single mode applies no correction: the values of the table are the raw ones (the used columns stay empty
                 # when the run ended before the table was built)
                 used = [r for r in same if r["status"] != "combined" and num(r["cn_raw"]) is not None and num(r["nose_moment_raw"]) is not None]
                 cn_col, mom_col = "cn_raw", "nose_moment_raw"
-            if not used:
+            if not used and parts is None:
                 md.notes.append(f"no value at alpha {a:g} (cn, nose_moment empty or case failed)" + (f"; {detail}" if detail else ""))
                 continue
-            cn, mom = num(used[0][cn_col]) * self.k, num(used[0][mom_col]) * self.k
-            md.angles.append(Angle(a, cn, -(mom - cn * self.x_ref) / self.d_ref, flags, detail))
+            if parts is not None:
+                cn, mom, ca = parts[0] * self.k, parts[1] * self.k, None if parts[2] is None else parts[2] * self.k
+                detail = "; ".join(d for d in (detail, parts[3]) if d)
+            else:
+                cn, mom = num(used[0][cn_col]) * self.k, num(used[0][mom_col]) * self.k
+                ca = None if num(used[0]["ca_cfd"]) is None else num(used[0]["ca_cfd"]) * self.k
+            md.angles.append(Angle(a, cn, -(mom - cn * self.x_ref) / self.d_ref, flags, detail, ca))
         zero = [r for r in rows if abs(float(r["alpha_deg"])) <= EPS and r["status"] != "combined"]
         md.cx0 = self.cx0(node, zero[0] if zero else None)
         return md

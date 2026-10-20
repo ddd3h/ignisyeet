@@ -8,13 +8,17 @@ Run from the repository root:
 
 import csv
 import hashlib
+import io
 import json
 import math
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -811,3 +815,170 @@ def test_a_value_on_a_case_that_is_not_converged_is_invalid_and_not_counted(tmp_
     text = ev.readable(P, rows, [])
     summary = next(line for line in text.splitlines() if "compared points within" in line)
     assert summary.startswith("0 of 0 compared points within") and "3 further points are invalid" in summary and "not counted" in summary
+
+
+# ---- mirror runs: the raw cfd_cases.csv of the product ---------------------------------------------------------------
+
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "basic_finner_mirror"
+NO_OPTIONS = SimpleNamespace(report=None, table=None, sidecar=None, base_treatment=None)
+# The scored rows of Mach 2.375 and 3.734 of a RANS mirror run (frozen setting, product default alpha_mode mirror): the fixture holds the
+# raw cases of those two Mach numbers as the product wrote them (cfd_cases_raw.csv), the same plus the odd / even rows (cfd_cases_combined.csv),
+# and the parts of cfd_report.json and aero_table.json that the scoring reads. At 3.734 the alpha = 0 and 4 deg cases are not converged.
+PINNED = [
+    '2.375,1,CNa,1/rad,9.5767392,10.52,-8.9664,2,printed,no,below_data_resolution_for_1pct,"odd cubic through alpha = 1, 2, 4 deg"',
+    '2.375,1,Cma,1/rad,-17.769321,-18.904,6.0023,0,printed_zero,no,,"odd cubic through alpha = 1, 2, 4 deg"',
+    '2.375,1,xcp,cal from the nose tip,7.3554667,7.2969582,0.8018,0.4925,propagated,yes,,"odd cubic through alpha = 1, 2, 4 deg"',
+    '2.375,1,CX0,-,0.38805795,0.484,-19.8227,,none,no,no_pe,"wall (CFD) + model base, fin trailing-edge base, roughness and fin-edge terms; '
+    'no extra_cd in the report (0 for the Basic Finner)"',
+    '2.375,1,CX0_cfd,-,0.23990181,,,,,,,"part of CX0, not compared"',
+    '2.375,1,CX0_empirical,-,0.14815614,,,,,,,"part of CX0, not compared"',
+    '3.734,3.178,CNa,1/rad,7.7220533,8.32,-7.1869,1,printed,invalid,not_converged,'
+    '"odd cubic through alpha = 1, 2, 4 deg; unconverged, stalled, unfinished at alpha 4"',
+    '3.734,3.178,Cma,1/rad,-8.8772205,-9.8109109,9.5169,0,printed_zero,invalid,not_converged,'
+    '"odd cubic through alpha = 1, 2, 4 deg; unconverged, stalled, unfinished at alpha 4"',
+    '3.734,3.178,xcp,cal from the nose tip,6.6495933,6.679196,-0.4432,0.1765,propagated,invalid,not_converged,'
+    '"odd cubic through alpha = 1, 2, 4 deg; unconverged, stalled, unfinished at alpha 4"',
+    '3.734,3.178,CX0,-,0.28599377,0.309,-7.4454,0,printed_zero,invalid,not_converged,"wall (CFD) + model base, fin trailing-edge base, roughness and '
+    'fin-edge terms; no extra_cd in the report (0 for the Basic Finner); unconverged, stalled at alpha 0"',
+    '3.734,3.178,CX0_cfd,-,0.19175949,,,,,,not_converged,"part of CX0, not compared"',
+    '3.734,3.178,CX0_empirical,-,0.094234286,,,,,,not_converged,"part of CX0, not compared"',
+]
+
+
+def fixture_run(tmp_path, form):
+    """The fixture of one form ('raw' or 'combined') as a run directory; returns its cfd_cases.csv."""
+    d = tmp_path / form
+    d.mkdir()
+    shutil.copy(FIXTURE / f"cfd_cases_{form}.csv", d / "cfd_cases.csv")
+    for name in ("cfd_report.json", "aero_table.json"):
+        shutil.copy(FIXTURE / name, d / name)
+    return d / "cfd_cases.csv"
+
+
+def primary_lines(path):
+    """The data lines of a written evaluation CSV without its comment lines and column header, cut to the protocol columns."""
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\n")
+    w.writerows(r[: len(ev.COLUMNS)] for r in list(csv.reader(line for line in open(path) if not line.startswith("#")))[1:])
+    return out.getvalue().splitlines()
+
+
+@pytest.mark.parametrize("form", ["raw", "combined"])
+def test_the_scored_rows_of_a_mirror_run_come_out_string_for_string_from_either_form(tmp_path, form):
+    src = ev.open_source(fixture_run(tmp_path, form), P, NO_OPTIONS)
+    ev.write_csv(tmp_path / "o.csv", "# t", ev.evaluate_groups(P, src, [2.375, 3.734]))
+    assert primary_lines(tmp_path / "o.csv") == PINNED
+
+
+def test_the_input_form_is_read_from_the_rows_and_named(tmp_path):
+    raw = ev.open_source(fixture_run(tmp_path, "raw"), P, NO_OPTIONS)
+    comb = ev.open_source(fixture_run(tmp_path, "combined"), P, NO_OPTIONS)
+    assert (raw.form, comb.form) == ("mirror_raw", "combined")
+    assert any("raw cases of both signs of the angle without combined rows" in n for n in raw.notes)
+    assert any("odd / even rows of the run (status combined)" in n for n in comb.notes)
+    # a report that says otherwise is noted, the rows decide
+    report = tmp_path / "raw" / "cfd_report.json"
+    rep = json.load(open(report))
+    rep["alpha_mode"] = "single"
+    report.write_text(json.dumps(rep))
+    again = ev.open_source(tmp_path / "raw" / "cfd_cases.csv", P, NO_OPTIONS)
+    assert again.form == "mirror_raw" and any("report says alpha_mode single" in n for n in again.notes)
+    # cases at positive angles only
+    one = ev.CfdCasesSource(write_cases(tmp_path / "one", single_rows(), {"alpha_mode": "single"}), P)
+    assert one.form == "one_sided" and any("positive angles only" in n for n in one.notes)
+    rep["alpha_mode"] = "mirror"
+    mirror_say = write_cases(tmp_path / "say", single_rows(), rep)
+    assert any("no case at a negative angle" in n for n in ev.CfdCasesSource(mirror_say, P).notes)
+
+
+def test_the_header_of_the_output_names_the_form_read(tmp_path, capsys):
+    out = tmp_path / "eval.csv"
+    assert run_cli(fixture_run(tmp_path, "raw"), "--out", out) == 0
+    assert "raw cases of both signs of the angle without combined rows" in out.read_text().splitlines()[0]
+    assert "raw cases of both signs of the angle" in capsys.readouterr().out
+    assert [ln for ln in primary_lines(out) if ln.startswith(("2.375,", "3.734,"))] == PINNED
+
+
+def test_raw_and_combined_forms_give_identical_angles(tmp_path):
+    raw = ev.open_source(fixture_run(tmp_path, "raw"), P, NO_OPTIONS)
+    comb = ev.open_source(fixture_run(tmp_path, "combined"), P, NO_OPTIONS)
+    for m in (2.375, 3.734):
+        a, b = raw.data(m).angles, comb.data(m).angles
+        assert [(x.alpha_deg, x.cn, x.cm, x.ca, x.flags, x.detail) for x in a] == [(x.alpha_deg, x.cn, x.cm, x.ca, x.flags, x.detail) for x in b]
+        assert [x.alpha_deg for x in a] == [1.0, 2.0, 4.0]
+
+
+def test_the_odd_part_of_the_raw_cases_gives_the_slope_the_product_reports(tmp_path):
+    """cfd_report.json carries cna_pitch, the tangent of the odd cubic through the odd CN at 1 and 2 deg that the product forms itself."""
+    src = ev.open_source(fixture_run(tmp_path, "raw"), P, NO_OPTIONS)
+    rep = json.load(open(tmp_path / "raw" / "cfd_report.json"))
+    assert len(rep["diagnostics"]) == 2
+    for d in rep["diagnostics"]:
+        two = [a for a in src.data(d["mach"]).angles if a.alpha_deg in (1.0, 2.0)]
+        x = np.radians([a.alpha_deg for a in two])
+        tangent = np.linalg.lstsq(np.column_stack([x, x**3]), [a.cn / src.k for a in two], rcond=None)[0][0]
+        assert tangent == pytest.approx(d["cna_pitch"], rel=3e-5)
+
+
+def hand_rows(status=None, drop=()):
+    """Raw mirror rows of Mach 2.375 with a known odd part: CN odd 0.29 and 0.61, nose moment odd 0.0715 and 0.15, CA even 0.23 and 0.25 at 2 and
+    4 deg, on a common offset (CN 0.01, nose moment 0.001) that the odd part removes. `drop` lists the angles whose case failed."""
+    status = status or {}
+    rows = [case_row(mach=2.375, alpha_deg=0, status=status.get(0, "converged"), cn_raw=0.01, ca_cfd=0.2, nose_moment_raw=0.001)]
+    for a, cn, mom, ca_odd, ca_diff in ((2, 0.29, 0.0715, 0.23, 0.01), (4, 0.61, 0.15, 0.25, 0.01)):
+        for sgn in (1, -1):
+            if sgn * a in drop:
+                rows.append(case_row(mach=2.375, alpha_deg=sgn * a, status="failed", iterations=0))
+            else:
+                rows.append(case_row(mach=2.375, alpha_deg=sgn * a, status=status.get(sgn * a, "converged"), cn_raw=sgn * cn + 0.01,
+                                     ca_cfd=ca_odd + sgn * ca_diff, nose_moment_raw=sgn * mom + 0.001))
+    return rows
+
+
+def test_odd_and_even_parts_of_the_raw_cases_by_hand(tmp_path):
+    src = ev.CfdCasesSource(write_cases(tmp_path, hand_rows(), {"alpha_mode": "mirror"}), P)
+    two, four = src.data(2.375).angles
+    # CN odd = (0.30 - (-0.28)) / 2; nose moment odd = (0.0725 - (-0.0705)) / 2 = 0.0715; Cm = -(M - CN 0.165 m) / 0.030 m; xcp = M / CN
+    assert (two.alpha_deg, two.cn, two.ca) == (2.0, pytest.approx(0.29), pytest.approx(0.23))
+    assert two.cm == pytest.approx(-(0.0715 - 0.29 * 0.165) / 0.030, abs=1e-12)
+    assert XREF - two.cm * D / two.cn == pytest.approx(0.0715 / 0.29, abs=1e-12)
+    assert (four.cn, four.ca) == (pytest.approx(0.61), pytest.approx(0.25))
+    assert XREF - four.cm * D / four.cn == pytest.approx(0.15 / 0.61, abs=1e-12)
+    assert two.flags == () and two.detail == ""
+
+
+def test_the_odd_part_is_rounded_to_the_digits_the_product_prints(tmp_path):
+    rows = [case_row(mach=2.375, alpha_deg=0, status="converged", cn_raw=0.0, ca_cfd=0.2, nose_moment_raw=0.0)]
+    rows += [case_row(mach=2.375, alpha_deg=2, status="converged", cn_raw=0.123456789012, ca_cfd=0.2, nose_moment_raw=0.01),
+             case_row(mach=2.375, alpha_deg=-2, status="converged", cn_raw=-0.1, ca_cfd=0.2, nose_moment_raw=-0.01)]
+    angle = ev.CfdCasesSource(write_cases(tmp_path, rows, {"alpha_mode": "mirror"}), P).data(2.375).angles[0]
+    assert angle.cn == 0.111728395          # (0.123456789012 + 0.1) / 2 = 0.111728394506, printed with 9 significant digits
+
+
+def test_a_mirror_point_is_valid_only_if_both_signs_are_converged(tmp_path):
+    for sign in (1, -1):
+        for label, status, verdict in (("accepted", "accepted", ""), ("unconverged", "unconverged", ""), ("stalled", "converged", "stalled")):
+            rows = hand_rows({sign * 2: status})
+            for r in rows:
+                if float(r[1]) == sign * 2:
+                    r[CASE_COLS.index("rans_verdict")] = verdict
+            src = ev.CfdCasesSource(write_cases(tmp_path / f"{sign}{label}", rows, {"alpha_mode": "mirror"}), P)
+            got = by_key(ev.evaluate_groups(P, src, [2.375]))
+            assert "not_converged" in got[(2.375, "CNa")].flags and got[(2.375, "CNa")].within_1pct == "invalid", (sign, label)
+            assert f"at alpha {sign * 2}" in got[(2.375, "CNa")].detail
+    ok = by_key(ev.evaluate_groups(P, ev.CfdCasesSource(write_cases(tmp_path / "ok", hand_rows(), {"alpha_mode": "mirror"}), P), [2.375]))
+    assert "not_converged" not in ok[(2.375, "CNa")].flags and ok[(2.375, "CNa")].within_1pct != "invalid"
+
+
+def test_a_missing_partner_is_replaced_by_the_zero_angle_offset_as_the_product_does(tmp_path):
+    for dropped, kept in ((4, -4), (-4, 4)):
+        src = ev.CfdCasesSource(write_cases(tmp_path / f"d{dropped}", hand_rows(drop=(dropped,)), {"alpha_mode": "mirror"}), P)
+        angle = src.data(2.375).angles[1]
+        # kept +4: CN = 0.61 + 0.01 - 0.01 (the alpha = 0 offset); kept -4: CN = 0.01 - (-0.61 + 0.01); the same for the moment
+        assert angle.alpha_deg == 4.0 and angle.cn == pytest.approx(0.61) and XREF - angle.cm * D / angle.cn == pytest.approx(0.15 / 0.61, abs=1e-12)
+        assert angle.ca == pytest.approx(0.25 + (0.01 if kept == 4 else -0.01))     # the CA of the case that has a value
+        assert "not_converged" in angle.flags and f"failed at alpha {dropped}" in angle.detail
+        assert f"no value at alpha {dropped}: the alpha {kept} case is corrected by the alpha = 0 offset" in angle.detail
+    # neither sign has a value: no point
+    both = ev.CfdCasesSource(write_cases(tmp_path / "both", hand_rows(drop=(4, -4)), {"alpha_mode": "mirror"}), P)
+    assert [a.alpha_deg for a in both.data(2.375).angles] == [2.0] and "no value at alpha 4" in " ".join(both.data(2.375).notes)

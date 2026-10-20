@@ -438,7 +438,7 @@ Basic Finner の :math:`C_{N\alpha}`、:math:`C_{m\alpha}`、:math:`x_{cp}`、:m
 * CFD のケースの記録と再開：失敗したケースは理由と分類を ``failed.json`` に残し、表が作れずに終わる実行でも ``cfd_cases.csv`` と ``cfd_report.json`` を書く。一つのケースだけを解き直すには、その ``done.json`` を消す（:ref:`sec-cfd-resume`）。
   ケースを止めるときは SU2 に出力を書いて終わるよう頼み（:ref:`IY-F530 <IY-F530>`、:ref:`IY-F531 <IY-F531>`）、出力ファイルが途中で切れていればそのケースを解き直す（:ref:`IY-F124 <IY-F124>`、:ref:`IY-F125 <IY-F125>`）。RANS のリスタートファイルには定式化を記録し、定式化の違う解は初期値に使わない（:ref:`IY-F532 <IY-F532>`）。
 * メッシュ：``aero.cfd.size_factor`` で、メッシュの長さの目標値をすべて同じ倍率にした相似なメッシュを作れる（:ref:`sec-cfd-size-factor`）。
-  メッシュの品質の警告（:ref:`IY-F514 <IY-F514>`、:ref:`IY-F515 <IY-F515>`）は、品質の悪いセルの数で出す。``cfd-check --mesh`` は、壁からの距離の帯ごとのセルの大きさと、Mach 数ごとのメッシュ、翼端の縁の細分化、近い後流の箱の結果を示す。
+  メッシュの品質の警告は、最も悪い 1 個のセルではなく、品質の悪いセルの割合で出す。SICN が 0.01 未満の四面体が 10 万分の 1 を超えるとき :ref:`IY-F514 <IY-F514>`、プリズム層の上面で大きさの比が 100 を超える面が 1 万分の 1 を超えるとき :ref:`IY-F515 <IY-F515>` である。``cfd-check --mesh`` は、壁からの距離の帯ごとのセルの大きさと、Mach 数ごとのメッシュ、翼端の縁の細分化、近い後流の箱の結果を示す。
 * ``ignisyeet cfd-gci``\ ：``size_factor`` だけが違う 3 つ以上の CFD の出力先から、格子収束指標（GCI）を求める。適用の条件 G1〜G7 を満たさない量は、その条件を示す。4 段以上では、すべての段に誤差の式を当てはめる最小二乗の不確かさも求める（:ref:`sec-cfd-gci`、:ref:`sec-cfd-gci-ls`）。
 * ``ignisyeet cfd-uncertainty`` と ``dispersion.monte_carlo.aero_uncertainty = "table"``\ ：``cfd-gci`` の結果から Mach 数ごとの不確かさの表 ``aero_uncertainty.csv`` を作り、モンテカルロ解析で、法線力と軸力のばらつきと圧力中心のずれに使う。既定の ``"scalar"`` の結果は変わらない（:ref:`sec-cfd-uncertainty`、:ref:`sec-dispersion-aero-uncertainty`）。
 * 対流フラックスに ``scheme = "hllc"`` を加えた。結果の精度は検証していない（:ref:`sec-cfd-int-discretization`）。

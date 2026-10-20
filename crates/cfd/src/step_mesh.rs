@@ -1264,18 +1264,22 @@ fn run_tip_mesh(opt: &CfdOptions, dir: &Path, base: &StepParams, req: &tip_edges
         }
         return Ok((stats, hash, true));
     }
+    // A remembered fallback decides only for the gmsh it was made with, so the gmsh python is probed, and that probe alone: the
+    // other tools are probed only when a mesh is built (the attempts below, or `run_mesh` when the unrefined mesh is missing).
+    let fallback_path = dir.join(TIP_FALLBACK);
+    if let Some(fb) = std::fs::read_to_string(&fallback_path).ok().and_then(|t| serde_json::from_str::<TipFallback>(&t).ok()) {
+        let gmsh = tools::probe_gmsh(tools::resolve_prefix(opt).as_deref(), &[]);
+        if gmsh.ok() && fb.decides(&hash, gmsh.version.as_deref()) {
+            let (mut stats, h0, cached) = run_mesh(opt, dir, base, bytes)?;
+            stats.tip_refinement = Some(fb.record);
+            return Ok((stats, h0, cached));
+        }
+    }
     let tools = tools::check_tools(opt, &[]);
     if !tools.gmsh.ok() {
         bail!("{}", crate::not_installed_message(&tools, opt));
     }
     let gmsh = tools.gmsh.version.clone();
-    let fallback_path = dir.join(TIP_FALLBACK);
-    let remembered = std::fs::read_to_string(&fallback_path).ok().and_then(|t| serde_json::from_str::<TipFallback>(&t).ok());
-    if let Some(fb) = remembered.filter(|f| f.decides(&hash, gmsh.as_deref())) {
-        let (mut stats, h0, cached) = run_mesh(opt, dir, base, bytes)?;
-        stats.tip_refinement = Some(fb.record);
-        return Ok((stats, h0, cached));
-    }
     let tdir = dir.join("tip");
     std::fs::create_dir_all(&tdir).with_context(|| format!("cannot create {}", tdir.display()))?;
     let (py, prefix) = (tools.gmsh.path.clone().context("no python with gmsh")?, tools.prefix.clone());

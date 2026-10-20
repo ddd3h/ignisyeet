@@ -29,7 +29,9 @@ from .existing_data import (
     ROOT,
     FamilyData,
     _g,
+    INPUTS_REV,
     _last_commit,
+    frozen_input,
     home_to_tilde,
     _STATUS,
     _read_table,
@@ -426,7 +428,7 @@ PUBLISHED_RST = "doc/source/validation.rst"
 
 
 def _published_line(data: dict[str, dict]) -> str:
-    row = _read_table(ROOT / PUBLISHED_CSV, ("nodes", "cells"))[0]
+    row = _read_table(frozen_input(PUBLISHED_CSV), ("nodes", "cells"))[0]  # the published run, as of INPUTS_REV
     pn, pc = int(row["nodes"]), int(row["cells"])
     lv = data.get("medium")
     if lv is None:
@@ -495,7 +497,7 @@ def _common_header(data: dict[str, dict], prov: list[str]) -> list[str]:
         f"done.json's ignisyeet_commit is {', '.join(commits)} for the jobs read: it is the COMMIT file of the repository checkout on virgo (repo/COMMIT, the older build), not a property of ignisyeet-glibc-a8dff9c, and it was not used.",
         "'Built from a8dff9c' rests on the binary's name and on the controller's build record: PBS job 1627 built it from a8dff9c sources uploaded to repo-a8dff9c on virgo, whose COMMIT file reads a8dff9c (above). `--version` prints only 0.4.0 for every binary, so nothing in the binary itself shows the commit.",
         "Observed, not explained: the coarse level's verdicts differ between two runs of one build. t15-bf-coarse-r8-v040 (job.log: 'binary: ~/ignisyeet-remote/bin/ignisyeet-glibc-a8dff9c', 16 cores reserved, ranks_per_case 8, parallel_cases 2, the same case.toml, job 1641, exit 0, 886.6 s; not part of these tables): alpha 0 unconverged (555 iterations, residual_last -7.0897), alpha 2 converged (405), alpha -2 converged (453); its alpha 2 solve warm-starts (residual_first -0.824). The coarse run read here (the same binary, 32 cores reserved, ranks_per_case 16, parallel_cases 2): alpha 0 converged (406), alpha 2 unconverged (505); its alpha 2 solve starts cold (residual_first -3.75). With one build, the coarse level's verdicts differ between the two run setups (8 ranks x 2 parallel cases on 16 cores, against 16 ranks on 32 cores), which also differ in warm-start order. The flip therefore follows the run setup, not the build. Which part of the setup is responsible is not established.",
-        f"Source files and the last commit that changed each: {PUBLISHED_CSV} @ {_last_commit(PUBLISHED_CSV)}, examples/basic_finner/basic_finner.toml @ {_last_commit('examples/basic_finner/basic_finner.toml')}.",
+        f"Source files and the last commit that changed each: {PUBLISHED_CSV} @ {_last_commit(PUBLISHED_CSV, INPUTS_REV)}, examples/basic_finner/basic_finner.toml @ {_last_commit('examples/basic_finner/basic_finner.toml')}.",
     ]
     return lines
 

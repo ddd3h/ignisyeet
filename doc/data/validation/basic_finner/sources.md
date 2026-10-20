@@ -11,6 +11,7 @@ Army-Navy Basic Finner（10 口径の円すい・円柱に矩形フィン 4 枚�
 * `heldout_unseal_log.csv`：評価用の Mach 数の結果を見た記録（時刻、理由、入力ファイルの sha256）
 * `single_fits.csv`：6 自由度の単発の当てはめ（Table VIII）の CNα。25 発について、Table IX の群への割り当てを付けた（下の「単発の当てはめの CNα」）
 * `info_rules.json`：評価規約に含まれない参考の列（`info_` で始まる列）の規則（下の「参考の列」）
+* `cfd_rans.csv`、`cfd_rans_evaluation.csv`：RANS の計算のケースごとの値と、それをこの規約で採点した出力（参考の列を含む）。`cfd_euler.csv`、`mesh_check.csv`：Euler の計算とメッシュの確認。`summary_vs_measured.csv`：手法ごとの値と実測値の比較。どれも `doc/scripts/basic_finner_cfd.py`（採点は `basic_finner_evaluate.py`）が作り、作った入力を各ファイルの見出しに書いてある
 
 ページ番号は、断りのない限り PDF のページ（スキャンの通し番号）である。
 

@@ -246,8 +246,7 @@ RANS で解く
 
 1 ケースのメモリと時間は Euler よりずっと大きい（:ref:`sec-cost-cfd`）。4 mm より細かくすると、メモリの目安を示す警告が出る。
 
-``sample_rans.toml`` の 20 ケース（:math:`M=0.3, 0.8, 1.2, 2`、:math:`\alpha=0, \pm4, \pm8^\circ`）を 4 ランク、2 ケースずつ同時に解くと、15 ケースが ``converged``、5 ケースが ``unconverged`` だった（``doc/data/cfd/rans_table_run.json``。測定の条件は同ファイルの ``machine`` 欄）。
-この数は、辺ごとの制限関数と SI 単位（``limiter = "van_albada_edge"``、``nondimensional = false``）の設定で測った。既定の節点ごとの制限関数と無次元の定式化では、このサンプルの収束の割合を測っていない（:ref:`sec-cfd-rans`）。
+``sample_rans.toml`` の 20 ケース（:math:`M=0.3, 0.8, 1.2, 2`、:math:`\alpha=0, \pm4, \pm8^\circ`）を既定の設定のまま、8 ランク、2 ケースずつ同時に解くと、17 ケースが ``converged``、:math:`M=0.3`、0.8、2 の :math:`\alpha=0` の 3 ケースが ``unconverged``\ （``rans_verdict`` は ``stalled``）で、失敗したケースはなかった。全体で 2.2 時間、1 ケースは 568〜1334 s であった（``doc/data/cfd/rans_table_run.json``。計算機と設定は同ファイルの ``machine`` と ``settings`` の欄。:ref:`sec-cfd-rans-table`）。
 ``unconverged`` が出たら、実行の最後の警告 ``warning[IY-F508]`` と ``warning[IY-F528]``、``cfd_cases.csv`` の ``rans_verdict``、``residual_drop``、``convergence``、``worst_equation`` を読む。
 係数表に使う前に、RANS の検証の範囲を確かめる（:ref:`page-vv-rans-verification`）。
 

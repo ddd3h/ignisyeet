@@ -17,6 +17,9 @@ One row per (case, condition, quantity), ``difference = rans - euler`` and ``dif
     basic_finner    M = 1.832 (flat base), alpha = 2: CN, xcp [cal]   doc/data/validation/basic_finner/cfd_rans.csv
                     alpha = 0: the axial coefficient                   against cfd_euler.csv
 
+The three files are read from their copies under inputs/ as they were at commit 5408664 (existing_data.INPUTS_REV; the
+product's validation data moved on after it); the labels keep the doc/data paths.
+
 The axial coefficient of the Basic Finner is the one quantity whose definition differs between the two columns, on
 purpose: the Euler value is ``cx0`` of cfd_euler.csv (the CFD wall pressure plus the Barrowman friction, base and
 fin-trailing-edge terms, because Euler has no friction and the product adds them), and the RANS value is
@@ -65,7 +68,7 @@ import pathlib
 import re
 from dataclasses import dataclass
 
-from .existing_data import ROOT, _g, _last_commit, _num, _read_table
+from .existing_data import INPUTS_REV, _g, _last_commit, _num, _read_table, frozen_input
 
 RESULTS_DIR = pathlib.Path(__file__).resolve().parents[1] / "results"
 RESULT = RESULTS_DIR / "model_uncertainty.csv"
@@ -217,9 +220,9 @@ def _row_at(rows: list[dict[str, str]], **keys: float | str) -> dict[str, str]:
     return hit[0]
 
 
-def quantities(root: pathlib.Path = ROOT) -> list[Quantity]:
+def quantities() -> list[Quantity]:
     out: list[Quantity] = []
-    cmp_rows = _read_table(root / RANS_VS_EULER_CSV, COMPARISON_COLUMNS)
+    cmp_rows = _read_table(frozen_input(RANS_VS_EULER_CSV), COMPARISON_COLUMNS)
     for m in SAMPLE_MACHS:
         r = _row_at(cmp_rows, mach=m)
         for name, rc, ec, rq, eq, eqcond in (
@@ -232,8 +235,8 @@ def quantities(root: pathlib.Path = ROOT) -> list[Quantity]:
                 GciRef("sample_euler", m, SAMPLE_ALPHA, eq, "fine"),     # Euler at wall_size 2 mm: the knobs of Task 14's fine level (cell counts differ, see the header)
                 GciRef("rans_mesh_study", m, SAMPLE_ALPHA, rq, "3 mm"),  # RANS at 3 mm: the finest of the mesh study
             ))
-    rans = _read_table(root / FINNER_RANS_CSV, FINNER_RANS_COLUMNS)
-    euler = _read_table(root / FINNER_EULER_CSV, FINNER_EULER_COLUMNS)
+    rans = _read_table(frozen_input(FINNER_RANS_CSV), FINNER_RANS_COLUMNS)
+    euler = _read_table(frozen_input(FINNER_EULER_CSV), FINNER_EULER_COLUMNS)
 
     def finner(alpha: float) -> tuple[dict[str, str], dict[str, str]]:
         r = _row_at(rans, mach=FINNER_MACH, alpha_deg=alpha)
@@ -267,10 +270,10 @@ def _band(rows: list[dict[str, str]], ref: GciRef | None, none_reason: str) -> t
     return pick_gci(rows, ref)
 
 
-def build_rows(gci_rows: list[dict[str, str]], present: dict[str, bool], root: pathlib.Path = ROOT) -> list[dict[str, str]]:
+def build_rows(gci_rows: list[dict[str, str]], present: dict[str, bool]) -> list[dict[str, str]]:
     absent = [n for n, ok in present.items() if not ok]
     out = []
-    for q in quantities(root):
+    for q in quantities():
         diff = q.rans - q.euler
         pct = 100.0 * diff / q.euler
         e_val, e_note = _band(gci_rows, q.euler_ref, q.euler_none)
@@ -300,7 +303,7 @@ def _header(present: dict[str, bool]) -> list[str]:
         "Source files and the last commit that changed each:",
     ]
     for rel in (RANS_VS_EULER_CSV, FINNER_RANS_CSV, FINNER_EULER_CSV):
-        lines.append(f"  {rel} @ {_last_commit(rel)}")
+        lines.append(f"  {rel} @ {_last_commit(rel, INPUTS_REV)}")
     lines.append("Grid-convergence files read for the bands (results/):")
     for name in GCI_FILES:
         lines.append(f"  {name} ({'read' if present[name] else 'absent'})")

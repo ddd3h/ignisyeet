@@ -15,12 +15,15 @@ cfd_cases.csv (status, rans_verdict and convergence of the cases at alpha 0 and 
 aero_table.json (build, numerics and wall size of its provenance). The header of the CSV describes each run from these records
 (build, numerics, angles, ranks, the tip-edge and near-wake refinement of its meshes, the gmsh retries of the tip edges).
 
+The script first checks that the two runs differ only in aero.cfd.wake_refinement (same_setup) and stops otherwise.
+
 Per Mach number, at alpha 0:
   model_base   the model base of the table: barrowman_base + fin_te_base_increment of the axial_breakdown of run A; the
                script stops when it differs from model_base of the base_crosscheck record of run C (relative 1e-9)
   cfd_base     CFx(base) of the alpha-0 case (cfd_base_ca of the axial_breakdown); the record of run C must agree (1e-8)
-  status       "converged" when status, rans_verdict and convergence of the alpha-0 case are all "converged", else the
-               convergence class of the case (a stalled value is the average over the last two windows, not a steady value)
+  status       "converged" when status, rans_verdict and convergence of the alpha-0 case are all "converged", else the first of
+               convergence, rans_verdict, status that is not (a stalled value is the average over the last two windows, not a
+               steady value)
   wall_ca      CFx(wall) of the alpha-0 case (cfd_wall_ca)
   cn1, mom1    odd part of the raw CN and nose moment of the cases at alpha +1 and -1: (f(+1) - f(-1)) / 2
   status_pm1   the worse of the two cases at +-1 (as status)
@@ -58,7 +61,74 @@ def case(cases, mach, alpha):
 
 
 def state(c):
-    return "converged" if (c["status"], c["rans_verdict"], c["convergence"]) == ("converged",) * 3 else c["convergence"]
+    """"converged" when status, rans_verdict and convergence all say so, else the first of convergence, rans_verdict, status that
+    does not (the class first: it names how the case ended, e.g. "stalled", where status only says "unconverged")."""
+    return next((v for v in (c["convergence"], c["rans_verdict"], c["status"]) if v != "converged"), "converged")
+
+
+def same_setup(a, c):
+    """Stops unless the runs A and C (out directories) differ only in aero.cfd.wake_refinement: the numerics and the CFD wall of
+    their records, the extracted geometry, the prism layer and fin-tip edge size of each Mach mesh, the box (none in A, applied in
+    C at every Mach number) and, when the work directories are there (out/cfd), the SU2 case files of the cases both solved (equal
+    but for the absolute mesh path). Returns the number of case files compared."""
+    (rep_a, prov_a, _), (rep_c, prov_c, _) = load(a), load(c)
+    diff = []
+
+    def eq(what, x, y):
+        if x != y:
+            diff.append(f"{what}: {x!r} (A) against {y!r} (C)")
+
+    for k in ("solver_version", "model", "turbulence_model", "scheme", "limiter", "nondimensional", "surface"):
+        eq(f"provenance cfd.{k}", prov_a["cfd"].get(k), prov_c["cfd"].get(k))
+    for k in ("wall_size", "size_factor"):
+        eq(f"provenance cfd.mesh.{k}", prov_a["cfd"]["mesh"].get(k), prov_c["cfd"]["mesh"].get(k))
+    for k in ("scheme", "limiter", "nondimensional", "alpha_mode", "domain", "shape_symmetry", "ranks_per_case", "base_treatment", "betas_deg",
+              "est_wall_yplus", "fin_cant_ref_deg", "step", "symmetry_check"):
+        eq(f"cfd_report.json {k}", rep_a.get(k), rep_c.get(k))
+    for f in ("geometry.json", "profile.csv"):
+        with open(os.path.join(a, f), "rb") as fa, open(os.path.join(c, f), "rb") as fc:
+            if fa.read() != fc.read():
+                diff.append(f"{f} differs (the extracted geometry)")
+    mm_a = {m["mach"]: m["stats"] for m in rep_a["mach_meshes"]}
+    mm_c = {m["mach"]: m["stats"] for m in rep_c["mach_meshes"]}
+    eq("Mach numbers of the meshes", sorted(mm_a), sorted(mm_c))
+    for m in sorted(set(mm_a) & set(mm_c)):
+        sa, sc = mm_a[m], mm_c[m]
+        for k in ("bl_layers", "bl_first_height", "bl_thickness", "size_factor"):
+            eq(f"M {m:g} mesh {k}", sa.get(k), sc.get(k))
+        ta, tc = sa.get("tip_refinement") or {}, sc.get("tip_refinement") or {}
+        eq(f"M {m:g} tip refinement", (ta.get("status"), ta.get("requested_size")), (tc.get("status"), tc.get("requested_size")))
+        eq(f"M {m:g} near-wake box", ((sa.get("wake_refinement") or {}).get("status"), (sc.get("wake_refinement") or {}).get("status")), (None, "applied"))
+    n, repeated = 0, []
+    wa, wc = os.path.join(a, "cfd"), os.path.join(c, "cfd")
+    names = sorted(set(os.listdir(wa)) & set(os.listdir(wc))) if os.path.isdir(wa) and os.path.isdir(wc) else []
+    for name in names:
+        # A case repeated after a divergence (IY-F527) keeps the case file of the repeat: its CFL limits differ by design.
+        rep = [r for r, w in (("A", wa), ("C", wc)) if any(s.startswith("[IY-F527]") for s in done_warnings(os.path.join(w, name)))]
+        skip = ("MESH_FILENAME=",) + (("CFL_ADAPT_PARAM=", "CFL_REDUCTION_TURB=") if rep else ())
+        for f in ("case.cfg", "case_startup.cfg"):
+            pa, pc = os.path.join(wa, name, f), os.path.join(wc, name, f)
+            if not (os.path.exists(pa) and os.path.exists(pc)):
+                continue
+            with open(pa) as fa, open(pc) as fc:
+                la = [ln for ln in fa if not ln.startswith(skip)]
+                lc = [ln for ln in fc if not ln.startswith(skip)]
+            if la != lc:
+                diff.append(f"{name}/{f} differs beyond the mesh path" + (" and the CFL limits of the divergence repeat" if rep else ""))
+            n += 1
+        if rep:
+            repeated.append(f"{name} ({'/'.join(rep)})")
+    if diff:
+        sys.exit("runs A and C differ in more than aero.cfd.wake_refinement:\n  " + "\n  ".join(diff))
+    return n, repeated
+
+
+def done_warnings(case_dir):
+    try:
+        with open(os.path.join(case_dir, "done.json")) as f:
+            return json.load(f).get("warnings") or []
+    except FileNotFoundError:
+        return []
 
 
 def worse(a, b):
@@ -100,6 +170,7 @@ def main():
     ap.add_argument("run_c")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
+    n_cfg, repeated = same_setup(a.run_a, a.run_c)
     rep_a, prov_a, cases_a = load(a.run_a)
     rep_c, prov_c, cases_c = load(a.run_c)
     rec = {p["mach"]: p for p in rep_c["base_crosscheck"]["per_mach"]}
@@ -152,6 +223,10 @@ def main():
     note = [
         "CFD base force CFx(base) of the Basic Finner at angle of attack 0 against the model base of the table (the default rans_base = \"model\"):",
         "a cross-check between models, two single runs, no grid or closure sensitivity evaluated (doc/scripts/base_crosscheck.py; columns in its docstring).",
+        "The runs differ only in aero.cfd.wake_refinement (checked by the script: numerics, CFD wall, extracted geometry, prism layer and fin-tip edge size"
+        " of each Mach mesh"
+        + (f", and the {n_cfg} SU2 case files both runs have, equal but for the absolute mesh path" if n_cfg else "")
+        + (f"; the CFL limits of the repeat after a divergence, IY-F527, of {', '.join(repeated)} not compared" if repeated else "") + ").",
         describe("Run A (no suffix)", rep_a, prov_a, cases_a),
         describe("Run C (suffix _wake, aero.cfd.wake_refinement = true: box 2.5 d behind the base plane, radius 1.5 d, cap h_ref / 1.5, h_ref estimated "
                  "from the size rule of the mesh without the box)", rep_c, prov_c, cases_c),

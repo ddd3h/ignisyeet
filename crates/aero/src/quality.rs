@@ -459,6 +459,10 @@ pub struct BaseProvenance {
     pub label: String,
     /// The label of the CFD base force of the cross-check ([`BASE_LABEL_CFD`]).
     pub crosscheck_label: String,
+    /// Why the base drag of the table is the CFD base force (`source = "cfd"`): `rans_base = "cfd"`, or a history without the
+    /// per-marker columns (whose axial force is the monitored total, base included). `None` for the model base.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
     /// Per solved Mach number, in increasing order.
     pub per_mach: Vec<BaseCrossCheck>,
 }
@@ -468,8 +472,9 @@ pub struct BaseProvenance {
 #[serde(default)]
 pub struct BaseCrossCheck {
     pub mach: f64,
-    /// The model base at angle of attack 0: the base drag of the component build-up and, on a CAD or STL wall with fin
-    /// trailing edges flush with the base, their base drag (the faces the base marker holds).
+    /// The model base of the faces the base marker holds, at angle of attack 0: the base drag of the component build-up and,
+    /// with fin trailing edges flush with the base, the base drag of their faces (the real faces on a CAD or STL wall, the
+    /// blunted faces of the lens fins on the rebuilt geometry).
     pub model_base: Option<f64>,
     /// The axial force on the base marker of the case at angle of attack 0 (`None` without the per-marker history column).
     pub cfd_base: Option<f64>,
@@ -630,6 +635,7 @@ mod tests {
             source: "model".into(),
             label: BASE_LABEL_MODEL.into(),
             crosscheck_label: BASE_LABEL_CFD.into(),
+            cause: None,
             per_mach: vec![BaseCrossCheck { mach: 2.0, model_base: Some(0.1), cfd_base: Some(0.12), gates: vec![gate], ..Default::default() }],
         };
         let set = CfdProvenance { base: Some(base), ..p };

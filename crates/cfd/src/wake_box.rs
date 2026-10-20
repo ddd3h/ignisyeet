@@ -205,7 +205,8 @@ pub enum Applicability {
 }
 
 /// Fraction of the base disk (radius `base_radius` at the base plane `length`) covered by the base faces of a CAD B-rep:
-/// the planar aft-facing faces at the base plane (within `tol`) whose centre of mass lies within the base radius. A base face
+/// the planar faces at the base plane (within `tol`) with an axial normal of either orientation (the base rule of the mesher)
+/// whose centre of mass lies within the base radius. A base face
 /// that holds the flush fin trailing-edge faces as well counts with its whole area.
 pub fn base_coverage(faces: &[FaceInfo], length: f64, base_radius: f64, tol: f64) -> f64 {
     if base_radius <= 0.0 {
@@ -213,7 +214,7 @@ pub fn base_coverage(faces: &[FaceInfo], length: f64, base_radius: f64, tol: f64
     }
     let area: f64 = faces
         .iter()
-        .filter(|f| (f.centroid[0] - length).abs() <= tol && f.planar && f.normal[0] > 0.9)
+        .filter(|f| (f.centroid[0] - length).abs() <= tol && f.planar && f.normal[0].abs() > 0.9)
         .filter(|f| (f.centroid[1] * f.centroid[1] + f.centroid[2] * f.centroid[2]).sqrt() <= base_radius + tol)
         .map(|f| f.area)
         .sum();
@@ -459,6 +460,11 @@ mod tests {
         let disk = std::f64::consts::PI * r * r;
         let full = [base_face(disk, [l, 0.0, 0.0], l)];
         assert!((base_coverage(&full, l, r, 1e-4 * l) - 1.0).abs() < 1e-12);
+        // The orientation of the normal of the face does not matter (the base rule of the mesher takes |n_x|).
+        let inward = [FaceInfo { normal: [-1.0, 0.0, 0.0], ..base_face(disk, [l, 0.0, 0.0], l) }];
+        assert!((base_coverage(&inward, l, r, 1e-4 * l) - 1.0).abs() < 1e-12);
+        let side = [FaceInfo { normal: [0.0, 1.0, 0.0], ..base_face(disk, [l, 0.0, 0.0], l) }];
+        assert_eq!(base_coverage(&side, l, r, 1e-4 * l), 0.0);
         assert_eq!(applicability(&geom(r), Some(base_coverage(&full, l, r, 1e-4 * l))), Applicability::Applicable);
         let ring = [base_face(0.6 * disk, [l, 0.0, 0.0], l)];
         match applicability(&geom(r), Some(base_coverage(&ring, l, r, 1e-4 * l))) {

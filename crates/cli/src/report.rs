@@ -780,7 +780,7 @@ fn provenance_rows(a: &Value) -> Vec<(&'static str, String)> {
                         .filter_map(|e| {
                             let w = e.get("wake_refinement")?;
                             let what = match (get_str(w, "status")?, get(w, "cap")) {
-                                ("applied", Some(cap)) => format!("target size at most {:.3} mm", cap * 1e3),
+                                ("applied", Some(cap)) => format!("target size at most {:.3} mm (tetrahedra about 1.27 times the target)", cap * 1e3),
                                 (s, _) => s.replace('_', " "),
                             };
                             Some(format!("Mach {} {what}", get(e, "mach")?))
@@ -2091,7 +2091,7 @@ mod tests {
             "CFD base: unqualified cross-check",
             "Mach 1.293: 0.6283 against the model 0.2513 (+150.0 %); converged pass, wake_refined fail, love_band fail, grid_sensitivity not_evaluated",
             "CFD near-wake refinement",
-            "Mach 1 target size at most 1.421 mm",
+            "Mach 1 target size at most 1.421 mm (tetrahedra about 1.27 times the target)",
         ] {
             assert!(r.html.contains(needle), "missing {needle}");
         }

@@ -776,28 +776,44 @@ fn cfd_provenance(
     }
 }
 
+/// The model base drag of the faces the base marker holds at `mach` (power off, angle of attack 0): the base drag of the
+/// component build-up, and the base drag of the fin trailing-edge faces that lie flush with the base plane. On the CAD B-rep and
+/// the STL (`fin_edges_in_cfd`) those are the real trailing-edge faces ([`forces::fin_te_base_increment`]); on the rebuilt
+/// geometry they are the blunted trailing-edge faces of the lens fins ([`forces::rebuilt_lens_edge_fraction`] of the fin
+/// thickness wide), which the base marker holds when the rebuilt fin ends at the base plane at the root and at the tip (as
+/// `mesh_gmsh.py` builds it). Both use the square trailing-edge base drag of the model ([`aero::AeroModel::fin_te_cd`]).
+fn marker_model_base(model: &aero::AeroModel, geom: &Geometry, mach: f64, fin_edges_in_cfd: bool) -> f64 {
+    let base = model.cd0(mach, false).base;
+    if fin_edges_in_cfd {
+        return base + forces::fin_te_base_increment(model, mach, true);
+    }
+    let tol = 1e-4 * geom.length;
+    let flush = |f: &mesh::FinParams| (f.x_te - geom.length).abs() <= tol && (f.x_le + f.sweep + f.tip_chord - geom.length).abs() <= tol;
+    match mesh::cad_description(geom).1.filter(flush) {
+        Some(f) => base + model.fin_te_cd(mach, forces::rebuilt_lens_edge_fraction() * f.thickness),
+        None => base,
+    }
+}
+
 /// The record of the base drag of a RANS table ([`base_check`]): the label for `base_from_cfd` (the table takes the base from
-/// CFD), and per solved Mach number the CFD base force of the case at angle of attack 0 against the model base (the base drag
-/// of the component build-up and the base drag of flush fin trailing edges, the faces the base marker holds) with the gates.
+/// CFD), and per solved Mach number the CFD base force of the case at angle of attack 0 against the model base of the faces
+/// the base marker holds ([`marker_model_base`]) with the gates.
 fn base_record(
     results: &[runner::CaseOutcome],
     meshes: &[MachMesh],
     model: &aero::AeroModel,
     geom: &Geometry,
     work: &Path,
-    base_from_cfd: bool,
+    cfd_cause: Option<&str>,
     fin_edges_in_cfd: bool,
 ) -> aero::quality::BaseProvenance {
     let wake_of = |mach: f64| meshes.iter().find(|m| m.mach == mach).and_then(|m| m.stats.wake_refinement.clone());
     let facts = base_check::facts(results, &wake_of, work, geom.length, geom.base_radius, geom.boattail.is_some());
     let per_mach = facts
         .iter()
-        .map(|f| {
-            let model_base = model.cd0(f.mach, false).base + forces::fin_te_base_increment(model, f.mach, fin_edges_in_cfd);
-            base_check::crosscheck(f, model_base, base_check::cfd_base_at(results, f.mach))
-        })
+        .map(|f| base_check::crosscheck(f, marker_model_base(model, geom, f.mach, fin_edges_in_cfd), base_check::cfd_base_at(results, f.mach)))
         .collect();
-    base_check::provenance(base_from_cfd, per_mach)
+    base_check::provenance(cfd_cause, per_mach)
 }
 
 /// Builds the aerodynamic table with SU2: surface, mesh, case runner, table fill.
@@ -969,10 +985,10 @@ pub fn build_table_with_progress(
         report.step = serde_json::to_value(info).ok();
     }
     if cfd.model == FlowModel::Rans {
-        let base = base_record(&results, &report.mach_meshes, &model, geom, &work, base_from_cfd, cfd.surface_is_user_shape());
-        if cfd.base_from_cfd() {
-            report.warnings.extend(base_check::cfd_base_warning(&base));
-        }
+        let cause = if cfd.base_from_cfd() { Some(base_check::CAUSE_CONFIGURED) } else { markers_missing.then_some(base_check::CAUSE_MARKERS_MISSING) };
+        let base = base_record(&results, &report.mach_meshes, &model, geom, &work, cause, cfd.surface_is_user_shape());
+        // The record decides: the CFD base by `rans_base = "cfd"` or by a history without the per-marker columns (IY-F505).
+        report.warnings.extend(base_check::cfd_base_warning(&base));
         report.base_crosscheck = Some(base);
         report.axial_breakdown = axial_breakdown(&results, &model, cfd.surface_is_user_shape());
         if report.axial_breakdown.iter().any(|e| e.cfd_wall_ca.is_some()) && markers_missing {
@@ -1197,6 +1213,34 @@ mod tests {
     }
 
     #[test]
+    fn the_model_side_of_the_cross_check_holds_the_trailing_edge_faces_the_base_marker_holds() {
+        let mut geom = extract(&SampleRocket::default().mesh(), &ExtractOptions::default()).unwrap();
+        let base_only = |g: &Geometry, mach: f64| aero::AeroModel::new(g.clone(), AeroOptions::default()).cd0(mach, false).base;
+        // Fins ending ahead of the base: the base drag alone, on every surface.
+        let f = geom.fins.clone().unwrap();
+        geom.fins = Some(geom::FinSet { x_le_root: geom.length - f.root_chord - 0.05, ..f.clone() });
+        let model = aero::AeroModel::new(geom.clone(), AeroOptions::default());
+        for user_shape in [false, true] {
+            assert_eq!(marker_model_base(&model, &geom, 2.0, user_shape), base_only(&geom, 2.0));
+        }
+        // Fins flush with the base at the root and the tip.
+        geom.fins = Some(geom::FinSet { x_le_root: geom.length - f.root_chord, sweep: f.root_chord - f.tip_chord, ..f.clone() });
+        let model = aero::AeroModel::new(geom.clone(), AeroOptions::default());
+        let fl = geom.fins.as_ref().unwrap();
+        // The CAD B-rep and the STL: the real trailing-edge faces (the term the table adds with the model base).
+        let step = marker_model_base(&model, &geom, 2.0, true);
+        assert!((step - base_only(&geom, 2.0) - forces::fin_te_base_increment(&model, 2.0, true)).abs() < 1e-15);
+        // The rebuilt geometry: the blunted trailing-edge faces of the lens fins, 4 e (1 - e) of the thickness wide.
+        let cad = marker_model_base(&model, &geom, 2.0, false);
+        let want = aero::model::base_cd(2.0) * fl.count as f64 * fl.span * forces::rebuilt_lens_edge_fraction() * fl.thickness / geom.ref_area;
+        assert!(want > 0.0 && (cad - base_only(&geom, 2.0) - want).abs() < 1e-15, "{cad} {want}");
+        // A tip trailing edge ahead of the base: the rebuilt trailing-edge face is slanted and lies in the wall marker.
+        geom.fins = Some(geom::FinSet { sweep: f.root_chord - f.tip_chord - 0.01, ..fl.clone() });
+        let model = aero::AeroModel::new(geom.clone(), AeroOptions::default());
+        assert_eq!(marker_model_base(&model, &geom, 2.0, false), base_only(&geom, 2.0));
+    }
+
+    #[test]
     fn a_rans_table_records_the_cfd_base_against_the_model_base_with_or_without_the_wake_box() {
         let geom = extract(&SampleRocket::default().mesh(), &ExtractOptions::default()).unwrap();
         let model = aero::AeroModel::new(geom.clone(), AeroOptions::default());
@@ -1260,7 +1304,7 @@ mod tests {
         let b = wake_box::WakeBox { x0: l, x1: l + 0.1, radius: 0.1, cap: 0.004, grow: 0.2, h_ref: 0.006 };
         // Without the option (no record of the box): the model base with the CFD base as the cross-check value.
         let plain = [mm(2.0, None), mm(3.0, None)];
-        let r = base_record(&results, &plain, &model, &geom, &work, false, false);
+        let r = base_record(&results, &plain, &model, &geom, &work, None, false);
         assert_eq!((r.source.as_str(), r.label.as_str()), ("model", aero::quality::BASE_LABEL_MODEL));
         assert_eq!(r.per_mach.iter().map(|m| m.mach).collect::<Vec<_>>(), [2.0, 3.0], "the roll case is no Mach number of its own");
         let m2 = &r.per_mach[0];
@@ -1276,7 +1320,7 @@ mod tests {
         assert_eq!(v(m3)[..3], ["converged fail", "wake_refined fail", "love_band not_evaluated"]);
         // With the box on the mesh of M 2 and the CFD base as the base drag of the table.
         let boxed = [mm(2.0, Some(wake_box::WakeRecord::applied(&b))), mm(3.0, Some(wake_box::WakeRecord::not_applicable("x")))];
-        let r = base_record(&results, &boxed, &model, &geom, &work, true, false);
+        let r = base_record(&results, &boxed, &model, &geom, &work, Some(base_check::CAUSE_CONFIGURED), false);
         assert_eq!((r.source.as_str(), r.label.as_str()), ("cfd", aero::quality::BASE_LABEL_CFD));
         assert_eq!((r.per_mach[0].wake_refinement.as_str(), r.per_mach[1].wake_refinement.as_str()), ("applied", "not_applicable"));
         assert_eq!(v(&r.per_mach[0])[1], "wake_refined pass");

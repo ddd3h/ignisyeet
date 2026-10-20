@@ -64,7 +64,8 @@ pub struct Band {
 }
 
 /// The band at `mach`, linear in Mach between the rows of [`LOVE_BAND`] and held at the first and last row out to
-/// [`LOVE_MACH_RANGE`]; `None` outside that range.
+/// [`LOVE_MACH_RANGE`]; `None` outside that range. The band is flagged as an extrapolation wherever it depends on an
+/// extrapolated row: above the last row of the finned-body curve (Mach 2.718), and where it holds an end row.
 pub fn love_band(mach: f64) -> Option<Band> {
     if !(LOVE_MACH_RANGE.0..=LOVE_MACH_RANGE.1).contains(&mach) {
         return None;
@@ -79,7 +80,8 @@ pub fn love_band(mach: f64) -> Option<Band> {
     let k = LOVE_BAND.windows(2).position(|w| mach <= w[1].0).unwrap_or(LOVE_BAND.len() - 2);
     let (a, b) = (LOVE_BAND[k], LOVE_BAND[k + 1]);
     let s = (mach - a.0) / (b.0 - a.0);
-    Some(Band { lo: a.1 + s * (b.1 - a.1), hi: a.2 + s * (b.2 - a.2), extrapolated: mach > LOVE_FINNED_MACH_MAX })
+    let extrapolated = (s > 0.0 && b.3) || (s < 1.0 && a.3);
+    Some(Band { lo: a.1 + s * (b.1 - a.1), hi: a.2 + s * (b.2 - a.2), extrapolated })
 }
 
 /// Mean absolute pressure coefficient on the base disk of SU2's legacy-VTK surface file `text`: the area mean of
@@ -185,31 +187,26 @@ impl WakeState {
     }
 }
 
-/// The convergence of one case at angle of attack 0: its directory, its class (`convergence.status`), whether it is kept
-/// as converged (`status` of `cfd_cases.csv`) and its RANS verdict.
+/// The convergence of one case at angle of attack 0 as `cfd_cases.csv` writes it: its directory, its class (`convergence`),
+/// its `status` (`converged`, `unconverged`, `accepted`, `failed`) and its RANS verdict (`rans_verdict`, empty for a case
+/// without a result).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CaseState {
     pub case: String,
     pub class: Status,
-    pub converged: bool,
+    pub status: &'static str,
     pub verdict: &'static str,
 }
 
 impl CaseState {
     pub fn of(o: &CaseOutcome) -> Self {
         let r = o.result.as_ref();
-        let verdict = match r {
-            None => "failed",
-            Some(r) if r.stalled => "stalled",
-            Some(r) if r.limit_cycle => "limit_cycle",
-            Some(r) if !r.converged => "not_converged",
-            Some(_) => "converged",
-        };
-        CaseState { case: o.spec.dir_name(), class: o.convergence().status, converged: r.is_some_and(|r| r.converged), verdict }
+        CaseState { case: o.spec.dir_name(), class: o.convergence().status, status: crate::runner::csv_status(r), verdict: crate::runner::rans_verdict_name(r) }
     }
 
+    /// Converged by all three.
     fn ok(&self) -> bool {
-        self.class == Status::Converged && self.converged && self.verdict == "converged"
+        self.class == Status::Converged && self.status == "converged" && self.verdict == "converged"
     }
 }
 
@@ -237,16 +234,7 @@ pub fn gates(f: &MachFacts) -> (Vec<BaseGate>, Option<Band>) {
         .cases
         .iter()
         .filter(|c| !c.ok())
-        .map(|c| {
-            let status = if c.verdict == "failed" {
-                "failed"
-            } else if c.converged {
-                "converged"
-            } else {
-                "unconverged"
-            };
-            format!("{}: class {}, status {status}, rans_verdict {}", c.case, c.class.name(), c.verdict)
-        })
+        .map(|c| format!("{}: class {}, status {}, rans_verdict {}", c.case, c.class.name(), c.status, if c.verdict.is_empty() { "-" } else { c.verdict }))
         .collect();
     g.push(if f.cases.is_empty() {
         gate("converged", "not_evaluated", "no case at angle of attack 0")
@@ -305,12 +293,20 @@ pub fn crosscheck(facts: &MachFacts, model_base: f64, cfd_base: Option<f64>) -> 
     }
 }
 
-/// The record of a RANS table: `base_from_cfd` says whether the base drag of the table is the CFD base force.
-pub fn provenance(base_from_cfd: bool, per_mach: Vec<BaseCrossCheck>) -> BaseProvenance {
+/// Why the base drag of a table is the CFD base force: `rans_base = "cfd"` ...
+pub const CAUSE_CONFIGURED: &str = "rans_base = \"cfd\"";
+/// ... or a history without the per-marker `CFx` columns, whose axial force is the monitored total with the base (IY-F505).
+pub const CAUSE_MARKERS_MISSING: &str = "the history has no per-marker CFx columns, so the axial force is the monitored total with the base, IY-F505";
+
+/// The record of a RANS table: `cfd_cause` is why the base drag of the table is the CFD base force ([`CAUSE_CONFIGURED`],
+/// [`CAUSE_MARKERS_MISSING`]); `None`: the model base.
+pub fn provenance(cfd_cause: Option<&str>, per_mach: Vec<BaseCrossCheck>) -> BaseProvenance {
+    let cfd = cfd_cause.is_some();
     BaseProvenance {
-        source: if base_from_cfd { "cfd" } else { "model" }.into(),
-        label: if base_from_cfd { BASE_LABEL_CFD } else { BASE_LABEL_MODEL }.into(),
+        source: if cfd { "cfd" } else { "model" }.into(),
+        label: if cfd { BASE_LABEL_CFD } else { BASE_LABEL_MODEL }.into(),
         crosscheck_label: BASE_LABEL_CFD.into(),
+        cause: cfd_cause.map(str::to_string),
         per_mach,
     }
 }
@@ -369,9 +365,10 @@ pub fn cfd_base_warning(p: &BaseProvenance) -> Option<String> {
     }
     let gates = if each.is_empty() { String::new() } else { format!("; {}", each.join("; ")) };
     Some(format!(
-        "[IY-F548] the base drag of the table is the CFD base force (rans_base = \"cfd\"), \"{BASE_LABEL_CFD}\": a single run does not evaluate the grid \
-         and closure sensitivity of the base force (grid_sensitivity and closure_sensitivity are not evaluated at any Mach number){gates}; the model \
-         base (rans_base = \"model\", the default) is the base drag the flight model is built on"
+        "[IY-F548] the base drag of the table is the CFD base force ({}), \"{BASE_LABEL_CFD}\": a single run does not evaluate the grid and closure \
+         sensitivity of the base force (grid_sensitivity and closure_sensitivity are not evaluated at any Mach number){gates}; the model base \
+         (rans_base = \"model\", the default) is the base drag the flight model is built on",
+        p.cause.as_deref().unwrap_or(CAUSE_CONFIGURED)
     ))
 }
 
@@ -400,14 +397,17 @@ mod tests {
         for (m, lo, hi, ext) in LOVE_BAND {
             let b = love_band(m).unwrap();
             assert!((b.lo - lo).abs() < 1e-12 && (b.hi - hi).abs() < 1e-12, "{m}");
-            assert_eq!(b.extrapolated, ext || m > LOVE_FINNED_MACH_MAX, "{m}");
+            assert_eq!(b.extrapolated, ext, "{m}");
+            assert_eq!(ext, m > LOVE_FINNED_MACH_MAX, "{m}: the rows above the end of the finned-body curve are the extrapolated ones");
         }
         // Linear between the rows: M 2.0 between 1.832 and 2.375.
         let b = love_band(2.0).unwrap();
         let s = (2.0 - 1.832) / (2.375 - 1.832);
         assert!((b.lo - (0.145 + s * (0.1175 - 0.145))).abs() < 1e-12 && (b.hi - (0.240 + s * (0.158 - 0.240))).abs() < 1e-12 && !b.extrapolated);
-        // Above Mach 3.0 the upper edge is an extrapolation, also between two rows.
-        assert!(!love_band(2.9).unwrap().extrapolated && love_band(3.05).unwrap().extrapolated);
+        // Above the last row of the finned-body curve (Mach 2.718) the band leans on an extrapolated row: flagged between the
+        // rows as well, also below Mach 3.0.
+        assert!(!love_band(2.7).unwrap().extrapolated && !love_band(2.718).unwrap().extrapolated);
+        assert!(love_band(2.72).unwrap().extrapolated && love_band(2.9).unwrap().extrapolated && love_band(3.05).unwrap().extrapolated);
         // Held to the range of the data, flagged; outside it, no band.
         assert_eq!(love_band(1.0), Some(Band { lo: 0.156, hi: 0.332, extrapolated: true }));
         assert_eq!(love_band(4.5), Some(Band { lo: 0.050, hi: 0.079, extrapolated: true }));
@@ -468,7 +468,7 @@ mod tests {
     }
 
     fn converged(case: &str) -> CaseState {
-        CaseState { case: case.into(), class: Status::Converged, converged: true, verdict: "converged" }
+        CaseState { case: case.into(), class: Status::Converged, status: "converged", verdict: "converged" }
     }
 
     fn passing(mach: f64) -> MachFacts {
@@ -488,15 +488,23 @@ mod tests {
         );
         // converged: a stalled case, an unfinished one, a failed one, a classification that disagrees with the verdict.
         for bad in [
-            CaseState { case: "m2.375_a00.00".into(), class: Status::Stalled, converged: false, verdict: "stalled" },
-            CaseState { case: "m2.375_a00.00".into(), class: Status::Unfinished, converged: false, verdict: "not_converged" },
-            CaseState { case: "m2.375_a00.00".into(), class: Status::Diverged, converged: false, verdict: "failed" },
-            CaseState { case: "m2.375_a00.00".into(), class: Status::Converged, converged: false, verdict: "stalled" },
+            CaseState { case: "m2.375_a00.00".into(), class: Status::Stalled, status: "unconverged", verdict: "stalled" },
+            CaseState { case: "m2.375_a00.00".into(), class: Status::Unfinished, status: "accepted", verdict: "not_converged" },
+            CaseState { case: "m2.375_a00.00".into(), class: Status::Diverged, status: "failed", verdict: "" },
+            CaseState { case: "m2.375_a00.00".into(), class: Status::Converged, status: "unconverged", verdict: "stalled" },
+            // The class alone: kept as converged with a converged verdict, but classified unfinished or stalled.
+            CaseState { case: "m2.375_a00.00".into(), class: Status::Unfinished, status: "converged", verdict: "converged" },
+            CaseState { case: "m2.375_a00.00".into(), class: Status::Stalled, status: "converged", verdict: "converged" },
+            // The status alone, and the verdict alone.
+            CaseState { case: "m2.375_a00.00".into(), class: Status::Converged, status: "accepted", verdict: "converged" },
+            CaseState { case: "m2.375_a00.00".into(), class: Status::Converged, status: "converged", verdict: "limit_cycle" },
         ] {
             let f = MachFacts { cases: vec![converged("m2.375_a00.00_b02.00"), bad.clone()], ..ok.clone() };
             let (g, _) = gates(&f);
             assert_eq!(verdicts(&f)[0], "converged fail", "{bad:?}");
-            assert!(g[0].detail.as_ref().unwrap().contains(&format!("rans_verdict {}", bad.verdict)) && !g[0].detail.as_ref().unwrap().contains("b02"));
+            let d = g[0].detail.as_ref().unwrap();
+            let verdict = if bad.verdict.is_empty() { "-" } else { bad.verdict };
+            assert!(d.contains(&format!("class {}, status {}, rans_verdict {verdict}", bad.class.name(), bad.status)) && !d.contains("b02"), "{d}");
             assert_eq!(verdicts(&f)[1..3], verdicts(&ok)[1..3]);
         }
         assert_eq!(verdicts(&MachFacts { cases: vec![], ..ok.clone() })[0], "converged not_evaluated");
@@ -532,19 +540,25 @@ mod tests {
         let none = crosscheck(&MachFacts { mach: 3.147, disk_cp: Err("x".into()), ..passing(3.147) }, 0.1, None);
         assert!(none.relative_difference.is_none() && none.disk_cp.is_none());
         // The model base: the default label, the CFD base as the cross-check value, no warning.
-        let m = provenance(false, vec![b.clone(), a.clone()]);
+        let m = provenance(None, vec![b.clone(), a.clone()]);
         assert_eq!((m.source.as_str(), m.label.as_str(), m.crosscheck_label.as_str()), ("model", BASE_LABEL_MODEL, BASE_LABEL_CFD));
         assert!(cfd_base_warning(&m).is_none());
         assert!(
             summary(&m).starts_with("model base (default); CFD base: unqualified cross-check (cross-check against the model base): M 1.293 0.6280 (+151.2 %)")
         );
         // The CFD base: unqualified, with the warning naming the Mach numbers where a gate fails or is not evaluated.
-        let c = provenance(true, vec![b, a, none]);
+        let c = provenance(Some(CAUSE_CONFIGURED), vec![b.clone(), a.clone(), none]);
         assert_eq!((c.source.as_str(), c.label.as_str()), ("cfd", BASE_LABEL_CFD));
         let w = cfd_base_warning(&c).unwrap();
         assert!(w.starts_with("[IY-F548] ") && w.contains("unqualified cross-check") && w.contains("M 1.293: wake_refined fails, love_band fails"), "{w}");
         assert!(w.contains("M 3.147: love_band not evaluated") && !w.contains("M 2.375:"), "{w}");
         assert!(summary(&c).contains("M 3.147 n/a"));
+        // The CFD base of a history without the per-marker columns (the configuration may say "model"): the warning comes from
+        // the record and names that cause, not rans_base = "cfd".
+        let missing = provenance(Some(CAUSE_MARKERS_MISSING), vec![b, a]);
+        let w = cfd_base_warning(&missing).unwrap();
+        assert!(w.starts_with("[IY-F548] ") && w.contains("IY-F505") && !w.contains("(rans_base = \"cfd\")"), "{w}");
+        assert!(cfd_base_warning(&c).unwrap().contains("(rans_base = \"cfd\")"));
         let j = serde_json::to_value(&c).unwrap();
         assert_eq!(j["per_mach"][0]["gates"].as_array().unwrap().len(), 5);
         assert_eq!(serde_json::from_value::<BaseProvenance>(j).unwrap(), c);

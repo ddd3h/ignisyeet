@@ -582,6 +582,46 @@ fn levels_with_and_without_the_fin_tip_refinement_are_refused_as_different_probl
     assert_eq!(o.status.code(), Some(0), "{}", text(&o).0);
 }
 
+/// Sets the near-wake record of the mesh of M 2 of a level in the report (`mach_meshes`); `None` removes it.
+fn set_wake_status(dir: &Path, status: Option<&str>) {
+    edit_json(&dir.join("cfd_report.json"), |r| {
+        let stats = &mut r["mach_meshes"][0]["stats"];
+        match status {
+            Some(s) => stats["wake_refinement"] = json!({"status": s, "cap": 0.0014}),
+            None => {
+                stats.as_object_mut().unwrap().remove("wake_refinement");
+            }
+        }
+    });
+}
+
+#[test]
+fn levels_with_and_without_the_near_wake_box_are_refused_as_different_problems() {
+    let td = TempDir::new("gci_wake");
+    let dirs = family(&td, |_, s| s.per_mach = true);
+    let paths: Vec<&Path> = dirs.iter().map(|d| d.as_path()).collect();
+    // The box on every level: one problem.
+    for d in &dirs {
+        set_wake_status(d, Some("applied"));
+    }
+    let o = run_with(&paths, &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o).0);
+    // The box on two levels: refused (G2), with the warning naming the Mach number.
+    set_wake_status(&dirs[1], None);
+    let o = run_with(&paths, &[]);
+    let (out, err) = text(&o);
+    assert_eq!(o.status.code(), Some(3), "{out}\n{err}");
+    assert!(out.contains("not computed: G2 same_problem (different_problem)"), "{out}");
+    assert!(format!("{out}{err}").contains("[IY-F549]") && format!("{out}{err}").contains("M 2:"), "{out}\n{err}");
+    // `not_applicable` is a mesh without the box: still refused against the refined levels; on every level it agrees.
+    set_wake_status(&dirs[1], Some("not_applicable"));
+    assert_eq!(run_with(&paths, &[]).status.code(), Some(3));
+    for d in &dirs {
+        set_wake_status(d, Some("not_applicable"));
+    }
+    assert_eq!(run_with(&paths, &[]).status.code(), Some(0));
+}
+
 #[test]
 fn a_mesh_of_one_mach_number_that_is_not_similar_fails_g3_for_that_mach_number() {
     let td = TempDir::new("gci_permach_bad");

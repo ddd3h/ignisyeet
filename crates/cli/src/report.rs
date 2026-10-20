@@ -771,6 +771,58 @@ fn provenance_rows(a: &Value) -> Vec<(&'static str, String)> {
             if !per_mach.is_empty() {
                 rows.push(("CFD meshes by Mach number", t(per_mach.join(", "))));
             }
+            // The near-wake box of each mesh, when the configuration asked for it.
+            let wake: Vec<String> = m
+                .get("per_mach")
+                .and_then(Value::as_array)
+                .map(|v| {
+                    v.iter()
+                        .filter_map(|e| {
+                            let w = e.get("wake_refinement")?;
+                            let what = match (get_str(w, "status")?, get(w, "cap")) {
+                                ("applied", Some(cap)) => format!("target size at most {:.3} mm (tetrahedra about 1.27 times the target)", cap * 1e3),
+                                (s, _) => s.replace('_', " "),
+                            };
+                            Some(format!("Mach {} {what}", get(e, "mach")?))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !wake.is_empty() {
+                rows.push(("CFD near-wake refinement", t(wake.join(", "))));
+            }
+        }
+        // RANS: the label of the base drag and the CFD base force of the same table against the model base.
+        if let Some(b) = c.get("base").filter(|b| b.is_object()) {
+            let label = get_str(b, "label").unwrap_or("?");
+            let cell = if get_str(b, "source") == Some("cfd") { format!("<span class=\"bad\">{}</span>", t(label)) } else { t(label) };
+            rows.push(("Base drag", cell));
+            let each: Vec<String> = b
+                .get("per_mach")
+                .and_then(Value::as_array)
+                .map(|v| {
+                    v.iter()
+                        .filter_map(|e| {
+                            let mach = get(e, "mach")?;
+                            let value = match (get(e, "cfd_base"), get(e, "model_base"), get(e, "relative_difference")) {
+                                (Some(c), Some(m), Some(d)) => format!("{c:.4} against the model {m:.4} ({:+.1} %)", 100.0 * d),
+                                (Some(c), _, _) => format!("{c:.4}"),
+                                _ => "n/a".to_string(),
+                            };
+                            let gates: Vec<String> = e
+                                .get("gates")
+                                .and_then(Value::as_array)
+                                .map(|g| g.iter().filter_map(|g| Some(format!("{} {}", get_str(g, "name")?, get_str(g, "verdict")?))).collect())
+                                .unwrap_or_default();
+                            Some(format!("Mach {mach}: {value}; {}", gates.join(", ")))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !each.is_empty() {
+                let head = get_str(b, "crosscheck_label").unwrap_or("CFD base");
+                rows.push(("CFD base cross-check", format!("{}<br>{}", t(head), each.iter().map(t).collect::<Vec<_>>().join("<br>"))));
+            }
         }
         if let Some(n) = c.get("cases").filter(|n| n.is_object()) {
             let count = |k: &str| get(n, k).unwrap_or(0.0) as u64;
@@ -2005,6 +2057,48 @@ mod tests {
         );
         // Without an aero_quality object in the results there is no notice.
         assert!(!r.html.contains("Aerodynamics of doubtful quality"));
+        // An Euler table has no base record and no near-wake row.
+        assert!(!r.html.contains("Base drag") && !r.html.contains("CFD near-wake refinement"));
+    }
+
+    #[test]
+    fn the_report_shows_the_label_of_the_base_drag_and_the_cfd_base_cross_check_of_a_rans_table() {
+        let d = TempDir::new("report_base");
+        write_full(&d);
+        let gates = r#"[{"name":"converged","verdict":"pass"},{"name":"wake_refined","verdict":"fail"},{"name":"love_band","verdict":"fail"},
+                        {"name":"grid_sensitivity","verdict":"not_evaluated"},{"name":"closure_sensitivity","verdict":"not_evaluated"}]"#;
+        let base = |source: &str, label: &str| {
+            format!(
+                r#","base":{{"source":"{source}","label":"{label}","crosscheck_label":"CFD base: unqualified cross-check",
+                   "per_mach":[{{"mach":1.293,"model_base":0.2513,"cfd_base":0.6283,"relative_difference":1.5002,"wake_refinement":"not_requested","gates":{gates}}}]}}"#
+            )
+        };
+        let side = |source: &str, label: &str| {
+            cfd_sidecar()
+                .replace(r#""model":"euler","turbulence_model":null"#, r#""model":"rans","turbulence_model":"Spalart-Allmaras (SA-neg, FT2)""#)
+                .replace(
+                    r#"{"mach":1,"mesh_hash":"a1","cells":1265515,"nodes":533985}"#,
+                    r#"{"mach":1,"mesh_hash":"a1","cells":1265515,"nodes":533985,"wake_refinement":{"status":"applied","cap":0.001421}}"#,
+                )
+                .replace(r#""unknown":1}}}"#, &format!(r#""unknown":1}}{}}}}}"#, base(source, label)))
+        };
+        std::fs::write(d.join("aero_table.json"), side("model", "model base (default)")).unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        for needle in [
+            "Base drag",
+            "model base (default)",
+            "CFD base cross-check",
+            "CFD base: unqualified cross-check",
+            "Mach 1.293: 0.6283 against the model 0.2513 (+150.0 %); converged pass, wake_refined fail, love_band fail, grid_sensitivity not_evaluated",
+            "CFD near-wake refinement",
+            "Mach 1 target size at most 1.421 mm (tetrahedra about 1.27 times the target)",
+        ] {
+            assert!(r.html.contains(needle), "missing {needle}");
+        }
+        // The CFD base as the base drag of the table is marked.
+        std::fs::write(d.join("aero_table.json"), side("cfd", "CFD base: unqualified cross-check")).unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        assert!(r.html.contains("<span class=\"bad\">CFD base: unqualified cross-check</span>"));
     }
 
     #[test]

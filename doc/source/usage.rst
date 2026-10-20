@@ -735,6 +735,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
      - 引き出しが使った係数表のノードの由来と収束の状態の集計（:ref:`sec-aero-quality`）。
        ``known``\ （表に品質の記録があるか。``false`` のときは ``known``、``method``、``provenance`` と、``null`` の ``nodes_converged`` と ``within_mach_range`` だけを持つ）、
        ``method``\ （``aero.method``）、``provenance`` と ``computed_hull``\ （付随ファイルの記録）、
+       RANS の表では ``base``\ （底面抗力の出どころ ``source``、そのラベル ``label``、CFD の底面の力のラベル ``crosscheck_label``。:ref:`sec-cfd-base-check`。記録のない表では入らない）、
        数えた引き出しの回数 ``lookups``、由来ごとの回数 ``by_origin``\ （``model`` ``computed`` ``interpolated`` ``empirical`` ``extrapolated``）、
        収束の状態ごとの回数 ``by_status``\ （``none``\ （CFD のケースに依存しない）と、``converged`` ``unfinished`` ``stalled`` ``limit_cycle`` ``diverged`` ``unknown``）、
        全引き出しの Mach 数の範囲と最大の迎角 ``extent``\ （``mach`` に最小と最大、``alpha_deg_max``）を持つ。

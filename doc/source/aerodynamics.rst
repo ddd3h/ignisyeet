@@ -573,6 +573,7 @@ CFD の表は、これに加えて次を記録する。
 * 解法とそのバージョン（SU2）、流れのモデル（Euler または RANS）、乱流モデル、CFD の壁面（``panel_mesh``、``stl``、``step``）。
 * メッシュの要素数と節点数、壁面の要素寸法 ``wall_size``、``aero.cfd.size_factor``。RANS は Mach 数ごとにメッシュが違うので、全 Mach 数のメッシュの要素数と節点数も書く。
 * ケースの数と、収束の状態ごとの件数（``converged``、``unfinished``、``stalled``、``limit_cycle``、``diverged``、``unknown``。:ref:`sec-cfd-int-classification`）。結果が得られなかったケースの数も書く。
+* RANS の表は、底面抗力の出どころとラベル（``model base (default)`` または ``CFD base: unqualified cross-check``）と、Mach 数ごとの CFD の底面の力とモデルの底面抗力の相互比較を書く（:ref:`sec-cfd-base-check`）。ラベルは飛翔と落下分散の ``aero_quality`` の ``base`` に写り、CFD の底面の力を底面抗力にした表では :ref:`IY-O553 <IY-O553>` が出る。
 
 外部の表（``aero.method = "table"``）に、これらの記録がなければ、出所も品質も不明として扱う。
 手法、収束、範囲について何も仮定せず、品質についての報告も終了条件もない。

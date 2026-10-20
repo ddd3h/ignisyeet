@@ -414,3 +414,5 @@ v0.5.0
 
 * RANS で CAD のモデル（``surface = "step"``）を解くとき、フィンの翼端の面の縁を ``wall_size`` の 0.14/1.5 倍に細かくするようにした（``aero.cfd.tip_refinement``、書かなければ有効）。できたメッシュが品質の条件を満たさないときは細かくしないメッシュを使い、:ref:`IY-F516 <IY-F516>` を出す。
   Basic Finner ではセル数が約 7 割増え、法線力が 0.3〜4 % 変わる。``tip_refinement = false`` で細かくしないメッシュになる（:ref:`sec-cfd-tip-edges`）。
+* RANS の係数表は、底面抗力の出どころとラベル（``model base (default)`` または ``CFD base: unqualified cross-check``）と、Mach 数ごとの CFD の底面の力とモデルの底面抗力の相互比較を、1 回の計算で確かめる条件とともに記録するようにした。底面抗力の既定はモデルの値のままである。
+  ``rans_base = "cfd"`` の表では :ref:`IY-F548 <IY-F548>`、その表を使う飛翔では :ref:`IY-O553 <IY-O553>` を出す。近い後流を細かくする ``aero.cfd.wake_refinement`` を加えた（既定は ``false``\ 。:ref:`sec-cfd-base-check`、:ref:`sec-cfd-wake-box`）。

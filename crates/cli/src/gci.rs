@@ -377,6 +377,14 @@ fn read_level(dir: &Path) -> Result<Level> {
             (format!("{m}"), applied)
         })
         .collect();
+    // The near-wake box of the mesh of each Mach number (`wake_refinement` of its statistics), by the same rule.
+    let wake_refined: BTreeMap<String, bool> = per_mach
+        .values()
+        .map(|(m, list)| {
+            let applied = list.iter().any(|s| s.pointer("/wake_refinement/status").and_then(Value::as_str) == Some("applied"));
+            (format!("{m}"), applied)
+        })
+        .collect();
     let problem = ProblemFingerprint {
         family_hash: report.get("family_hash").and_then(Value::as_str).map(str::to_string),
         cases,
@@ -384,6 +392,7 @@ fn read_level(dir: &Path) -> Result<Level> {
         solver_settings,
         descriptors: descriptor_text(&report, sidecar.as_ref()),
         tip_refined,
+        wake_refined,
     };
     let info = LevelInfo { label: dir.display().to_string(), size_factor, cells, bands, mach_meshes, problem };
     Ok(Level { info, rows, workdir, report })

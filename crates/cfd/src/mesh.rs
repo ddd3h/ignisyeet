@@ -400,6 +400,9 @@ pub struct MeshParams {
     /// Prismatic boundary layer (RANS on the rebuilt geometry); `None` = tetrahedra only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bl: Option<BlParams>,
+    /// Near-wake box of the RANS mesh ([`crate::wake_box`]); `None` = the mesh without it (and `bl_layer.py` as it is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<crate::wake_box::WakeBox>,
 }
 
 /// Douglas-Peucker simplification of the profile with tolerance `tol` (end points kept).
@@ -522,16 +525,22 @@ impl MeshParams {
             profile,
             fins,
             bl: None,
+            wake: None,
         }
     }
 
     /// Parameters of the rebuilt geometry (`surface = "cad"`): [`MeshParams::new`] plus the prism layer for RANS
-    /// ([`bl_params`] with the freestream `atm` at `mach`), which is meshed as the half model (no `z_mirror`). Euler
-    /// ignores `mach`: its mesh serves every Mach number.
+    /// ([`bl_params`] with the freestream `atm` at `mach`), which is meshed as the half model (no `z_mirror`), and the
+    /// near-wake box when the options ask for it and the shape has a base plane ([`crate::wake_box`]). Euler ignores `mach`:
+    /// its mesh serves every Mach number.
     pub fn cad(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, mach: f64, dir: &Path, threads: usize) -> Self {
         let mut p = Self::new(opt, geom, dir, threads);
         if opt.model == FlowModel::Rans {
-            p.bl = Some(bl_params(opt, geom, atm, mach));
+            let bl = bl_params(opt, geom, atm, mach);
+            if opt.refines_wake() && crate::wake_box::applicability(geom, None) == crate::wake_box::Applicability::Applicable {
+                p.wake = Some(crate::wake_box::request(geom, &bl, p.wall_size, p.growth));
+            }
+            p.bl = Some(bl);
             p.z_mirror = false;
         }
         p
@@ -592,6 +601,10 @@ pub struct MeshStats {
     /// tip faces and curves, the attempts and the quality rule ([`crate::tip_edges::TipRecord`]). `None` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tip_refinement: Option<crate::tip_edges::TipRecord>,
+    /// RANS mesh of a configuration with `wake_refinement = true`: whether the mesh has the near-wake box, the box and the cap,
+    /// or why not ([`crate::wake_box::WakeRecord`]). `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_refinement: Option<crate::wake_box::WakeRecord>,
 }
 
 impl Default for MeshStats {
@@ -618,6 +631,7 @@ impl Default for MeshStats {
             quality_counts: None,
             analysis_error: None,
             tip_refinement: None,
+            wake_refinement: None,
         }
     }
 }
@@ -743,9 +757,27 @@ pub fn mesh_hash(params: &MeshParams) -> String {
     let json = serde_json::to_string(&q).unwrap_or_default();
     if q.kind == "stl" {
         hash_parts(&[json.as_bytes(), crate::stl_mesh::SCRIPT.as_bytes(), crate::stl_mesh::UNION_SCRIPT.as_bytes()])
+    } else if let Some(w) = q.wake.as_ref() {
+        // The near-wake box: the extended `bl_layer.py` and `wake_box.py`; without it the hash is that of the mesh without the key.
+        let bl = crate::wake_box::bl_layer_script(Some(w));
+        hash_parts(&[json.as_bytes(), SCRIPT.as_bytes(), WRITER.as_bytes(), bl.as_bytes(), crate::wake_box::SCRIPT.as_bytes()])
     } else {
         hash_parts(&[json.as_bytes(), SCRIPT.as_bytes(), WRITER.as_bytes(), BL_LAYER.as_bytes()])
     }
+}
+
+/// The record of the near-wake refinement of the RANS mesh of the parameters `wake` (the box the mesh was made with) for the
+/// options `opt` on the shape `geom` with the base coverage `coverage` of a CAD B-rep: `None` when the options do not ask for
+/// it, `applied` with the box, or `not_applicable` with the reason ([`crate::wake_box::applicability`]).
+pub fn wake_record(opt: &CfdOptions, geom: &Geometry, coverage: Option<f64>, wake: Option<&crate::wake_box::WakeBox>) -> Option<crate::wake_box::WakeRecord> {
+    if !opt.refines_wake() {
+        return None;
+    }
+    Some(match (wake, crate::wake_box::applicability(geom, coverage)) {
+        (Some(w), _) => crate::wake_box::WakeRecord::applied(w),
+        (None, crate::wake_box::Applicability::NotApplicable(why)) => crate::wake_box::WakeRecord::not_applicable(why),
+        (None, crate::wake_box::Applicability::Applicable) => crate::wake_box::WakeRecord::not_applicable("the mesh has no prism layer"),
+    })
 }
 
 /// Runs a python script with the gmsh interpreter in `dir` (`script params`), logging to `log`.
@@ -916,10 +948,15 @@ pub fn ensure_mesh(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, mach: f6
     let mach = (opt.model == FlowModel::Rans).then_some(mach);
     let su2 = dir.join("mesh.su2");
     let stamp_path = dir.join("mesh.json");
+    let wake = wake_record(opt, geom, None, params.wake.as_ref());
     if let Some(mut stats) = cached_stats(&dir, &hash) {
         if record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length) {
             std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
         }
+        if let Some(w) = &wake {
+            crate::wake_box::record_in_stats_file(Path::new(&params.stats_json), w);
+        }
+        stats.wake_refinement = wake;
         return Ok(MeshResult { mach, su2, hash, stats, cached: true, stl: None, step: None });
     }
     let _ = std::fs::remove_file(&stamp_path);
@@ -929,7 +966,7 @@ pub fn ensure_mesh(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, mach: f6
     }
     std::fs::write(dir.join("mesh_gmsh.py"), SCRIPT)?;
     std::fs::write(dir.join("su2_writer.py"), WRITER)?;
-    std::fs::write(dir.join("bl_layer.py"), BL_LAYER)?;
+    crate::wake_box::write_scripts(&dir, params.wake.as_ref())?;
     let _ = std::fs::remove_file(dir.join("params_retry.json"));
     std::fs::write(dir.join("params.json"), serde_json::to_string_pretty(&params)?)?;
     let py = tools.gmsh.path.clone().context("no python with gmsh")?;
@@ -951,6 +988,10 @@ pub fn ensure_mesh(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, mach: f6
     let mut stats: MeshStats = serde_json::from_str(&std::fs::read_to_string(&params.stats_json)?).context("bad mesh_stats.json")?;
     record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length);
     std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
+    if let Some(w) = &wake {
+        crate::wake_box::record_in_stats_file(Path::new(&params.stats_json), w);
+    }
+    stats.wake_refinement = wake;
     Ok(MeshResult { mach, su2, hash, stats, cached: false, stl: None, step: None })
 }
 
@@ -1625,6 +1666,42 @@ mod tests {
             assert!((sum / t - 1.0).abs() < 1e-9 && r > 1.0 && r < 2.0, "{h} {n} {t}: {r}");
         }
         assert_eq!(layer_ratio(1e-3, 3, 2e-3), 1.0);
+    }
+
+    #[test]
+    fn the_rebuilt_geometry_gets_the_wake_box_only_when_asked_for_and_applicable() {
+        let mut g = sample_geom();
+        g.base_radius = g.ref_radius;
+        let atm = AtmosphereModel::default().at(0.0);
+        let rans = CfdOptions::rans();
+        let plain = MeshParams::cad(&rans, &g, &atm, M, Path::new("/w"), 4);
+        // Without the key: no box, no key in params.json, and the hash of the scripts as they are.
+        assert!(plain.wake.is_none() && !serde_json::to_string(&plain).unwrap().contains("\"wake\""));
+        let mut q = plain.clone();
+        q.out_su2.clear();
+        q.stats_json.clear();
+        q.threads = 0;
+        let today = hash_parts(&[serde_json::to_string(&q).unwrap().as_bytes(), SCRIPT.as_bytes(), WRITER.as_bytes(), BL_LAYER.as_bytes()]);
+        assert_eq!(mesh_hash(&plain), today);
+        assert_eq!(wake_record(&rans, &g, None, None), None);
+        // With the key: the box of the layer of the Mach number, another hash, the applied record.
+        let on = CfdOptions { wake_refinement: true, ..rans.clone() };
+        let boxed = MeshParams::cad(&on, &g, &atm, M, Path::new("/w"), 4);
+        let w = boxed.wake.as_ref().unwrap();
+        assert_eq!(w, &crate::wake_box::request(&g, boxed.bl.as_ref().unwrap(), boxed.wall_size, boxed.growth));
+        assert_ne!(mesh_hash(&boxed), today);
+        assert_eq!(mesh_hash(&MeshParams { wake: None, ..boxed.clone() }), today);
+        assert!(wake_record(&on, &g, None, Some(w)).is_some_and(|r| r.is_applied()));
+        // A base below 60 % of the reference radius: no box, the parameters and the hash of the mesh without the key, the
+        // record says why.
+        let mut narrow = g.clone();
+        narrow.base_radius = 0.5 * g.ref_radius;
+        let n = MeshParams::cad(&on, &narrow, &atm, M, Path::new("/w"), 4);
+        assert!(n.wake.is_none() && mesh_hash(&n) == mesh_hash(&MeshParams::cad(&rans, &narrow, &atm, M, Path::new("/w"), 4)));
+        let r = wake_record(&on, &narrow, None, None).unwrap();
+        assert!(!r.is_applied() && r.reason.as_deref().is_some_and(|why| why.contains("60 %")), "{r:?}");
+        // Euler: never a box (the key is refused there).
+        assert!(MeshParams::cad(&CfdOptions { wake_refinement: true, ..Default::default() }, &g, &atm, M, Path::new("/w"), 4).wake.is_none());
     }
 
     #[test]

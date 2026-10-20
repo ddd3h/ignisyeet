@@ -1905,9 +1905,20 @@ pub fn failure_summary(outcomes: &[CaseOutcome]) -> Vec<String> {
         .collect()
 }
 
+/// `status` column of `cfd_cases.csv` of a case with the result `r` (`None`: failed): `converged`, `unconverged` (accepted as a
+/// limit cycle or with a stalled residual), `accepted` (kept without converging) or `failed`.
+pub(crate) fn csv_status(r: Option<&CaseResult>) -> &'static str {
+    match r {
+        Some(r) if r.converged => "converged",
+        Some(r) if r.limit_cycle => "unconverged",
+        Some(_) => "accepted",
+        None => "failed",
+    }
+}
+
 /// `rans_verdict` column of `cfd_cases.csv`: `converged`, `limit_cycle` or `stalled` for a RANS result; `not_converged` for a
 /// case that ended without meeting the acceptance rule and was kept (see [`limit_outcome`]); empty otherwise.
-fn rans_verdict_name(r: Option<&CaseResult>) -> &'static str {
+pub(crate) fn rans_verdict_name(r: Option<&CaseResult>) -> &'static str {
     match r {
         Some(r) if r.reference_peak.is_none() => "",
         Some(r) if r.stalled => "stalled",
@@ -1945,12 +1956,7 @@ pub fn write_cases_csv(path: &Path, outcomes: &[CaseOutcome], corrected: &[Solve
     };
     let used = |c: &BodyCoeffs| (Some(c.cn), Some(c.mom), c.xcp());
     for o in outcomes {
-        let status = match &o.result {
-            Some(r) if r.converged => "converged",
-            Some(r) if r.limit_cycle => "unconverged",
-            Some(_) => "accepted",
-            None => "failed",
-        };
+        let status = csv_status(o.result.as_ref());
         let r = o.result.as_ref();
         let c6 = r.and_then(|r| r.coeffs6);
         let (cn, mom, xcp) = if mode == AlphaMode::Mirror { (None, None, None) } else { corr(o).as_ref().map_or((None, None, None), used) };

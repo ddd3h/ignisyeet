@@ -7,7 +7,9 @@
 //! * [`json`] is the `aero_quality` object of `summary.json`, `dispersion_meta.json` and `dispersion_summary.json`: what
 //!   the lookups of the flight (of all runs of a dispersion study) used, by the quality map of the table;
 //! * [`findings`] turns the same statistics into the entries of the `warnings` array and into the reason for exit status 3
-//!   (`IY-O034`: lookups used nodes of CFD cases that did not converge).
+//!   (`IY-O034`: lookups used nodes of CFD cases that did not converge);
+//! * [`base_finding`] is the entry of the `warnings` array of a run whose table takes its base drag from the CFD base force
+//!   (`IY-O553`), with the label of that base drag.
 //!
 //! A table without a quality map (an external table, a sidecar of an older version) has unknown quality: the object says
 //! so and nothing is reported or refused.
@@ -107,10 +109,52 @@ fn q_fractions(stats: &QualityStats) -> Value {
     json!({ "by_origin": by_origin, "by_status": by_status })
 }
 
+/// The record of the base drag of a RANS table (`provenance.cfd.base`), when the table has one.
+pub fn base_record(table: &AeroTable) -> Option<&aero::quality::BaseProvenance> {
+    recorded(table).and_then(|p| p.cfd.as_ref()).and_then(|c| c.base.as_ref())
+}
+
+/// The `base` object of `aero_quality`: the source and label of the base drag of a RANS table (`None` for a table without
+/// the record: a component-model or Euler table, or one written without it, whose object has no `base` key).
+fn base_json(table: &AeroTable) -> Option<Value> {
+    base_record(table).map(|b| json!({ "source": b.source, "label": b.label, "crosscheck_label": b.crosscheck_label }))
+}
+
+/// `o` with the `base` object of `table` when it has one.
+fn with_base(mut o: Value, table: &AeroTable) -> Value {
+    if let (Some(b), Some(m)) = (base_json(table), o.as_object_mut()) {
+        m.insert("base".into(), b);
+    }
+    o
+}
+
+/// The warning of a run whose aerodynamic table takes its base drag from the CFD base force (`IY-O553`): from the record of
+/// the table, else, for a table without the record, from the configuration that built it (`configured_cfd_base`: the
+/// configuration builds a CFD table with `rans_base = "cfd"` and reads no external table), so that the label is never lost.
+pub fn base_finding(table: &AeroTable, configured_cfd_base: bool) -> Option<String> {
+    // The cause is that of the record; a table without the record is labelled from the configuration that builds it.
+    let cause = match base_record(table) {
+        Some(b) if b.is_cfd() => Some(b.cause.clone().unwrap_or_else(|| "the record of the table".to_string())),
+        Some(_) => None,
+        None => configured_cfd_base.then(|| "rans_base = \"cfd\"".to_string()),
+    };
+    cause.map(|cause| {
+        format!(
+            "[IY-O553] the base drag of the aerodynamic table is the CFD base force ({cause}), \"{}\": its grid and closure sensitivity are not \
+             evaluated by the run that made the table, and the flight rests on it; the model base and the CFD base force per Mach number are in the \
+             base record of cfd_report.json and of the table's provenance",
+            aero::quality::BASE_LABEL_CFD
+        )
+    })
+}
+
 /// The `aero_quality` object. `method` is the configured `aero.method`.
 ///
 /// * `known`: the table has a quality map. Without one (an external table, a table written without the record) only
-///   `known`, `method` and the recorded `provenance` are given; `nodes_converged` and `within_mach_range` are `null`.
+///   `known`, `method`, the recorded `provenance` and `base` (when recorded) are given; `nodes_converged` and
+///   `within_mach_range` are `null`.
+/// * `base`: the source (`model`, `cfd`) and label of the base drag of a RANS table and the label of its CFD base force
+///   ([`base_record`]); absent without the record (component-model and Euler tables).
 /// * `by_origin`, `by_status`: the lookups by the doubtful-most node of their interpolation stencil: its origin
 ///   (`model`, `computed`, `interpolated`, `empirical`, `extrapolated`) and the worst convergence status of the CFD cases
 ///   behind the nodes (`none`: no case, a component model). Every lookup is in one class of each. These are raw counts.
@@ -134,7 +178,7 @@ pub fn json(stats: &QualityStats, table: &AeroTable, method: &str) -> Value {
     let hull = serde_json::to_value(table.meta.computed_hull).unwrap_or(Value::Null);
     let prov = serde_json::to_value(recorded(table)).unwrap_or(Value::Null);
     if !stats.known {
-        return json!({ "known": false, "method": method, "provenance": prov, "nodes_converged": null, "within_mach_range": null });
+        return with_base(json!({ "known": false, "method": method, "provenance": prov, "nodes_converged": null, "within_mach_range": null }), table);
     }
     let by_origin: serde_json::Map<String, Value> = Origin::ALL.iter().map(|&o| (o.name().to_string(), json!(stats.origin(o)))).collect();
     let mut by_status = serde_json::Map::new();
@@ -142,7 +186,7 @@ pub fn json(stats: &QualityStats, table: &AeroTable, method: &str) -> Value {
     for c in Convergence::ALL {
         by_status.insert(c.name().to_string(), json!(stats.status(c)));
     }
-    json!({
+    let o = json!({
         "known": true,
         "method": method,
         "provenance": prov,
@@ -161,7 +205,8 @@ pub fn json(stats: &QualityStats, table: &AeroTable, method: &str) -> Value {
         "bridged": bridged(stats, table),
         "nodes_converged": !stats.is_significant(&stats.unconverged),
         "within_mach_range": !stats.is_significant(&stats.extrapolated),
-    })
+    });
+    with_base(o, table)
 }
 
 /// What the quality statistics of a run call for.
@@ -292,6 +337,50 @@ mod tests {
         stamp(&mut c, "cfd");
         assert!(c.meta.provenance.as_ref().unwrap().cfd.is_some() && c.meta.provenance.as_ref().unwrap().method == "cfd");
         assert!(c.meta.quality.as_ref().unwrap().codes().iter().all(|&q| q == NodeQuality::new(Origin::Computed, Some(Convergence::Converged)).code()));
+    }
+
+    #[test]
+    fn the_label_of_the_base_drag_reaches_the_run_from_the_record_or_the_configuration() {
+        use aero::quality::{BaseProvenance, CfdProvenance, BASE_LABEL_CFD, BASE_LABEL_MODEL};
+        let mut t = table(|_| NodeQuality::new(Origin::Computed, Some(Convergence::Converged)));
+        // No record (an older table): the configuration that builds it decides; the object has no base.
+        assert!(base_finding(&t, false).is_none());
+        let w = base_finding(&t, true).unwrap();
+        assert!(
+            w.starts_with("[IY-O553] the base drag of the aerodynamic table is the CFD base force (rans_base = \"cfd\")") && w.contains(BASE_LABEL_CFD),
+            "{w}"
+        );
+        assert!(json(&t.quality_stats(), &t, "cfd").get("base").is_none());
+        // A component-model table: no base key, the object as without the record.
+        let mut b = table(|_| NodeQuality::new(Origin::Model, None));
+        stamp(&mut b, "barrowman");
+        assert!(json(&b.quality_stats(), &b, "barrowman").get("base").is_none() && base_finding(&b, false).is_none());
+        // A record decides whatever the configuration says.
+        let with = |source: &str, label: &str, cause: Option<&str>| {
+            let base = BaseProvenance {
+                source: source.into(),
+                label: label.into(),
+                crosscheck_label: BASE_LABEL_CFD.into(),
+                cause: cause.map(str::to_string),
+                per_mach: vec![],
+            };
+            Some(Provenance { method: "cfd".into(), cfd: Some(CfdProvenance { base: Some(base), ..Default::default() }), ..Default::default() })
+        };
+        t.meta.provenance = with("model", BASE_LABEL_MODEL, None);
+        assert!(base_finding(&t, true).is_none());
+        let j = json(&t.quality_stats(), &t, "cfd");
+        assert_eq!(j["base"], serde_json::json!({"source": "model", "label": "model base (default)", "crosscheck_label": BASE_LABEL_CFD}));
+        assert_eq!(j["provenance"]["cfd"]["base"]["label"], "model base (default)");
+        t.meta.provenance = with("cfd", BASE_LABEL_CFD, Some(cfd::base_check::CAUSE_CONFIGURED));
+        assert!(base_finding(&t, false).is_some_and(|w| w.starts_with("[IY-O553] ") && w.contains("(rans_base = \"cfd\")")));
+        // The CFD base of a history without the per-marker columns, the configuration saying "model": the warning names that cause
+        // and does not claim rans_base = "cfd".
+        t.meta.provenance = with("cfd", BASE_LABEL_CFD, Some(cfd::base_check::CAUSE_MARKERS_MISSING));
+        let w = base_finding(&t, false).unwrap();
+        assert!(w.contains("per-marker CFx columns") && w.contains("IY-F505") && !w.contains("rans_base = \"cfd\""), "{w}");
+        let mut no_map = t.clone();
+        no_map.meta.quality = None;
+        assert_eq!(json(&no_map.quality_stats(), &no_map, "cfd")["base"]["source"], "cfd");
     }
 
     #[test]

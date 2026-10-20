@@ -421,6 +421,96 @@ pub struct MachMeshProvenance {
     /// The fin-tip edge refinement of this mesh, when the configuration asks for it (`None` otherwise and in older records).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tip_refinement: Option<TipRefinementProvenance>,
+    /// The near-wake refinement of this mesh, when the configuration asks for it (`None` otherwise and in older records).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake_refinement: Option<WakeRefinementProvenance>,
+}
+
+/// Whether a RANS mesh has the near-wake box (`aero.cfd.wake_refinement`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WakeRefinementProvenance {
+    /// `applied` or `not_applicable` (the shape has no base plane the box can start at).
+    pub status: String,
+    /// Why it was not applied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Largest target size of the size field in the box \[m\] (the tetrahedra come out about 1.27 times it) and the size of
+    /// the tetrahedra of the mesh without the box near the base \[m\].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cap: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub h_ref: Option<f64>,
+}
+
+/// The label of a base drag from the empirical model, the default of RANS tables.
+pub const BASE_LABEL_MODEL: &str = "model base (default)";
+/// The label of the base force RANS integrates on the base: an unqualified cross-check in every case (a single run cannot
+/// evaluate the grid and closure sensitivity of the base force).
+pub const BASE_LABEL_CFD: &str = "CFD base: unqualified cross-check";
+
+/// Where the base drag of a RANS table comes from, and the CFD base force of the same table next to the model base.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BaseProvenance {
+    /// `model` (the empirical base term, the default) or `cfd` (the force on the base marker).
+    pub source: String,
+    /// [`BASE_LABEL_MODEL`] or [`BASE_LABEL_CFD`]: the label of the base drag of the table.
+    pub label: String,
+    /// The label of the CFD base force of the cross-check ([`BASE_LABEL_CFD`]).
+    pub crosscheck_label: String,
+    /// Why the base drag of the table is the CFD base force (`source = "cfd"`): `rans_base = "cfd"`, or a history without the
+    /// per-marker columns (whose axial force is the monitored total, base included). `None` for the model base.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    /// Per solved Mach number, in increasing order.
+    pub per_mach: Vec<BaseCrossCheck>,
+}
+
+/// The CFD base force of one Mach number of a RANS table against the model base, and the gates a single run can evaluate.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BaseCrossCheck {
+    pub mach: f64,
+    /// The model base of the faces the base marker holds, at angle of attack 0: the base drag of the component build-up and,
+    /// with fin trailing edges flush with the base, the base drag of their faces (the real faces on a CAD or STL wall, the
+    /// blunted faces of the lens fins on the rebuilt geometry).
+    pub model_base: Option<f64>,
+    /// The axial force on the base marker of the case at angle of attack 0 (`None` without the per-marker history column).
+    pub cfd_base: Option<f64>,
+    /// `cfd_base / model_base - 1`.
+    pub relative_difference: Option<f64>,
+    /// `applied`, `not_applicable` or `not_requested`: the near-wake refinement of the mesh of this Mach number.
+    pub wake_refinement: String,
+    /// Mean absolute pressure coefficient on the base disk (the base within the base radius), angle of attack 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_cp: Option<f64>,
+    /// The published band of the mean base pressure coefficient at this Mach number, `[lo, hi]`, and whether it is an
+    /// extrapolation of the published data there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub love_band: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub love_band_extrapolated: bool,
+    /// `converged`, `wake_refined`, `love_band`, `grid_sensitivity`, `closure_sensitivity`, in this order.
+    pub gates: Vec<BaseGate>,
+}
+
+/// One gate of the CFD base force at one Mach number.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BaseGate {
+    pub name: String,
+    /// `pass`, `fail`, `n/a` (the gate does not apply here) or `not_evaluated` (it applies, but the run cannot evaluate it).
+    pub verdict: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl BaseProvenance {
+    /// The record says the base drag of the table is the CFD base force.
+    pub fn is_cfd(&self) -> bool {
+        self.source == "cfd"
+    }
 }
 
 /// Whether a RANS mesh has the fin-tip edge refinement.
@@ -480,6 +570,10 @@ pub struct CfdProvenance {
     pub surface: String,
     pub mesh: MeshProvenance,
     pub cases: CaseCounts,
+    /// RANS: the source and label of the base drag and the CFD base force as a cross-check (`None` for Euler and in older
+    /// records).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<BaseProvenance>,
 }
 
 /// How a table was made.
@@ -527,6 +621,38 @@ mod tests {
             assert_eq!(written["nondimensional"], serde_json::json!(v));
             assert_eq!(serde_json::from_value::<CfdProvenance>(written).unwrap(), set);
         }
+    }
+
+    #[test]
+    fn a_cfd_record_without_the_base_and_the_wake_records_loads_and_they_are_written_only_when_set() {
+        let old = serde_json::json!({"solver": "SU2", "model": "rans", "surface": "step", "mesh": {"per_mach": [{"mach": 2.0, "mesh_hash": "a", "cells": 1, "nodes": 1}]}, "cases": {}});
+        let p: CfdProvenance = serde_json::from_value(old).unwrap();
+        assert!(p.base.is_none() && p.mesh.per_mach[0].wake_refinement.is_none());
+        let written = serde_json::to_value(&p).unwrap();
+        assert!(written.get("base").is_none() && written["mesh"]["per_mach"][0].get("wake_refinement").is_none(), "{written}");
+        let gate = BaseGate { name: "love_band".into(), verdict: "n/a".into(), detail: None };
+        let base = BaseProvenance {
+            source: "model".into(),
+            label: BASE_LABEL_MODEL.into(),
+            crosscheck_label: BASE_LABEL_CFD.into(),
+            cause: None,
+            per_mach: vec![BaseCrossCheck { mach: 2.0, model_base: Some(0.1), cfd_base: Some(0.12), gates: vec![gate], ..Default::default() }],
+        };
+        let set = CfdProvenance { base: Some(base.clone()), ..p.clone() };
+        let json = serde_json::to_value(&set).unwrap();
+        assert!(json["base"]["per_mach"][0].get("love_band_extrapolated").is_none() && json["base"]["per_mach"][0].get("disk_cp").is_none());
+        assert!(json["base"].get("cause").is_none(), "no cause for the model base: {json}");
+        let back: CfdProvenance = serde_json::from_value(json).unwrap();
+        assert_eq!(back, set);
+        assert!(!back.base.unwrap().is_cfd());
+        // The CFD base with its cause: written and read back.
+        let cfd = BaseProvenance { source: "cfd".into(), label: BASE_LABEL_CFD.into(), cause: Some("rans_base = \"cfd\"".into()), ..base };
+        let set = CfdProvenance { base: Some(cfd), ..p };
+        let json = serde_json::to_value(&set).unwrap();
+        assert_eq!(json["base"]["cause"], "rans_base = \"cfd\"");
+        let back: CfdProvenance = serde_json::from_value(json).unwrap();
+        assert_eq!(back, set);
+        assert!(back.base.unwrap().is_cfd());
     }
 
     #[test]

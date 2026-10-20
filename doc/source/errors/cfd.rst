@@ -2142,16 +2142,16 @@ IY-F505
     warning[IY-F505]: RANS: some cases have no per-marker CFx columns; the table takes the base from CFD for all of them
 
 意味
-    一部のケースに境界ごとの CFx 列がないため、全ケースで底面抗力を CFD から取る。
+    RANS のケースの履歴に、境界ごとの軸力の列（壁面の ``CFx(wall)`` と底面の ``CFx(base)``\ 。``CFx@wall`` の形も読む）がないケースがある。そのケースの軸力は底面を含む全体の力なので、モデルの底面抗力を足すと底面を二重に数える。そこで、すべてのケースで底面抗力を CFD から取る。``rans_base = "model"`` でも表の底面抗力は CFD の底面の力になり、表を作るときに :ref:`IY-F548 <IY-F548>` が出る。
 
 主な原因
-    ケースの SU2 出力列が揃っていない。
+    SU2 が境界ごとの空力係数を履歴に書かなかった。RANS のケースは、壁面と底面の境界ごとの空力係数を履歴に書くように SU2 を設定する。その列を上の名前で書くのは、インストーラが入れる SU2 8.3.0 である。別の版の SU2（``aero.cfd.su2``、``aero.cfd.prefix``、環境変数で指定したもの）では、列の名前や有無が変わることがある。
 
 対処
-    対応は不要である。
+    インストーラの SU2 8.3.0 を使い、列のなかったケースのディレクトリの ``done.json`` を削除して ``ignisyeet aero`` を実行し直す。そのケースだけが解き直され、境界ごとの列が書かれれば、底面抗力は ``rans_base`` の設定どおりになる。列のなかったケースは、``cfd_report.json`` の ``axial_breakdown`` で ``cfd_wall_ca`` が ``null`` の行である。
 
 関連
-    :ref:`sec-cfd-rans-use`
+    :ref:`sec-cfd-rans-use`、:ref:`sec-cfd-base-check`
 
 .. _IY-F506:
 
@@ -2902,3 +2902,49 @@ IY-F547
 
 関連
     :ref:`sec-cfd-gci`、:ref:`sec-cfd-tip-edges`
+
+.. _IY-F548:
+
+IY-F548
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F548]: the base drag of the table is the CFD base force (<cause>), "CFD base: unqualified cross-check": a single run does not evaluate the grid and closure sensitivity of the base force (grid_sensitivity and closure_sensitivity are not evaluated at any Mach number); M <Mach>: <gate> fails, <gate> not evaluated, ...; the model base (rans_base = "model", the default) is the base drag the flight model is built on
+
+意味
+    RANS の係数表の底面抗力が、RANS が底面に積分した力である。``<cause>`` はその理由で、``rans_base = "cfd"`` か、履歴に部品ごとの ``CFx`` の列がなく、軸力が底面を含む全体の力になったこと（:ref:`IY-F505`。設定が ``"model"`` でも底面は CFD の値になる）である。表の底面抗力は RANS が底面に積分した力で、適格性を確認していない相互比較の値のラベル（``CFD base: unqualified cross-check``）が付く（:ref:`sec-cfd-base-check`）。1 回の計算では、近い後流のメッシュとの関係（``grid_sensitivity``）も乱流モデルとの関係（``closure_sensitivity``）も確かめられないので、どの Mach 数でもこの二つは確かめていない。メッセージは、それに加えて、1 回の計算で確かめる条件（迎角 0 のケースの収束、近い後流の細分化、公表された底面圧力の帯）を満たさない、または確かめられない Mach 数を挙げる。係数表の記録と ``cfd_report.json`` の ``base_crosscheck`` に、Mach 数ごとの条件と、モデルの底面抗力との差がある。
+
+主な原因
+    CFD の底面の力を係数表の底面抗力に選んだ。または、SU2 の履歴に部品ごとの ``CFx`` の列がなかった。
+
+対処
+    列がないときは :ref:`IY-F505` の対処で列を出して作り直す。相互比較の値として見るだけなら ``rans_base`` を消し（既定の ``"model"``\ ）、CFD の底面の力は記録の相互比較の値で見る。CFD の底面の力で表を作るときは、``wake_refinement = true`` で近い後流を細かくし、迎角 0 のケースを収束させる。それでもラベルは変わらない。
+
+関連
+    :ref:`sec-cfd-base-check`、:ref:`sec-cfd-wake-box`、:ref:`IY-O553 <IY-O553>`
+
+.. _IY-F549:
+
+IY-F549
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F549]: the near wake of the meshes is refined on some levels and not on others (M <Mach>: <level> wake refined, <level> wake not refined, ...): the levels are different meshes, not one mesh refined by size_factor
+
+意味
+    ``cfd-gci`` で、ある Mach 数のメッシュの近い後流（:ref:`sec-cfd-wake-box`）が、細かくした段と細かくしなかった段に分かれている。段の差に ``size_factor`` 以外の違いが混ざるので、その Mach 数の量では同じ問題の条件（G2）を満たさないものとし、その 3 段の格子収束指標は求めない（終了ステータスは :ref:`IY-O048 <IY-O048>` の 3）。底面の平面がないために細かくしなかったメッシュと、記録のない出力先（前の版で作った段）は、細かくしていないものとして比べる。すべての段に記録がないときは一致とみなし、ほかの条件で判断する。
+
+主な原因
+    段によって ``wake_refinement`` の設定が違う。
+
+対処
+    すべての段を同じ ``wake_refinement`` で作り直す。
+
+関連
+    :ref:`sec-cfd-gci`、:ref:`sec-cfd-wake-box`

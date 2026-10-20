@@ -20,8 +20,10 @@ Usage:
 Every reference value, rule and the dev / held-out split is in protocol.json beside measured.csv; this script holds none of them.
 The model coefficients at the effective yaw of each Table IX group, the measured side, the probable-error rules and the flags
 are defined there. Only the dev Mach numbers are reported. A held-out Mach number prints "sealed"; it is reported only with
---unseal-held-out --reason "<text>", which first appends a line (UTC time, reason, sha256 of the input, protocol version) to
-heldout_unseal_log.csv beside protocol.json. The protocol and the log are not options: they are the committed files.
+--unseal-held-out --reason "<text>", which appends a line (UTC time, reason, sha256 of the input, protocol version) to
+heldout_unseal_log.csv beside protocol.json before the first held-out value is written or printed; the line is appended only after the
+input has been accepted and the whole output has been computed, so a refused input or a failed computation spends no unseal. The protocol
+and the log are not options: they are the committed files.
 
 An input whose Mach numbers differ from a group Mach by more than 1e-3 (for example the rounded 1.08, 1.29, ... of the toml) is
 refused with exit code 2; nothing is interpolated in Mach.
@@ -37,13 +39,16 @@ Information only (--no-info leaves it out): after the protocol columns the CSV c
 fail or for the count above; the protocol columns do not depend on them. They hold the amplitude dependence of CNa and Cma (tangent and
 a band around alpha_eff, no value beyond the largest computed angle), CNa against the mean of the fitted single-shot values of the
 group (single_fits.csv), the propagated uncertainty of xcp with the covariance of CNa and Cma unknown, and a prospective acceptance
-status (pass, fail, not_demonstrated). Their rules are in info_rules.json beside protocol.json.
+status (pass, fail, not_demonstrated). Their rules are in info_rules.json beside protocol.json. The information pass is isolated: a bad rules
+or single-fits file, or an error inside it, is reported as the line "information pass failed: <reason>" (text and CSV header), the protocol
+output is printed as usual and the exit code is that of the protocol.
 """
 
 import argparse
 import csv
 import datetime
 import hashlib
+import io
 import json
 import math
 import sys
@@ -167,6 +172,10 @@ class Source:
         self.near = P["mach"]["near_window"]
         self.companions = []
 
+    def header_notes(self):
+        """The notes of the output header: those of the input and, for the cases file, the form read at each Mach number."""
+        return list(self.notes)
+
     def companion_hashes(self):
         """name:sha256 of the files read beside the input (sidecar, report, table of the run)."""
         return " ".join(f"{c.name}:{sha256(c)}" for c in self.companions)
@@ -272,41 +281,46 @@ class CfdCasesSource(Source):
             m = float(r["mach"])
             if self.relevant(m):
                 self.by_mach.setdefault(m, []).append(r)
-        self.form = self.detect_form()
-        self.notes.extend(self.form_notes())
-
-    def detect_form(self):
-        """The form of the file, from its rows: combined (the odd / even rows of the product, status combined), mirror_raw (the raw
-        cases of both signs of the angle and no combined row) or one_sided (cases at positive angles only: single or offset mode)."""
         cases = [r for rows in self.by_mach.values() for r in rows]
-        if any(r["status"] == "combined" for r in cases):
-            return "combined"
-        if any(float(r["alpha_deg"]) < 0 for r in cases):
-            return "mirror_raw"
-        return "one_sided"
+        self.counts = (len(cases), sum(r["status"] == "combined" for r in cases), sum(float(r["alpha_deg"]) < 0 for r in cases))
+        self.paths = {}        # Mach node -> {path name: set of angles}: the path actually taken for each angle that data() read
 
-    def form_notes(self):
-        """The input form read, for the header of the output; a report that disagrees with the rows is noted, the rows decide."""
-        said = f"the report says alpha_mode {self.alpha_mode}"
-        if self.form == "combined":
-            notes = ["input form: the odd / even rows of the run (status combined) are in the file and are used as they stand"]
-        elif self.form == "mirror_raw":
-            notes = ["input form: raw cases of both signs of the angle without combined rows; the odd part of CN and of the nose moment "
-                     "(value(+a) - value(-a)) / 2 and the even part of CA are formed here, at the 9 significant digits the product prints for its combined rows"]
-            if self.alpha_mode not in (None, "mirror"):
-                notes.append(f"{said}, the file holds cases of both signs of the angle: read as a mirror run")
-        else:
-            notes = ["input form: cases at positive angles only (the table columns of the run, or the raw columns in single mode)"]
-            if self.alpha_mode == "mirror":
-                notes.append(f"{said}, the file has no case at a negative angle and no combined row")
+    FORMS = {
+        "combined": "the odd / even rows of the run (status combined), used as they stand",
+        "case_columns": "the cn and nose_moment columns of the cases (single or offset mode)",
+        "raw_columns": "the raw columns cn_raw and nose_moment_raw of the cases (single mode)",
+        "mirror_raw": "the raw cases of both signs of the angle; the odd part of CN and of the nose moment (value(+a) - value(-a)) / 2 and the "
+                      "even part of CA are formed here, at the 9 significant digits the product prints for its combined rows",
+    }
+
+    def header_notes(self):
+        """The notes of the input and the form read, decided per Mach number from the path taken for each angle (a Mach number that
+        read data() has no entry before). The counts describe the file. A report that disagrees with the paths taken is noted."""
+        notes = list(self.notes)
+        total, combined, negative = self.counts
+        notes.append(f"the file has {total} rows near the group Mach numbers: {combined} combined rows and {negative} cases at a negative angle")
+        for name, text in self.FORMS.items():
+            machs = sorted(m for m, taken in self.paths.items() if name in taken)
+            if machs:
+                notes.append(f"input form read at Mach {', '.join(f'{m:g}' for m in machs)}: {text}")
+        taken = {name for p in self.paths.values() for name in p}
+        mirror_read = bool(taken & {"combined", "mirror_raw"})
+        if mirror_read and self.alpha_mode not in (None, "mirror"):
+            notes.append(f"the report says alpha_mode {self.alpha_mode}, the rows read are those of a mirror run: read as a mirror run")
+        elif self.alpha_mode == "mirror" and taken and not mirror_read:
+            notes.append("the report says alpha_mode mirror, but no combined row and no case of both signs of the angle was read")
         return notes
 
     def odd_even_parts(self, rows, alpha):
-        """CN odd part, nose-moment odd part and CA even part (in the units of the file) of the raw cases at
-        +alpha and -alpha, as the mirror mode of the product combines them. With one partner without a value the other one is used with the
-        alpha = 0 case as the offset estimate (zero when that has no value either). None when neither partner has a value. The parts are
-        rounded to the 9 significant digits that the product prints for its combined rows, so that the raw and the combined form of one
-        run give the same numbers. Returns (cn, moment, ca, note)."""
+        """CN odd part, nose-moment odd part and CA even part (in the units of the file) of the raw cases at +alpha and -alpha, as the
+        mirror mode of the product combines them, rounded to the 9 significant digits that the product prints for its combined rows (so
+        that the raw and the combined form of one run give the same numbers). With one partner without a value the other one is used,
+        corrected by the alpha = 0 case as the offset when that has a value (else without a correction). A partner with no row at all
+        is a case that was never run: the point carries not_converged. None when neither partner has a value.
+        Returns (cn, moment, ca, notes, flags)."""
+
+        def present(sign):
+            return any(r["status"] != "combined" and abs(float(r["alpha_deg"]) - sign * alpha) <= EPS for r in rows)
 
         def raw(sign):
             for r in rows:
@@ -315,19 +329,26 @@ class CfdCasesSource(Source):
                     return None if cn is None or mom is None else (cn, mom, ca)
             return None
 
-        plus, minus = raw(1), raw(-1)
-        zero = next((v for v in [raw(0)] if v), (0.0, 0.0, None))
-        note = ""
+        plus, minus, zero = raw(1), raw(-1), raw(0)
+        notes, flags = [], ()
+        for sign, value in ((1, plus), (-1, minus)):
+            if not present(sign):
+                notes.append(f"no case at alpha {sign * alpha:g}")
+                flags = ("not_converged",)
+            elif value is None:
+                notes.append(f"no value at alpha {sign * alpha:g}")
         if plus and minus:
             cn, mom = 0.5 * (plus[0] - minus[0]), 0.5 * (plus[1] - minus[1])
             ca = None if plus[2] is None or minus[2] is None else 0.5 * (plus[2] + minus[2])
         elif plus or minus:
             sign, (c, m, a) = (1, plus) if plus else (-1, minus)
-            cn, mom, ca = (c - zero[0], m - zero[1], a) if plus else (zero[0] - c, zero[1] - m, a)
-            note = f"no value at alpha {-sign * alpha:g}: the alpha {sign * alpha:g} case is corrected by the alpha = 0 offset"
+            offset = (zero[0], zero[1]) if zero else (0.0, 0.0)
+            cn, mom, ca = (c - offset[0], m - offset[1], a) if plus else (offset[0] - c, offset[1] - m, a)
+            notes.append(f"the alpha {sign * alpha:g} case alone is " + ("corrected by the alpha = 0 offset" if zero
+                                                                         else "used without an offset correction (no alpha = 0 value)"))
         else:
             return None
-        return tuple(float(f"{x:.8e}") if x is not None else None for x in (cn, mom, ca)) + (note,)
+        return tuple(float(f"{x:.8e}") if x is not None else None for x in (cn, mom, ca)) + ("; ".join(notes), flags)
 
     def machs(self):
         return sorted(self.by_mach)
@@ -363,6 +384,7 @@ class CfdCasesSource(Source):
         for a in sorted({abs(float(r["alpha_deg"])) for r in rows if abs(float(r["alpha_deg"])) > EPS}):
             same = [r for r in rows if abs(float(r["alpha_deg"]) - a) <= EPS]
             used = [r for r in same if r["status"] == "combined" and num(r["cn"]) is not None and num(r["nose_moment"]) is not None]
+            path = "combined" if used else "case_columns"
             used = used or [r for r in same if r["status"] != "combined" and num(r["cn"]) is not None and num(r["nose_moment"]) is not None]
             flags, detail = self.convergence(rows, a)
             cn_col, mom_col = "cn", "nose_moment"
@@ -370,17 +392,21 @@ class CfdCasesSource(Source):
             if not used and mirror:
                 # the raw cases of both signs of the angle: the odd and even parts are formed here
                 parts = self.odd_even_parts(rows, a)
+                path = "mirror_raw"
             if not used and parts is None and self.alpha_mode == "single":
                 # single mode applies no correction: the values of the table are the raw ones (the used columns stay empty
                 # when the run ended before the table was built)
                 used = [r for r in same if r["status"] != "combined" and num(r["cn_raw"]) is not None and num(r["nose_moment_raw"]) is not None]
                 cn_col, mom_col = "cn_raw", "nose_moment_raw"
+                path = "raw_columns"
             if not used and parts is None:
                 md.notes.append(f"no value at alpha {a:g} (cn, nose_moment empty or case failed)" + (f"; {detail}" if detail else ""))
                 continue
+            self.paths.setdefault(node, {}).setdefault(path, set()).add(a)
             if parts is not None:
                 cn, mom, ca = parts[0] * self.k, parts[1] * self.k, None if parts[2] is None else parts[2] * self.k
                 detail = "; ".join(d for d in (detail, parts[3]) if d)
+                flags = tuple(dict.fromkeys(flags + parts[4]))
             else:
                 cn, mom = num(used[0][cn_col]) * self.k, num(used[0][mom_col]) * self.k
                 ca = None if num(used[0]["ca_cfd"]) is None else num(used[0]["ca_cfd"]) * self.k
@@ -673,14 +699,58 @@ class Info:
     notes: tuple = ()
 
 
+# the keys that the information pass reads, by section: name -> kind (number, positive number, integer >= 1, text, list of numbers)
+INFO_KEYS = {
+    "amplitude": {"lo_factor": "positive", "hi_factor": "positive"},
+    "single_fits": {"file": "text", "group_machs": "numbers", "min_fitted_shots": "count", "not_defined_reasons": "texts"},
+    "status": {"values": "texts", "tolerance_pct": "positive", "xcp_tolerance_fraction": "positive", "max_uncertainty_fraction_of_tolerance": "positive",
+               "pe_expansion_factor": "positive", "printed_zero_pe_pct": "positive", "xcp_propagation": "text"},
+}
+
+
+def info_key_problem(value, kind):
+    """None when `value` is of the kind, else what is wrong with it."""
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)  # noqa: E731
+    if kind == "positive":
+        return None if number(value) and value > 0 else "a positive number is needed"
+    if kind == "count":
+        return None if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else "an integer of at least 1 is needed"
+    if kind == "text":
+        return None if isinstance(value, str) and value else "a non-empty text is needed"
+    if kind == "numbers":
+        return None if isinstance(value, list) and value and all(number(v) for v in value) else "a non-empty list of numbers is needed"
+    if kind == "texts":
+        return (None if isinstance(value, (list, dict)) and value and all(isinstance(v, str) and v for v in (value.values() if isinstance(value, dict) else value))
+                else "a non-empty list or object of texts is needed")
+    raise ValueError(kind)
+
+
 def load_info_rules(path=None):
+    """The rules of the information columns. A missing file, a file that is not JSON, a missing section or key and a value of the wrong
+    kind are refused with a message that names them."""
     path = Path(path) if path else INFO_RULES
     try:
-        r = json.load(open(path))
-        r["amplitude"]["lo_factor"], r["status"]["pe_to_95_factor"], r["single_fits"]["file"]
-    except (OSError, ValueError, KeyError) as e:
+        rules = json.load(open(path))
+    except (OSError, ValueError) as e:
         raise Refused(f"cannot read the information rules {path}: {e}")
-    return r
+    problems = []
+    if not isinstance(rules, dict):
+        problems.append("the top level is not an object")
+    else:
+        for section, keys in INFO_KEYS.items():
+            if not isinstance(rules.get(section), dict):
+                problems.append(f"section {section!r} is missing")
+                continue
+            for key, kind in keys.items():
+                if key not in rules[section]:
+                    problems.append(f"{section}.{key} is missing")
+                elif (why := info_key_problem(rules[section][key], kind)) is not None:
+                    problems.append(f"{section}.{key}: {why}")
+        if not problems and rules["status"]["xcp_propagation"] != "worst_case":
+            problems.append("status.xcp_propagation: only worst_case is implemented")
+    if problems:
+        raise Refused(f"the information rules {path} are not usable: " + "; ".join(problems))
+    return rules
 
 
 def load_single_fits(P, rules, path=None):
@@ -688,13 +758,15 @@ def load_single_fits(P, rules, path=None):
     path = Path(path) if path else INFO_RULES.parent / rules["single_fits"]["file"]
     try:
         rows = read_csv(path)
+        by = {}
+        for r in rows:
+            if num(r["group_mach"]) is not None:
+                by.setdefault(float(r["group_mach"]), []).append({"shot": r["shot"], "mach": float(r["mach"]), "cna": float(r["cna"]),
+                                                                  "held": r["held_fixed"] == "1"})
     except OSError as e:
         raise Refused(f"cannot read the single fits {path}: {e}")
-    by = {}
-    for r in rows:
-        if num(r["group_mach"]) is not None:
-            by.setdefault(float(r["group_mach"]), []).append({"shot": r["shot"], "mach": float(r["mach"]), "cna": float(r["cna"]),
-                                                              "held": r["held_fixed"] == "1"})
+    except (KeyError, ValueError, TypeError) as e:
+        raise Refused(f"the single fits {path} are not usable: column or value {e}")
     for m, g in P["_groups"].items():
         if sorted(s["shot"] for s in by.get(m, [])) != sorted(g["shots"]):
             raise Refused(f"{path}: the shots of group Mach {m:g} are not those of protocol.json")
@@ -748,7 +820,9 @@ def single_fit_mean(rules, fits, mach):
     if len(fitted) < need:
         return None, f"no mean: {len(fitted)} fitted single fit(s) in the group, {need} needed"
     if mach not in rules["single_fits"]["group_machs"]:
-        return None, "no mean: no single-fit reference is defined for this group (info_rules.json)"
+        reasons = rules["single_fits"]["not_defined_reasons"]
+        reasons = reasons if isinstance(reasons, dict) else {}
+        return None, "no mean: " + reasons.get(f"{mach:g}", "no single-fit reference is defined for this group (info_rules.json)")
     return {"mean": sum(s["cna"] for s in fitted) / len(fitted), "n": len(fitted), "held": len(shots) - len(fitted),
             "mach": sum(s["mach"] for s in fitted) / len(fitted)}, ""
 
@@ -786,11 +860,12 @@ def acceptance_status(error, tolerance, u_meas, u_num, valid, max_fraction=0.5, 
 def information_pass(P, rules, fits, source, machs, node_of, rows, numerical=None):
     """{(mach, coefficient): Info} of the CNa, Cma, xcp and CX0 rows of the given group Mach numbers. `rows` (the finished protocol
     rows), `source` and the protocol are only read. numerical: {(mach, coefficient): U} of a numerical uncertainty the input provides, at the
-    same 95 % level as the measurement part (percent; xcp in cal); none of the inputs does today, so the statuses are never pass."""
+    same coverage (the expanded U, k = 2) as the measurement part (percent of the measured value; xcp in cal). No input form of the evaluator
+    carries a numerical uncertainty, so with the evaluator's own inputs the statuses are never pass."""
     numerical = numerical or {}
     by = {(r.mach, r.coefficient): r for r in rows}
     st = rules["status"]
-    factor, zero_pe = st["pe_to_95_factor"], st["printed_zero_pe_pct"]
+    factor, zero_pe = st["pe_expansion_factor"], st["printed_zero_pe_pct"]
     upper = lambda pe: None if pe is None else (pe if pe > 0 else zero_pe)  # noqa: E731
     out = {}
     for mach in machs:
@@ -860,9 +935,12 @@ def info_header(P, rules, fits_path):
             f"independent and worst-case correlation, in cal and in percent of the arm |xcp - {P['reference_quantities']['moment_reference_cal']:g}|, "
             f"and the worst case with a printed 0 taken as {rules['status']['printed_zero_pe_pct']:g} % (_worst_ub). "
             f"info_status: prospective acceptance (pass, fail, not_demonstrated): |e| + U <= {st['tolerance_pct']:g} % (xcp: {st['xcp_tolerance_fraction']:g} |xcp_measured| cal) "
-            f"with U at most {st['max_uncertainty_fraction_of_tolerance']:g} of that; a probable error is the 50 % half-width and U uses {st['pe_to_95_factor']:g} times it "
-            f"(a printed 0 as {st['printed_zero_pe_pct']:g} %, xcp by the worst-case correlation); no numerical uncertainty is provided, so no status is pass. "
-            f"Rules: info_rules.json sha256 {sha256(INFO_RULES)}")
+            f"with U at most {st['max_uncertainty_fraction_of_tolerance']:g} of that. The report does not define its probable error; this evaluation takes it as the "
+            f"half-width of the 50 % interval (0.6745 sigma of a normal distribution) and U = {st['pe_expansion_factor']:g} x PE, where {st['pe_expansion_factor']:g} = 2 / 0.6745, "
+            f"i.e. 2 sigma, 95.45 % coverage for a normal distribution. Printed values are used as printed, except that a printed 0 (below {st['printed_zero_pe_pct']:g} %) "
+            f"enters at its upper bound {st['printed_zero_pe_pct']:g} %; a printed 1 enters as 1 % although it stands for 0.5 to 1.5 %, so only the printed 0 is a bound. "
+            f"xcp uses the worst-case correlation. U is the quadrature sum with the numerical uncertainty of the input; no input form of the evaluator carries one, "
+            f"so no status is pass. Rules: info_rules.json sha256 {sha256(INFO_RULES)}")
 
 
 def grid(table, left=()):
@@ -924,9 +1002,11 @@ def information_text(P, rules, rows, info):
     out += ["  " + line for line in grid(table)]
 
     out += ["", f"prospective acceptance (announced rule, not part of protocol {P['version']}): |e| + U <= {st['tolerance_pct']:g} % (xcp: {st['xcp_tolerance_fraction']:g} |xcp_measured| cal) with U at most",
-            f"  {st['max_uncertainty_fraction_of_tolerance']:g} of that. A probable error is the 50 % half-width; U uses {st['pe_to_95_factor']:g} times it (0.6745 sigma to 2 sigma), a printed 0 as {st['printed_zero_pe_pct']:g} %,",
-            "  xcp by the worst-case correlation. No input provides a numerical uncertainty, so no status is pass; an unknown or too large U, an unconverged required case or a",
-            "  missing value gives not_demonstrated."]
+            f"  {st['max_uncertainty_fraction_of_tolerance']:g} of that. The report does not define its probable error; here it is the half-width of the 50 % interval (0.6745 sigma) and",
+            f"  U = {st['pe_expansion_factor']:g} x PE ({st['pe_expansion_factor']:g} = 2 / 0.6745: 2 sigma, 95.45 % coverage for a normal distribution). A printed 0 enters at its upper bound {st['printed_zero_pe_pct']:g} %,",
+            "  a printed 1 enters as 1 % although it stands for 0.5 to 1.5 %, so only the printed 0 is a bound. xcp uses the worst-case correlation. No input form",
+            "  of the evaluator carries a numerical uncertainty, so no status is pass; an unknown or too large U, an unconverged required case or a missing value gives",
+            "  not_demonstrated."]
     table = [["Mach", "coef", "status", "reason"]]
     for m in machs:
         for q in ("CNa", "Cma", "xcp", "CX0"):
@@ -947,16 +1027,37 @@ def csv_row(r):
             fmt(r.error_pct, ".4f"), fmt(r.pe_pct, ".4g"), r.pe_source, r.within_1pct, " ".join(r.flags), r.detail]
 
 
+def csv_text(header, rows, info=None, info_comment=""):
+    """The text of the output CSV: the header comment, the comment line `info_comment` if there is one, the column row and the rows. With
+    `info` ({(mach, coefficient): Info}) the information columns follow the protocol columns."""
+    out = io.StringIO()
+    out.write(header.rstrip("\n") + "\n")
+    if info_comment:
+        out.write(info_comment.rstrip("\n") + "\n")
+    w = csv.writer(out, lineterminator="\n")
+    w.writerow(COLUMNS + (INFO_COLUMNS if info is not None else []))
+    w.writerows(csv_row(r) + (info_cells(info.get((r.mach, r.coefficient))) if info is not None else []) for r in rows)
+    return out.getvalue()
+
+
 def write_csv(path, header, rows, info=None, info_comment=""):
-    """The protocol columns; with `info` ({(mach, coefficient): Info}) the information columns follow them and `info_comment` is a second
-    comment line."""
+    text = csv_text(header, rows, info, info_comment)
     with open(path, "w", newline="") as fh:
-        fh.write(header.rstrip("\n") + "\n")
-        if info is not None:
-            fh.write(info_comment.rstrip("\n") + "\n")
-        w = csv.writer(fh, lineterminator="\n")
-        w.writerow(COLUMNS + (INFO_COLUMNS if info is not None else []))
-        w.writerows(csv_row(r) + (info_cells(info.get((r.mach, r.coefficient))) if info is not None else []) for r in rows)
+        fh.write(text)
+
+
+def information_layer(P, source, shown, node_of, rows):
+    """(info, csv comment, text lines, failure) of the information pass for the shown rows. The pass is isolated: a bad rules or single-fits
+    file, or an error inside it, becomes the failure text "information pass failed: <reason>" and never reaches the protocol output."""
+    try:
+        rules = load_info_rules()
+        fits = load_single_fits(P, rules)
+        info = information_pass(P, rules, fits, source, shown, node_of, rows)
+        return info, info_header(P, rules, INFO_RULES.parent / rules["single_fits"]["file"]), information_text(P, rules, rows, info), ""
+    except Refused as e:
+        return None, "", [], f"information pass failed: {e}"
+    except Exception as e:  # noqa: BLE001 - whatever goes wrong in the information pass must not take the protocol result with it
+        return None, "", [], f"information pass failed: {type(e).__name__}: {e}"
 
 
 def readable(P, rows, notes):
@@ -1037,6 +1138,10 @@ def parse_args(argv):
 
 
 def run(argv):
+    """Order of the steps, which keeps the unseal log safe: (1) every refusal (options, input, protocol, Mach rule, output directory) comes
+    first and logs nothing; (2) everything is computed and formatted in memory, the held-out values included, and written nowhere; (3) only then
+    the unseal line is appended, before the first held-out value is written or printed; (4) the output is written. An input that is refused, or a
+    computation that fails, therefore never spends an unseal; a held-out value never leaves the process without its log line."""
     args = parse_args(argv)
     P = load_protocol(PROTOCOL)
     if args.unseal_held_out and not (args.reason or "").strip():
@@ -1045,36 +1150,35 @@ def run(argv):
         raise Refused("--reason is only used with --unseal-held-out")
     if not Path(args.input).is_file():
         raise Refused(f"{args.input}: no such file")
-    rules = fits = None
-    if not args.no_info:
-        rules = load_info_rules()
-        fits = load_single_fits(P, rules)
+    if args.out and not Path(args.out).resolve().parent.is_dir():
+        raise Refused(f"{args.out}: the directory of the output file does not exist")
     source = open_source(args.input, P, args)
     node_of = match_machs(P, source)
     dev, held = list(P["split"]["dev_machs"]), list(P["split"]["held_out_machs"])
-    if args.unseal_held_out:
-        log_unseal(UNSEAL_LOG, P, args.reason, args.input, source.sha256, source.companion_hashes())
-        shown, sealed = sorted(dev + held), []
-    else:
-        shown, sealed = sorted(dev), sorted(held)
+    shown, sealed = (sorted(dev + held), []) if args.unseal_held_out else (sorted(dev), sorted(held))
     rows = evaluate_groups(P, source, shown, node_of) + sealed_rows(P, sealed)
     rows.sort(key=lambda r: (r.mach, r.coefficient != "*"))
-    info = None if rules is None else information_pass(P, rules, fits, source, shown, node_of, rows)
-    notes = [f"input {Path(args.input).name} ({source.kind}) sha256 {source.sha256[:16]}"] + source.notes
+    info, info_comment, info_lines, failure = (None, "", [], "") if args.no_info else information_layer(P, source, shown, node_of, rows)
+    notes = [f"input {Path(args.input).name} ({source.kind}) sha256 {source.sha256[:16]}"] + source.header_notes()
     notes.append("held-out Machs " + (f"UNSEALED (logged in {UNSEAL_LOG.name}): {args.reason}" if args.unseal_held_out
                                       else "sealed: " + ", ".join(f"{m:g}" for m in sealed)))
+    text = readable(P, rows, notes) + ("\n\n" + "\n".join(info_lines) if info_lines else "") + (f"\n\n{failure}" if failure else "")
+    csv_out = None
     if args.out:
         header = (f"# Basic Finner evaluation, protocol {P['version']} (doc/data/validation/basic_finner/protocol.json sha256 {sha256(PROTOCOL)}), input "
                   f"{Path(args.input).name} {source.kind} sha256 {source.sha256}; "
                   + ("all Mach numbers (held-out unsealed)" if args.unseal_held_out else "dev Mach numbers only (held-out sealed)")
-                  + "; " + "; ".join(source.notes)
+                  + "; " + "; ".join(source.header_notes())
                   + (f"; companions {source.companion_hashes()}" if source.companions else "")
                   + f". {P['probable_error']['xcp_label']}. Generated by doc/scripts/basic_finner_evaluate.py; error_pct = 100 (model - measured) / |measured|.")
-        write_csv(args.out, header, rows, info, None if info is None else info_header(P, rules, INFO_RULES.parent / rules["single_fits"]["file"]))
+        csv_out = csv_text(header, rows, info, f"# {failure}" if failure else info_comment)
+    if args.unseal_held_out:
+        log_unseal(UNSEAL_LOG, P, args.reason, args.input, source.sha256, source.companion_hashes())
+    if csv_out is not None:
+        with open(args.out, "w", newline="") as fh:
+            fh.write(csv_out)
     if not args.quiet:
-        print(readable(P, rows, notes))
-        if info is not None:
-            print("\n" + "\n".join(information_text(P, rules, rows, info)))
+        print(text)
     return 0
 
 

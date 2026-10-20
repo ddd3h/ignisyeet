@@ -740,12 +740,15 @@ def amplitude(P, rules, md, g):
 
 
 def single_fit_mean(rules, fits, mach):
-    """(dict(mean, n, mach, held), "") or (None, reason): the mean of the fitted single-shot CNa of the group, held-fixed values excluded."""
+    """(dict(mean, n, mach, held), "") or (None, reason): the mean of the fitted single-shot CNa of the group, held-fixed values excluded.
+    Only the groups listed in the rules have a single-fit reference."""
     shots = fits.get(mach, [])
     fitted = [s for s in shots if not s["held"]]
     need = rules["single_fits"]["min_fitted_shots"]
     if len(fitted) < need:
         return None, f"no mean: {len(fitted)} fitted single fit(s) in the group, {need} needed"
+    if mach not in rules["single_fits"]["group_machs"]:
+        return None, "no mean: no single-fit reference is defined for this group (info_rules.json)"
     return {"mean": sum(s["cna"] for s in fitted) / len(fitted), "n": len(fitted), "held": len(shots) - len(fitted),
             "mach": sum(s["mach"] for s in fitted) / len(fitted)}, ""
 
@@ -851,7 +854,8 @@ def info_header(P, rules, fits_path):
             f"alpha_eff = 0 (tangent), {amp['lo_factor']:g} alpha_eff and {amp['hi_factor']:g} alpha_eff against the measured value at that yaw "
             f"(Cma + Cma3 sin^2 alpha; the printed Cma at 0), empty above the largest computed angle: the CFD runs reach "
             f"{P['model_fit']['fit_alpha_max_deg']:g} deg and nothing beyond is extrapolated. info_single_mean / _n / _mach / _err_pct: the mean of the fitted single-shot CNa of the "
-            f"group, the number of those shots, their mean Mach number and the error of CNa against the mean (Table VIII, held-fixed values excluded, at least {rules['single_fits']['min_fitted_shots']} fitted shots; single_fits.csv sha256 {sha256(fits_path)}). "
+            f"group, the number of those shots, their mean Mach number and the error of CNa against the mean (Table VIII, held-fixed values excluded, at least {rules['single_fits']['min_fitted_shots']} fitted shots, defined for the groups "
+            f"{', '.join(f'{m:g}' for m in rules['single_fits']['group_machs'])}; single_fits.csv sha256 {sha256(fits_path)}). "
             f"info_xcp_u_*: uncertainty of the measured xcp propagated from the probable errors of CNa and Cma (probable-error level, a printed 0 used as 0), "
             f"independent and worst-case correlation, in cal and in percent of the arm |xcp - {P['reference_quantities']['moment_reference_cal']:g}|, "
             f"and the worst case with a printed 0 taken as {rules['status']['printed_zero_pe_pct']:g} % (_worst_ub). "
@@ -897,7 +901,8 @@ def information_text(P, rules, rows, info):
                        f"{tangent:+.2f} %, the primary comparison (secant against Cma + Cma3 sin^2 alpha_eff) {primary:+.2f} %, difference {tangent - primary:+.2f} points")
 
     out += ["", f"CNa against the mean of the fitted single-shot values of the group (DREV-TM-9703 Table VIII, single_fits.csv; held-fixed values excluded, at least",
-            f"  {rules['single_fits']['min_fitted_shots']} fitted shots); the shots are at their own Mach numbers, the mean Mach number of the fitted shots is given."]
+            f"  {rules['single_fits']['min_fitted_shots']} fitted shots; defined for the groups {', '.join(f'{m:g}' for m in rules['single_fits']['group_machs'])}); the shots are at their own Mach",
+            "  numbers, the mean Mach number of the fitted shots is given."]
     table = [["Mach", "CNa", "multi-fit", "err %", "single mean", "n", "held", "shot Mach", "err %"]]
     for m in machs:
         r, s = by[(m, "CNa")], info[(m, "CNa")].single

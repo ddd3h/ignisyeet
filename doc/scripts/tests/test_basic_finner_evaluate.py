@@ -1008,7 +1008,7 @@ def test_information_rules_hold_the_decided_values():
     st = RULES["status"]
     assert (st["pe_to_95_factor"], st["tolerance_pct"], st["xcp_tolerance_fraction"], st["max_uncertainty_fraction_of_tolerance"]) == (2.9652, 1.0, 0.01, 0.5)
     assert st["values"] == ["pass", "fail", "not_demonstrated"] and st["xcp_propagation"] == "worst_case"
-    assert RULES["single_fits"]["min_fitted_shots"] == 2
+    assert RULES["single_fits"]["min_fitted_shots"] == 2 and RULES["single_fits"]["group_machs"] == [2.375, 2.718, 3.147, 3.734, 4.3]
     assert P["version"] == "1.1.0" and not any("info" in k for k in json.load(open(ev.PROTOCOL)))      # the protocol itself is untouched
 
 
@@ -1053,8 +1053,25 @@ def test_single_fit_mean_excludes_the_held_fixed_values():
     assert m2718["mean"] == pytest.approx((8.95 + 8.92) / 2) and (m2718["n"], m2718["held"]) == (2, 1)
     m3147 = ev.single_fit_mean(RULES, FITS, 3.147)[0]
     assert m3147["mean"] == pytest.approx((8.72 + 8.41 + 8.19) / 3) and (m3147["n"], m3147["held"]) == (3, 1)
-    assert ev.single_fit_mean(RULES, FITS, 1.832)[0] is None         # one fitted single fit only (11.29)
-    assert ev.single_fit_mean(RULES, FITS, 1.077)[0]["mean"] == pytest.approx((18.73 + 18.02) / 2)    # 18.50 is held
+    got, why = ev.single_fit_mean(RULES, FITS, 1.832)
+    assert got is None and "1 fitted single fit(s)" in why                # one fitted single fit only (11.29)
+    # Mach 1.077 and 1.293 have two fitted single fits each, but no single-fit reference is defined for them
+    for mach in (1.077, 1.293):
+        got, why = ev.single_fit_mean(RULES, FITS, mach)
+        assert got is None and "no single-fit reference is defined for this group" in why
+    wide = {"single_fits": dict(RULES["single_fits"], group_machs=[1.077])}
+    assert ev.single_fit_mean(wide, FITS, 1.077)[0]["mean"] == pytest.approx((18.73 + 18.02) / 2)    # 18.50 is held: not in the mean
+
+
+def test_a_dev_group_without_a_defined_single_fit_reference_prints_n_a(tmp_path, capsys):
+    out = tmp_path / "eval.csv"
+    assert run_cli(cubic_table(tmp_path / "t"), "--out", out) == 0
+    shown = capsys.readouterr().out
+    cna = {r["mach"]: r for r in csv.DictReader(l for l in open(out) if not l.startswith("#")) if r["coefficient"] == "CNa"}
+    assert cna["1.293"]["info_single_mean"] == "" and "no single-fit reference is defined for this group" in cna["1.293"]["info_notes"]
+    assert cna["2.375"]["info_single_mean"] != "" and cna["3.734"]["info_single_mean"] != ""
+    assert "Mach 1.293: no mean: no single-fit reference is defined for this group" in shown
+    assert "defined for the groups 2.375, 2.718, 3.147, 3.734, 4.3" in shown and "defined for the groups 2.375, 2.718, 3.147, 3.734, 4.3" in out.read_text()
 
 
 def test_cna_against_the_single_fit_mean_by_hand(tmp_path):

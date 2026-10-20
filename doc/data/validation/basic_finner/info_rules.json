@@ -7,8 +7,9 @@
   },
   "single_fits": {
     "file": "single_fits.csv",
+    "group_machs": [2.375, 2.718, 3.147, 3.734, 4.3],
     "min_fitted_shots": 2,
-    "rule": "Reference variant of CNa: the arithmetic mean of the fitted single-shot CNa (DREV-TM-9703 Table VIII) of the shots of the Table IX group, as listed in protocol.json. A CNa that Table VIII marks as held fixed was not fitted and is excluded from the mean. The shots are at their own Mach numbers; the mean Mach number of the fitted shots is given beside the mean. With fewer than min_fitted_shots fitted shots in the group there is no mean."
+    "rule": "Reference variant of CNa for the Table IX groups listed in group_machs: the arithmetic mean of the fitted single-shot CNa (DREV-TM-9703 Table VIII) of the shots of the group, as listed in protocol.json. A CNa that Table VIII marks as held fixed was not fitted and is excluded from the mean. The shots are at their own Mach numbers; the mean Mach number of the fitted shots is given beside the mean. With fewer than min_fitted_shots fitted shots in the group there is no mean. For a group that is not listed no single-fit reference is defined."
   },
   "xcp_uncertainty": {
     "rule": "Propagation of the probable errors of CNa (A) and Cma (B) to xcp = x_ref - B/A with the covariance unknown: u_x^2 = u_B^2/A^2 + B^2 u_A^2/A^4 - 2 B/A^3 Cov(A, B), |Cov| <= u_A u_B; u_A = |A| PE_CNa/100, u_B = |B| PE_Cma/100. The independent value is Cov = 0, the worst-case value takes the correlation that maximises u_x: u_x = u_B/|A| + |B| u_A/A^2. B includes the Cma3 term of the measured Cma at alpha_eff. The values are at the level of the printed probable errors (a printed 0 is used as 0, so they are lower bounds there), in calibres and in percent of the arm |xcp - 5.50| = |B/A| to the moment reference point."

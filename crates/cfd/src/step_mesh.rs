@@ -730,7 +730,8 @@ pub fn step_mesh_hash(p: &StepParams, file_bytes: &[u8]) -> String {
     let json = serde_json::to_string(&q).unwrap_or_default();
     if q.tip_refine.is_some() {
         let (script, rule) = (tip_edges::mesh_script(SCRIPT), tip_edges::rule_key());
-        let parts: [&[u8]; 7] = [file_bytes, json.as_bytes(), script.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes(), tip_edges::SCRIPT.as_bytes(), rule.as_bytes()];
+        let parts: [&[u8]; 7] =
+            [file_bytes, json.as_bytes(), script.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes(), tip_edges::SCRIPT.as_bytes(), rule.as_bytes()];
         return hash_parts(&parts);
     }
     hash_parts(&[file_bytes, json.as_bytes(), SCRIPT.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes()])
@@ -1058,7 +1059,7 @@ pub fn ensure_mesh_step(
     params.mode = "mesh".into();
     params.min_size = opt.level_length(min_size(feature, opt.wall_size));
     // The fin tip faces of the shape for the edge refinement of the RANS meshes (the same for every Mach number).
-    let tips = (opt.model == FlowModel::Rans && opt.tip_refinement_enabled()).then(|| tip_edges::select(&report.faces, geom.fins.as_ref(), opt.wall_size));
+    let tips = tip_selection(opt, &report.faces, geom);
     if let Some(tip_edges::Selection::NoTipFace(why)) = &tips {
         eprintln!("note: aero.cfd: the fin-tip edge refinement is not applied: {why}");
     }
@@ -1088,7 +1089,9 @@ pub fn ensure_mesh_step(
                 Ok((mut stats, hash, was_cached)) => {
                     match &tips {
                         Some(tip_edges::Selection::NoFins) => stats.tip_refinement = Some(tip_edges::TipRecord::not_applicable("the rocket has no fins")),
-                        Some(tip_edges::Selection::NoTipFace(why)) => stats.tip_refinement = Some(tip_edges::TipRecord::not_applicable(format!("no fin tip face: {why}"))),
+                        Some(tip_edges::Selection::NoTipFace(why)) => {
+                            stats.tip_refinement = Some(tip_edges::TipRecord::not_applicable(format!("no fin tip face: {why}")))
+                        }
                         _ => {}
                     }
                     match stats.tip_refinement.as_ref() {
@@ -1152,6 +1155,12 @@ pub fn ensure_mesh_step(
             .collect();
         return Ok((meshes, ropt));
     }
+}
+
+/// The fin-tip edge refinement the RANS meshes of `opt` ask for on the faces `faces` of the prepared shape: `None` for Euler
+/// and for `tip_refinement = false` (the meshes are those without the key), otherwise what [`tip_edges::select`] finds.
+pub fn tip_selection(opt: &CfdOptions, faces: &[FaceInfo], geom: &Geometry) -> Option<tip_edges::Selection> {
+    (opt.model == FlowModel::Rans && opt.tip_refinement_enabled()).then(|| tip_edges::select(faces, geom.fins.as_ref(), opt.wall_size))
 }
 
 /// Marker of `mesh_step.py` when the quarter domain cannot be cut from the shape.
@@ -1333,7 +1342,8 @@ fn run_tip_mesh(opt: &CfdOptions, dir: &Path, base: &StepParams, req: &tip_edges
             }
             let used = StepParams { out_su2: base.out_su2.clone(), stats_json: base.stats_json.clone(), ..attempt_params(&attempt) };
             std::fs::write(dir.join("params.json"), serde_json::to_string_pretty(&used)?)?;
-            let mut written = std::fs::read_to_string(tdir.join("mesh_stats.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).unwrap_or_default();
+            let mut written =
+                std::fs::read_to_string(tdir.join("mesh_stats.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).unwrap_or_default();
             if let Some(o) = written.as_object_mut() {
                 o.insert("tip_refinement".into(), serde_json::to_value(&stats.tip_refinement)?);
             }
@@ -1742,16 +1752,26 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
             s.clear();
         }
         q.threads = 0;
-        let unrefined = hash_parts(&[b"x", serde_json::to_string(&q).unwrap().as_bytes(), SCRIPT.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes()]);
+        let unrefined =
+            hash_parts(&[b"x", serde_json::to_string(&q).unwrap().as_bytes(), SCRIPT.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes()]);
         assert_eq!(step_mesh_hash(&p, b"x"), unrefined);
         // A request: its own hash, which follows the edge size and the faces; the prepared shape does not depend on it.
-        let face = tip_edges::TipFace { tag: 5, normal: [0.0, 1.0, 0.0], point: [0.289, 0.045, 0.0], bbox: [0.27, 0.045, -0.0012, 0.3, 0.045, 0.0012], width: 1.26e-3 };
+        let face = tip_edges::TipFace {
+            tag: 5,
+            normal: [0.0, 1.0, 0.0],
+            point: [0.289, 0.045, 0.0],
+            bbox: [0.27, 0.045, -0.0012, 0.3, 0.045, 0.0012],
+            width: 1.26e-3,
+        };
         let req = tip_edges::request(vec![face.clone()], 0.0015);
         let t = StepParams { tip_refine: Some(req.clone()), ..p.clone() };
         let ht = step_mesh_hash(&t, b"x");
         assert_ne!(ht, unrefined);
         assert_ne!(ht, step_mesh_hash(&StepParams { tip_refine: Some(tip_edges::TipRefine { size: 1.4000014e-4, ..req.clone() }), ..p.clone() }, b"x"));
-        assert_ne!(ht, step_mesh_hash(&StepParams { tip_refine: Some(tip_edges::TipRefine { faces: vec![face.clone(), face], ..req.clone() }), ..p.clone() }, b"x"));
+        assert_ne!(
+            ht,
+            step_mesh_hash(&StepParams { tip_refine: Some(tip_edges::TipRefine { faces: vec![face.clone(), face], ..req.clone() }), ..p.clone() }, b"x")
+        );
         assert_eq!(prepare_hash(&p, b"x"), prepare_hash(&t, b"x"));
         // The script of the request is the script with the tip field; every key the module reads is in the parameters.
         assert_eq!(SCRIPT.matches(tip_edges::ANCHOR).count(), 1);
@@ -1768,6 +1788,37 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
         }
         assert!(keys >= 5, "{keys}");
         assert_eq!(j["tip_refine"]["size"], serde_json::json!(0.00014));
+    }
+
+    #[test]
+    fn only_rans_without_false_asks_for_the_tip_refinement() {
+        let g = sample_geom();
+        let f = g.fins.as_ref().unwrap();
+        // A planar face at the tip radius of the sample's fins, facing radially outward, along the tip chord, 2.7 mm wide.
+        let r_tip = f.body_radius + f.span;
+        let tip = FaceInfo {
+            tag: 21,
+            kind: "BSpline surface".into(),
+            area: 2.7e-4,
+            centroid: [1.43, r_tip, 0.0],
+            normal: [0.0, 1.0, 0.0],
+            planar: true,
+            width: 2.7e-3,
+            bbox: [1.43 - 0.5 * f.tip_chord, r_tip, -0.002, 1.43 + 0.5 * f.tip_chord, r_tip, 0.002],
+            base: false,
+        };
+        let step = |o: CfdOptions| CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), ..o };
+        let rans = step(CfdOptions::rans());
+        assert!(matches!(tip_selection(&rans, std::slice::from_ref(&tip), &g), Some(tip_edges::Selection::Faces(v)) if v.len() == 1 && v[0].tag == 21));
+        assert!(matches!(
+            tip_selection(&step(CfdOptions { tip_refinement: Some(true), ..CfdOptions::rans() }), std::slice::from_ref(&tip), &g),
+            Some(tip_edges::Selection::Faces(_))
+        ));
+        // `false` and Euler: no request, so the parameters, the script and the hash stay those of a configuration without the key.
+        assert_eq!(tip_selection(&step(CfdOptions { tip_refinement: Some(false), ..CfdOptions::rans() }), std::slice::from_ref(&tip), &g), None);
+        assert_eq!(tip_selection(&step(CfdOptions { base_treatment: Some(BaseTreatment::Flat), ..Default::default() }), std::slice::from_ref(&tip), &g), None);
+        // RANS on a shape without a tip face: asked for, nothing found.
+        assert!(matches!(tip_selection(&rans, &[], &g), Some(tip_edges::Selection::NoTipFace(_))));
     }
 
     #[test]

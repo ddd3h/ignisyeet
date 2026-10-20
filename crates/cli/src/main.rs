@@ -3807,7 +3807,8 @@ mod tests {
         let (u, f) = (keys(&unset), keys(&off));
         assert!(u.0 != f.0 && u.1 != f.1 && u.2 != f.2);
         // The rebuilt geometry and Euler: no stamp whatever the key says (an explicit `true` is refused there).
-        for c in [cfg("cfd", "rans", ""), cfg("cfd", "rans", "tip_refinement = false"), cfg("cfd", "euler", ""), cfg("cfd", "euler", "tip_refinement = false")] {
+        for c in [cfg("cfd", "rans", ""), cfg("cfd", "rans", "tip_refinement = false"), cfg("cfd", "euler", ""), cfg("cfd", "euler", "tip_refinement = false")]
+        {
             assert!(stamp(&c).is_none() && !c.aero.cfd.refines_tip_edges());
         }
         assert_eq!(keys(&cfg("cfd", "rans", "")), keys(&cfg("cfd", "rans", "tip_refinement = false")));

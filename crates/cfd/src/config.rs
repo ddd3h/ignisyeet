@@ -1447,7 +1447,10 @@ mod tests {
         assert!(cad.tip_refinement_enabled() && !cad.refines_tip_edges());
         CfdOptions { tip_refinement: Some(false), ..CfdOptions::rans() }.validate().unwrap();
         // Explicit `true`: an error with Euler (any surface) and with RANS off the CAD B-rep.
-        let e = step(CfdOptions { tip_refinement: Some(true), base_treatment: Some(BaseTreatment::Flat), ..Default::default() }).validate().unwrap_err().to_string();
+        let e = step(CfdOptions { tip_refinement: Some(true), base_treatment: Some(BaseTreatment::Flat), ..Default::default() })
+            .validate()
+            .unwrap_err()
+            .to_string();
         assert!(e.starts_with("[IY-C144] ") && e.contains("model = \"rans\""), "{e}");
         let e = CfdOptions { tip_refinement: Some(true), ..Default::default() }.validate().unwrap_err().to_string();
         assert!(e.starts_with("[IY-C144] "), "{e}");

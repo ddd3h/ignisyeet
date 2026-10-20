@@ -131,7 +131,7 @@ pub fn select(faces: &[FaceInfo], fins: Option<&FinSet>, wall_size: f64) -> Sele
     for face in faces.iter().filter(|x| !x.base && x.planar) {
         let (c, n) = (face.centroid, face.normal);
         let (r, nn) = (c[1].hypot(c[2]), norm(n));
-        if !(r > 0.0 && nn > 0.0) {
+        if r <= 0.0 || nn <= 0.0 || r.is_nan() || nn.is_nan() {
             continue;
         }
         let radial = ((n[1] * c[1] + n[2] * c[2]) / (r * nn)).abs() >= RADIAL_COS;
@@ -247,7 +247,7 @@ pub fn judge(stats: &MeshStats, tips: (f64, usize), tips_unrefined: Option<f64>)
     if q.bl_top_faces == 0 {
         fails.push("it has no faces at the layer top".to_string());
     }
-    if !(m.top_ratio_p99 <= RULE_TOP_RATIO_P99) {
+    if m.top_ratio_p99.is_nan() || m.top_ratio_p99 > RULE_TOP_RATIO_P99 {
         fails.push(format!("99 % of the size jumps at the layer top are within {:.2}, more than {RULE_TOP_RATIO_P99}", m.top_ratio_p99));
     }
     if q.bl_top_faces_above_10 as f64 > RULE_TOP_ABOVE_10_FRACTION * q.bl_top_faces as f64 {
@@ -475,10 +475,7 @@ impl TipRecord {
                 self.attempts.len(),
                 attempts(self.requested_size.unwrap_or(0.0)).len()
             ),
-            "fallback" => format!(
-                "fin-tip edges: not refined, the mesh without the refinement is used ({}){rule}",
-                self.reason.as_deref().unwrap_or("")
-            ),
+            "fallback" => format!("fin-tip edges: not refined, the mesh without the refinement is used ({}){rule}", self.reason.as_deref().unwrap_or("")),
             _ => format!("fin-tip edges: not applied ({})", self.reason.as_deref().unwrap_or("")),
         }
     }
@@ -686,7 +683,9 @@ mod tests {
         assert_eq!(judge(&stats(5.0, 10_000, 10), tips(0.0035), None).1, Verdict::NeedsUnrefined);
         assert!(pass(&stats(5.0, 10_000, 10), tips(0.0005), Some(0.000494)));
         assert!(pass(&stats(5.0, 10_000, 10), tips(0.000494), Some(0.000494)));
-        assert!(matches!(judge(&stats(5.0, 10_000, 10), tips(0.0035), Some(0.0060)).1, Verdict::Fail(w) if w.contains("0.00350") && w.contains("near the fin tips")));
+        assert!(
+            matches!(judge(&stats(5.0, 10_000, 10), tips(0.0035), Some(0.0060)).1, Verdict::Fail(w) if w.contains("0.00350") && w.contains("near the fin tips"))
+        );
         // A failing p99 or count does not ask for the unrefined mesh; no tetrahedron near the tips fails.
         assert!(matches!(judge(&stats(25.0, 10_000, 10), tips(0.001), None).1, Verdict::Fail(_)));
         assert!(matches!(judge(&stats(5.0, 10_000, 10), (f64::INFINITY, 0), None).1, Verdict::Fail(w) if w.contains("no tetrahedron")));
@@ -744,7 +743,7 @@ mod tests {
 
     #[test]
     fn the_fallback_chain_retries_crashes_and_falls_back_on_the_rule_memory_and_other_errors() {
-        let abort = "[IY-F011] RANS mesh of M = 2.718: gmsh meshing of the CAD surface failed (killed by signal 6) (log: m.log):\ncorrupted size vs. prev_size";
+        let abort = "[IY-F011] RANS mesh of M = 3.147: gmsh meshing of the CAD surface failed (killed by signal 6) (log: m.log):\ncorrupted size vs. prev_size";
         let ok = |_: f64| Ok(());
         // Abort, abort, mesh: the third attempt (size + 2e-6) is accepted.
         let (end, log, calls) = chain(&[Err(abort), Err(abort), Ok(1.0)], ok);
@@ -766,7 +765,8 @@ mod tests {
         assert_eq!(log.last().unwrap().algorithm3d, 1);
         assert!(matches!(end, ChainEnd::Fallback(r) if r.starts_with("gmsh crashed in all 4 attempts") && r.contains("Delaunay")));
         // Out of memory or another error: no further attempts.
-        let oom = "[IY-F011] gmsh meshing failed (killed by signal 9 (most likely out of memory: close other programs or use a larger wall_size)) (log: m.log):";
+        let oom =
+            "[IY-F011] gmsh meshing failed (killed by signal 9 (most likely out of memory: close other programs or use a larger wall_size)) (log: m.log):";
         let (end, _, calls) = chain(&[Err(oom), Ok(1.0)], ok);
         assert!(calls == 1 && matches!(end, ChainEnd::Fallback(r) if r.contains("out of memory")));
         let layer = "gmsh meshing failed (log: m.log):\n[IY-F038] mesh error: the prismatic boundary layer is invalid";
@@ -793,8 +793,13 @@ mod tests {
         }
         assert_eq!(back, base);
         // The tip field comes after the size field and before the surface mesh; it is gone before the prism layer.
-        let (f, a, m, r, b) =
-            (s.find("size_field(wall + cap)\n    import").unwrap(), s.find("tip_edges.apply").unwrap(), s.find("    surface_mesh()\n    tip_edges").unwrap(), s.find("tip_edges.restore").unwrap(), s.find("bl_layer.build(").unwrap());
+        let (f, a, m, r, b) = (
+            s.find("size_field(wall + cap)\n    import").unwrap(),
+            s.find("tip_edges.apply").unwrap(),
+            s.find("    surface_mesh()\n    tip_edges").unwrap(),
+            s.find("tip_edges.restore").unwrap(),
+            s.find("bl_layer.build(").unwrap(),
+        );
         assert!(f < a && a < m && m < r && r < b);
         // The module reads what the parameters give it.
         for k in ["p[\"tip_refine\"]", "tr[\"size\"]", "tr[\"sampling\"]", "s[\"normal\"]", "s[\"point\"]", "s[\"bbox\"]", "p[\"min_size\"]", "p[\"growth\"]"] {
@@ -814,9 +819,15 @@ mod tests {
         let j = serde_json::to_value(&na).unwrap();
         assert_eq!(j["status"], "not_applicable");
         assert!(j.get("size").is_none() && j.get("attempts").is_none() && j.get("rule").is_none());
-        let fb = TipRecord { status: "fallback".into(), reason: Some("gmsh crashed in all 4 attempts".into()), requested_size: Some(0.00014), tip_faces: 4, ..Default::default() };
-        let w = fallback_warning(2.718, &fb);
-        assert!(w.starts_with("[IY-F516] RANS mesh of M = 2.718:") && w.contains("0.1400 mm on 4 tip face(s)") && w.contains("gmsh crashed in all 4"), "{w}");
+        let fb = TipRecord {
+            status: "fallback".into(),
+            reason: Some("gmsh crashed in all 4 attempts".into()),
+            requested_size: Some(0.00014),
+            tip_faces: 4,
+            ..Default::default()
+        };
+        let w = fallback_warning(3.147, &fb);
+        assert!(w.starts_with("[IY-F516] RANS mesh of M = 3.147:") && w.contains("0.1400 mm on 4 tip face(s)") && w.contains("gmsh crashed in all 4"), "{w}");
         let ap = TipRecord {
             status: "applied".into(),
             reason: None,
@@ -839,7 +850,10 @@ mod tests {
             cells_unrefined: None,
         };
         let s = ap.summary();
-        assert!(s.contains("0.1400 mm on 4 tip face(s)") && s.contains("3 face(s) and 12 curve(s)") && s.contains("attempt 1 of 4") && s.contains("45 of 36746"), "{s}");
+        assert!(
+            s.contains("0.1400 mm on 4 tip face(s)") && s.contains("3 face(s) and 12 curve(s)") && s.contains("attempt 1 of 4") && s.contains("45 of 36746"),
+            "{s}"
+        );
         let back: TipRecord = serde_json::from_value(serde_json::to_value(&ap).unwrap()).unwrap();
         assert_eq!(back, ap);
     }

@@ -34,10 +34,10 @@ pub mod su2cfg;
 pub mod surface;
 pub mod symmetry;
 pub mod table;
-pub mod tip_edges;
 #[cfg(test)]
 #[path = "../../../testutil/tmp.rs"]
 mod test_tmp;
+pub mod tip_edges;
 pub mod tools;
 
 pub use config::{

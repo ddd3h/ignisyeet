@@ -810,13 +810,13 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
    * - .. _cfg-aero-cfd-limiter:
 
        ``aero.cfd.limiter``
-          文字列、なし（RANS は ``"van_albada_edge"``、Euler は常に Venkatakrishnan）
-     - 2 次精度の再構成の制限関数。選べる値は ``"van_albada_edge"``、``"venkatakrishnan"``。RANS では、2 次精度の段の制限関数をこの値にし、書かなければ ``"van_albada_edge"`` である。``"van_albada_edge"`` は RANS だけで指定できる。Euler は常に Venkatakrishnan を使い、書かないときも ``"venkatakrishnan"`` と書くときも結果は変わらず、``"van_albada_edge"`` はエラーである。``scheme = "jst"`` は再構成を使わないので、このキーを書くとエラーである。RANS の 1 次精度の起動の段には働かない（:ref:`sec-cfd-int-discretization`）。
+          文字列、なし（RANS は ``"venkatakrishnan"``、Euler は常に Venkatakrishnan）
+     - 2 次精度の再構成の制限関数。選べる値は ``"venkatakrishnan"``、``"van_albada_edge"``。RANS では、2 次精度の段の制限関数をこの値にし、書かなければ ``"venkatakrishnan"`` である。``"van_albada_edge"`` は RANS だけで指定できる。Euler は常に Venkatakrishnan を使い、書かないときも ``"venkatakrishnan"`` と書くときも結果は変わらず、``"van_albada_edge"`` はエラーである。``scheme = "jst"`` は再構成を使わないので、このキーを書くとエラーである。RANS の 1 次精度の起動の段には働かない（:ref:`sec-cfd-int-discretization`）。
    * - .. _cfg-aero-cfd-nondimensional:
 
        ``aero.cfd.nondimensional``
-          真偽値、``false``
-     - RANS を無次元の定式化で解く。``true`` にすると、1 次精度の起動の段、2 次精度の段、その解き直しのすべてで、自由流の圧力、密度、温度を 1 とした無次元の変数で解く。``false`` は SI 単位で解く。方程式は変わらず、変わるのは単位を持つ閾値の基準である。Venkatakrishnan の制限関数の閾値は、自由流の値の約 1 % になる。``limiter = "van_albada_edge"`` の閾値は ``1e-16`` と、どちらの単位でも無視できるほど小さいので、組み合わせても単位が変わるだけである。残差の値は無次元の単位になり、SI 単位の計算の値とは比べられない。Euler と ``scheme = "jst"`` では指定できずエラーである。``true`` と ``false`` の係数表は別に保存され、リスタートファイルは定式化の違うものを読まない（:ref:`sec-cfd-int-discretization`、:ref:`sec-cfd-int-rans-stages`）。
+          真偽値、なし（RANS の ``"roe"`` と ``"hllc"`` は ``true``、Euler と ``scheme = "jst"`` は SI 単位）
+     - RANS を無次元の定式化で解く。書かなければ ``true`` で、1 次精度の起動の段、2 次精度の段、その解き直しのすべてで、自由流の圧力、密度、温度を 1 とした無次元の変数で解く。``false`` は SI 単位で解く。方程式は変わらず、変わるのは単位を持つ閾値の基準である。Venkatakrishnan の制限関数の閾値は、自由流の値の約 1 % になる。``limiter = "van_albada_edge"`` の閾値は ``1e-16`` と、どちらの単位でも無視できるほど小さいので、組み合わせても単位が変わるだけである。残差の値は、無次元の計算では無次元の単位になり、SI 単位の計算の値とは比べられない。Euler と ``scheme = "jst"`` は、キーを書かなければ SI 単位で解く。この二つで ``true`` を指定するとエラーである。``false`` は書いてもよい。``true`` と ``false`` の係数表は別に保存され、リスタートファイルは定式化の違うものを読まない（:ref:`sec-cfd-int-discretization`、:ref:`sec-cfd-int-rans-stages`）。
    * - .. _cfg-aero-cfd-prefix:
 
        ``aero.cfd.prefix``

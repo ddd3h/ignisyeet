@@ -831,6 +831,8 @@ RANS の検証
 ``model = "rans"``\ （SA-neg、プリズム層つきのメッシュ、1 次精度の起動の段と 2 次精度の段）を、平板の摩擦の基準解と相関式、円すいの理論解、フィンなし胴体の摩擦の見積もり、サンプル機体のメッシュ収束、Euler の CFD と Barrowman 法との相互比較で確かめた。
 項目には V1〜V8 の番号を付ける。V1〜V4、V6 は検証（基準解、相関式、理論解、収束との比較）、V7 と V8 の Euler との比較は相互比較である。比べる相手はどれも計算、相関式、理論であり、実測との比較（妥当性確認）は含まない。
 計算には SU2 8.3.0、gmsh 4.15.2、Open MPI 5.0.11 を使い、Intel Core i7-12700（20 スレッド、メモリ 30 GB、ほかの計算と共用）で行った。
+RANS の計算（V1〜V4、V6、V8 と、V7 の RANS 側）はすべて、辺ごとの Van Albada の制限関数と SI 単位（``limiter = "van_albada_edge"``、``nondimensional = false`` と書いたときの設定）で行った。V7 の Euler の計算は、Euler が常に使う Venkatakrishnan の制限関数と SI 単位である。
+既定の節点ごとの Venkatakrishnan の制限関数と無次元の定式化の組み合わせでは、この節の RANS の項目を確かめていない。
 
 
 .. _tbl-rans-gates:
@@ -872,7 +874,7 @@ V7 の :math:`M=2`、:math:`\alpha=4^\circ` の値は、:math:`\alpha=-4^\circ` 
 平板（V1、V2）
 ~~~~~~~~~~~~~~
 
-NASA Turbulence Modeling Resource（TMR）の 2 次元の平板（2DZP）の格子 69×49、137×97、273×193 を、CFD モードと同じ設定（SA-neg、Roe、1 次精度の起動の段、MUSCL と Van Albada の制限関数）で解いた。
+NASA Turbulence Modeling Resource（TMR）の 2 次元の平板（2DZP）の格子 69×49、137×97、273×193 を、CFD モードで ``limiter = "van_albada_edge"``、``nondimensional = false`` と書いたときと同じ設定（SA-neg、Roe、1 次精度の起動の段、MUSCL と Van Albada の制限関数、SI 単位）で解いた。
 単位長さあたりの Reynolds 数 :math:`5\times10^6`、温度 300 K、断熱壁で、:math:`M=0.2` と :math:`M=2` を解き、残差を 8 桁下げた（:math:`M=2` の 137×97 だけは 20000 反復の上限で 5.8 桁）。
 :math:`x=0.97` の摩擦係数 :math:`c_f` を、:math:`M=0.2` では TMR の CFL3D と FUN3D の SA の解（545×385 の平均、:math:`2.7055\times10^{-3}`）と、:math:`M=2` では van Driest II の相関式（Kármán–Schoenherr の式、回復係数 0.89）と比べた。
 

@@ -2702,14 +2702,14 @@ exit 0
         let all = |out: &[CaseOutcome], cached: bool| out.len() == 6 && out.iter().all(|o| o.result.is_some() && o.cached == cached);
         let e = env_rans("rans_limiter_cache", "ok");
         let default = e.opt.clone();
-        let spelled = CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), ..default.clone() };
-        let venkat = CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..default.clone() };
+        let spelled = CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..default.clone() };
+        let edge = CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), ..default.clone() };
         let hllc = CfdOptions { scheme: Scheme::Hllc, ..default.clone() };
         assert!(all(&solve(&e, &default), false));
         assert!(all(&solve(&e, &default), true));
-        assert!(all(&solve(&e, &spelled), true), "an unset key and \"van_albada_edge\" are one setting");
-        assert!(all(&solve(&e, &venkat), false), "another limiter re-solves every case");
-        assert!(all(&solve(&e, &venkat), true));
+        assert!(all(&solve(&e, &spelled), true), "an unset key and \"venkatakrishnan\" are one setting");
+        assert!(all(&solve(&e, &edge), false), "another limiter re-solves every case");
+        assert!(all(&solve(&e, &edge), true));
         assert!(all(&solve(&e, &hllc), false), "another flux re-solves every case");
         assert!(all(&solve(&e, &hllc), true));
         assert!(all(&solve(&e, &default), false), "and back");
@@ -2800,7 +2800,7 @@ exit 0
     /// (`records`), and that can swap the record of the startup restart before the first second-order stage (`swap`).
     fn env_rans_recording(name: &str, mode: &str, nondimensional: bool) -> Env {
         let mut e = env_rans(name, mode);
-        e.opt.nondimensional = nondimensional;
+        e.opt.nondimensional = Some(nondimensional);
         let script = e.dir.join("su2_recording.sh");
         std::fs::write(
             &script,
@@ -2979,8 +2979,8 @@ exec "$d/su2_mock_rans.sh" "$@"
         // The input hash holds the SU2 text, which names the formulation.
         let e = env_rans("formulation_hash", "ok");
         let spec = CaseSpec::new(0.5, 4.0);
-        let si = e.opt.clone();
-        let nd = CfdOptions { nondimensional: true, ..e.opt.clone() };
+        let si = CfdOptions { nondimensional: Some(false), ..e.opt.clone() };
+        let nd = CfdOptions { nondimensional: Some(true), ..e.opt.clone() };
         let hash = |o: &CfdOptions| {
             let setup = RunSetup { opt: o, ..e.setup() };
             let text = hash_text(&setup, &spec);
@@ -2989,7 +2989,11 @@ exec "$d/su2_mock_rans.sh" "$@"
         let ((h_si, t_si), (h_nd, t_nd)) = (hash(&si), hash(&nd));
         assert!(t_si.contains("REF_DIMENSIONALIZATION= DIMENSIONAL") && t_nd.contains("REF_DIMENSIONALIZATION= FREESTREAM_PRESS_EQ_ONE"));
         assert_ne!(h_si, h_nd);
-        assert_eq!(h_si, hash(&CfdOptions { nondimensional: false, ..si.clone() }).0);
+        // The key left out is the non-dimensional formulation of a RANS run with Roe or HLLC (SI units with `scheme = "jst"`).
+        assert_eq!(h_nd, hash(&e.opt).0);
+        assert_eq!(h_si, hash(&CfdOptions { nondimensional: Some(false), ..e.opt.clone() }).0);
+        let jst = |key| CfdOptions { scheme: Scheme::Jst, nondimensional: key, ..e.opt.clone() };
+        assert_eq!(hash(&jst(None)).0, hash(&jst(Some(false))).0);
         // A stored result of one formulation is read back by that formulation only.
         let dir = e.dir.join("stored");
         let result = |h: &str| -> CaseResult {
@@ -3010,7 +3014,7 @@ exec "$d/su2_mock_rans.sh" "$@"
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let e = env_rans("formulation_resume", "ok");
         let solve = |nondimensional: bool| {
-            let opt = CfdOptions { nondimensional, ..e.opt.clone() };
+            let opt = CfdOptions { nondimensional: Some(nondimensional), ..e.opt.clone() };
             run_all(&RunSetup { opt: &opt, ..e.setup() }, &|_| {}).unwrap()
         };
         let all = |out: &[CaseOutcome], cached: bool| out.len() == 6 && out.iter().all(|o| o.result.is_some() && o.cached == cached);

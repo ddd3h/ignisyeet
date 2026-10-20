@@ -207,6 +207,7 @@ PDF の組版中に LaTeX がエラーで止まったときは、``doc/build/lat
    ``extract_cfd_fields.py``、``cfd_axial_split.py``¦終わった CFD の実行から、図に使う流れの場とフィンの面ごとの軸力を取り出す
    ``basic_finner_cfd.py``、``basic_finner_compare.py``¦Basic Finner の CFD と係数表を、実測と比べる
    ``rans_*.py``¦RANS の検証の実行と集計（平板、円錐、サンプル機体、メッシュ、粗さ補正）
+   ``base_crosscheck.py``¦Basic Finner の RANS の係数表の、近い後流の箱を置かない実行と置いた実行から、CFD の底面の力とモデルの底面抗力の相互比較の表を作る
    ``perf_profile.sh``¦各段階の実行時間とプロファイルを測る（結果は ``doc/data/perf/``）
    ``cost_measure.py``¦各段階の時間、CPU 時間、メモリ、スレッド数への依存を測る（結果は ``doc/data/cost/``。:ref:`page-cost` の表と図の元になる）
 

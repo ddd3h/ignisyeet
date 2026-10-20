@@ -267,10 +267,10 @@ CFD の底面の力はモデルの底面抗力より大きく、差は Mach 数�
 .. figure:: /_generated/plots/cfd_base_crosscheck.*
    :width: 95%
 
-   Basic Finner の CFD の底面の力 :math:`C_{Fx}(\mathrm{base})` とモデルの底面抗力（左）と、その差 :math:`\delta_{\mathrm{base}}`\ （右。:eq:`eq-cfd-base-check`）。RANS、半領域、CAD のモデルの壁面、``wall_size`` 1.5 mm、``yplus`` 1、迎角 0。
-   フィンの翼端の縁は ``wall_size`` のまま（細かくしない）である。近い後流を細かくしたメッシュは、:ref:`sec-cfd-wake-box` の箱で、目標値の上限を細かくしないメッシュのその範囲の四面体の大きさ（中央値）の 1/1.5 にした。
-   モデルの底面抗力は、IgnisYeet が抽出した形状から求めた値（:math:`0.25/M` に、底面積と後縁の面の面積の和の基準面積に対する比 1.408 を掛けた値）である。
-   白抜きの点は収束の分類が ``stalled`` のケースで、その値は定常な値より最大 1.1 % 大きい。データは ``doc/data/cfd/base_crosscheck.csv``。
+   Basic Finner の CFD の底面の力 :math:`C_{Fx}(\mathrm{base})` とモデルの底面抗力（左）と、その差 :math:`\delta_{\mathrm{base}}`\ （右。:eq:`eq-cfd-base-check`）。RANS、半領域、CAD のモデルの壁面、``wall_size`` 1.5 mm、``yplus`` 1、フィンの翼端の縁を細かくした既定のメッシュ、迎角 0。
+   8 つの Mach 数の係数表を、近い後流の箱を置かずに作った実行と、``wake_refinement = true`` で作った実行の値である。どちらも 1 回の計算である。
+   モデルの底面抗力は、IgnisYeet が抽出した形状から求めた値（:math:`0.25/M` に、底面積と後縁の面の面積の和の基準面積に対する比 1.408 を掛けた値）で、二つの実行で同じである。
+   白抜きの点は、その実行で迎角 0 のケースの収束の分類が ``stalled`` の Mach 数で、その値は窓の平均で、定常な値とは限らない（:ref:`sec-lim-cfd-open`）。停滞する Mach 数は二つのメッシュで違う。データは ``doc/data/cfd/base_crosscheck.csv``。
    見るところは、CFD の底面の力が近い後流のメッシュで変わることと、どちらのメッシュでもモデルの底面抗力との差が低い Mach 数ほど大きいことである。
 
 **1 回の計算で確かめる条件。** 係数表の記録は、Mach 数ごとに次の 5 つの条件の結果を持つ。結果は ``pass``\ （満たす）、``fail``\ （満たさない）、``n/a``\ （その Mach 数や形状には当てはまらない）、``not_evaluated``\ （当てはまるが、その計算では確かめられない）のいずれかである。

@@ -1,0 +1,30 @@
+{
+  "information": "Rules of the information-only columns (info_*) and of the information block of doc/scripts/basic_finner_evaluate.py. Everything these columns hold was read after the measurement was opened. They are not part of the evaluation protocol (protocol.json, version 1.1.0): they never decide a pass or a fail of the protocol and never enter its count of points within the target. The primary columns do not depend on them.",
+  "amplitude": {
+    "lo_factor": 0.7,
+    "hi_factor": 1.4,
+    "rule": "CNa and Cma of the odd cubic through the computed angles of the protocol fit window, at alpha_eff = 0 (the tangent, the linear coefficient of the cubic), at 0.7 alpha_eff, at alpha_eff (the primary value) and at 1.4 alpha_eff. Each is compared with the measured value at the same yaw: CNa as tabulated, Cma + Cma3 sin^2(alpha) (at alpha = 0 this is the printed Cma, the zero-yaw tangent where Cma3 is fitted). A yaw above the largest computed angle is not extrapolated and has no value. With fewer than two computed angles the cubic has no amplitude dependence and no value is given."
+  },
+  "single_fits": {
+    "file": "single_fits.csv",
+    "min_fitted_shots": 2,
+    "rule": "Reference variant of CNa: the arithmetic mean of the fitted single-shot CNa (DREV-TM-9703 Table VIII) of the shots of the Table IX group, as listed in protocol.json. A CNa that Table VIII marks as held fixed was not fitted and is excluded from the mean. The shots are at their own Mach numbers; the mean Mach number of the fitted shots is given beside the mean. With fewer than min_fitted_shots fitted shots in the group there is no mean."
+  },
+  "xcp_uncertainty": {
+    "rule": "Propagation of the probable errors of CNa (A) and Cma (B) to xcp = x_ref - B/A with the covariance unknown: u_x^2 = u_B^2/A^2 + B^2 u_A^2/A^4 - 2 B/A^3 Cov(A, B), |Cov| <= u_A u_B; u_A = |A| PE_CNa/100, u_B = |B| PE_Cma/100. The independent value is Cov = 0, the worst-case value takes the correlation that maximises u_x: u_x = u_B/|A| + |B| u_A/A^2. B includes the Cma3 term of the measured Cma at alpha_eff. The values are at the level of the printed probable errors (a printed 0 is used as 0, so they are lower bounds there), in calibres and in percent of the arm |xcp - 5.50| = |B/A| to the moment reference point."
+  },
+  "status": {
+    "values": ["pass", "fail", "not_demonstrated"],
+    "tolerance_pct": 1.0,
+    "xcp_tolerance_fraction": 0.01,
+    "max_uncertainty_fraction_of_tolerance": 0.5,
+    "pe_to_95_factor": 2.9652,
+    "pe_meaning": "a printed probable error is the half-width of the interval that holds the true value with 50 % probability (0.6745 sigma of a normal distribution); times 2.9652 it is the half-width at 2 sigma, the 95 % level in round terms",
+    "printed_zero_pe_pct": 0.5,
+    "printed_zero_rule": "the report prints integer percent: a printed 0 means below 0.5 % and enters the uncertainty U with its upper bound 0.5 %",
+    "xcp_propagation": "worst_case",
+    "xcp_propagation_why": "the covariance of CNa and Cma is not known, so the worst-case correlation bound is used for U of xcp",
+    "rule": "CNa, Cma, CX0 at one Mach number: |e| + U <= 1 % with U <= 0.5 % (e = error_pct). xcp: in calibres, |e| + U <= 0.01 |xcp_measured| cal with U at most half of that. U is the quadrature sum of the measurement part (printed probable error times 2.9652, for xcp the propagated worst-case value times 2.9652) and of the numerical part, if the input provides one. A required case that is not converged, a missing model value, an unknown uncertainty (no probable error, no numerical uncertainty) or U above the limit give not_demonstrated; otherwise the status is pass or fail.",
+    "numerical_uncertainty": "none of the inputs of the evaluator provides a numerical uncertainty today; without one the status cannot be pass, and none is invented"
+  }
+}

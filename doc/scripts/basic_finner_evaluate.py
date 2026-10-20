@@ -31,6 +31,13 @@ Output: a readable table on stdout and, with --out, a CSV with one row per Mach 
 error_pct = 100 (model - measured) / |measured|.
 within_1pct is yes or no, or invalid for a value that rests on a case that is not converged (the error is printed, the
 point is not counted). A mirror run's +alpha and -alpha cases both enter that rule.
+
+Information only (--no-info leaves it out): after the protocol columns the CSV carries columns info_* and the text output an
+"information" block. They were read after the measurement was opened, are not part of protocol 1.1.0 and are never used for a pass or a
+fail or for the count above; the protocol columns do not depend on them. They hold the amplitude dependence of CNa and Cma (tangent and
+a band around alpha_eff, no value beyond the largest computed angle), CNa against the mean of the fitted single-shot values of the
+group (single_fits.csv), the propagated uncertainty of xcp with the covariance of CNa and Cma unknown, and a prospective acceptance
+status (pass, fail, not_demonstrated). Their rules are in info_rules.json beside protocol.json.
 """
 
 import argparse
@@ -641,6 +648,288 @@ def sealed_rows(P, machs):
     return [Row(m, P["_groups"][m]["alpha_eff_deg"], "*", "", flags=("sealed",), detail="held-out Mach number") for m in machs]
 
 
+# ---- information only -----------------------------------------------------------------------------------------------
+# Everything in this section was read after the measurement was opened. It takes the finished protocol rows and the input again and
+# returns its own cells (Info); it changes no Row, and no protocol column or count is computed from it.
+
+INFO_RULES = HERE / "info_rules.json"
+AMP_LABELS = ("a0", "lo", "hi")
+INFO_COLUMNS = ["info_a0_value", "info_a0_err_pct", "info_lo_value", "info_lo_err_pct", "info_hi_value", "info_hi_err_pct",
+                "info_single_mean", "info_single_n", "info_single_mach", "info_single_err_pct",
+                "info_xcp_u_indep_cal", "info_xcp_u_indep_pct_arm", "info_xcp_u_worst_cal", "info_xcp_u_worst_pct_arm",
+                "info_xcp_u_worst_ub_cal", "info_xcp_u_worst_ub_pct_arm",
+                "info_status", "info_status_reason", "info_notes"]
+
+
+@dataclass
+class Info:
+    """The information cells of one compared row; None, an empty dict or "" where a cell does not apply."""
+
+    amp: dict = field(default_factory=dict)     # CNa, Cma rows: label (a0, lo, hi) -> (CFD value, error_pct against the measured value at that yaw)
+    single: dict = None                         # CNa rows: mean, n, mach (mean Mach of the fitted shots), error_pct; None without a mean
+    xcp_u: tuple = None                         # xcp rows: (independent, worst case, arm, worst case with a printed 0 as its upper bound) [cal]
+    status: str = ""
+    reason: str = ""
+    notes: tuple = ()
+
+
+def load_info_rules(path=None):
+    path = Path(path) if path else INFO_RULES
+    try:
+        r = json.load(open(path))
+        r["amplitude"]["lo_factor"], r["status"]["pe_to_95_factor"], r["single_fits"]["file"]
+    except (OSError, ValueError, KeyError) as e:
+        raise Refused(f"cannot read the information rules {path}: {e}")
+    return r
+
+
+def load_single_fits(P, rules, path=None):
+    """The fitted and held single-shot CNa of Table VIII by Table IX group. The shots of a group must be those of protocol.json."""
+    path = Path(path) if path else INFO_RULES.parent / rules["single_fits"]["file"]
+    try:
+        rows = read_csv(path)
+    except OSError as e:
+        raise Refused(f"cannot read the single fits {path}: {e}")
+    by = {}
+    for r in rows:
+        if num(r["group_mach"]) is not None:
+            by.setdefault(float(r["group_mach"]), []).append({"shot": r["shot"], "mach": float(r["mach"]), "cna": float(r["cna"]),
+                                                              "held": r["held_fixed"] == "1"})
+    for m, g in P["_groups"].items():
+        if sorted(s["shot"] for s in by.get(m, [])) != sorted(g["shots"]):
+            raise Refused(f"{path}: the shots of group Mach {m:g} are not those of protocol.json")
+    return by
+
+
+def odd_cubic_coefficients(alphas_rad, values):
+    """(a, b) of v = a alpha + b alpha^3 through the origin and the points: the same fit as odd_cubic_secant."""
+    x, y = np.asarray(alphas_rad, float), np.asarray(values, float)
+    a, b = np.linalg.lstsq(np.column_stack([x, x**3]), y, rcond=None)[0]
+    return float(a), float(b)
+
+
+def measured_at(g, q, alpha_deg):
+    """The measured CNa, or Cma + Cma3 sin^2(alpha), at the yaw alpha_deg (alpha = 0: the printed Cma, the zero-yaw tangent)."""
+    m = g["measured"]
+    return m["CNa"]["value"] if q == "CNa" else m["Cma"]["value"] + m["Cma3"]["value"] * math.sin(math.radians(alpha_deg)) ** 2
+
+
+def amplitude(P, rules, md, g):
+    """({q: {label: (CFD value, error_pct)}}, notes): CNa and Cma at alpha_eff = 0 (the tangent), 0.7 alpha_eff and 1.4 alpha_eff from the
+    odd cubic of the protocol fit window, each against the measured value at the same yaw. A yaw above the largest computed angle
+    is not extrapolated and has no value."""
+    if md is None:
+        return {}, []
+    fit_max = P["model_fit"]["fit_alpha_max_deg"]
+    used = [a for a in md.angles if 0 < a.alpha_deg <= fit_max + EPS]
+    if len(used) < 2:
+        return {}, ["fewer than two computed angles: no amplitude dependence"]
+    rad = [math.radians(a.alpha_deg) for a in used]
+    coef = {"CNa": odd_cubic_coefficients(rad, [a.cn for a in used]), "Cma": odd_cubic_coefficients(rad, [a.cm for a in used])}
+    top, ae = used[-1].alpha_deg, g["alpha_eff_deg"]
+    where = {"a0": 0.0, "lo": rules["amplitude"]["lo_factor"] * ae, "hi": rules["amplitude"]["hi_factor"] * ae}
+    out, notes = {"CNa": {}, "Cma": {}}, []
+    for label, alpha in where.items():
+        if alpha > top + EPS:
+            notes.append(f"{label}: {alpha:.3f} deg is above the largest computed angle {top:g} deg, not extrapolated")
+            continue
+        for q, (a, b) in coef.items():
+            v, ref = a + b * math.radians(alpha) ** 2, measured_at(g, q, alpha)
+            out[q][label] = (v, 100 * (v - ref) / abs(ref))
+    return out, notes
+
+
+def single_fit_mean(rules, fits, mach):
+    """(dict(mean, n, mach, held), "") or (None, reason): the mean of the fitted single-shot CNa of the group, held-fixed values excluded."""
+    shots = fits.get(mach, [])
+    fitted = [s for s in shots if not s["held"]]
+    need = rules["single_fits"]["min_fitted_shots"]
+    if len(fitted) < need:
+        return None, f"no mean: {len(fitted)} fitted single fit(s) in the group, {need} needed"
+    return {"mean": sum(s["cna"] for s in fitted) / len(fitted), "n": len(fitted), "held": len(shots) - len(fitted),
+            "mach": sum(s["mach"] for s in fitted) / len(fitted)}, ""
+
+
+def xcp_uncertainty(cna, cma, pe_cna_pct, pe_cma_pct):
+    """(independent, worst case) uncertainty of xcp = x_ref - B/A [cal], A = CNa, B = Cma, from u_A = |A| PE_A / 100 and u_B = |B| PE_B / 100:
+    u_x^2 = u_B^2/A^2 + B^2 u_A^2/A^4 - 2 B/A^3 Cov(A, B). Independent: Cov = 0. Worst case: the Cov, |Cov| <= u_A u_B, that maximises
+    u_x, which gives u_x = u_B/|A| + |B| u_A/A^2."""
+    ua, ub = abs(cna) * pe_cna_pct / 100, abs(cma) * pe_cma_pct / 100
+    return math.hypot(ub / cna, cma * ua / cna**2), ub / abs(cna) + abs(cma) * ua / cna**2
+
+
+def acceptance_status(error, tolerance, u_meas, u_num, valid, max_fraction=0.5, unit=""):
+    """(status, reason): pass when |error| + U <= tolerance, fail when not, with U the quadrature sum of the measurement part and the
+    numerical part, U <= max_fraction * tolerance. not_demonstrated when a required case is not converged or the value is missing, when
+    an uncertainty is unknown (None) or when U is above its limit. error, tolerance and the uncertainties are in the same unit."""
+    limit, why = max_fraction * tolerance, []
+    if not valid:
+        why.append("unconverged required case or no model value")
+    if u_meas is None:
+        why.append("no probable error")
+    if u_num is None:
+        why.append("no numerical uncertainty")
+    if u_meas is not None:
+        total = math.hypot(u_meas, u_num or 0.0)
+        if total > limit + EPS:
+            why.append(f"{'measurement U' if u_num is None else 'U'} {total:.3g}{unit} > {limit:.3g}{unit}")
+    if why:
+        return "not_demonstrated", "; ".join(why)
+    total = math.hypot(u_meas, u_num)
+    ok = abs(error) + total <= tolerance + EPS
+    return ("pass" if ok else "fail"), f"|e| {abs(error):.3g}{unit} + U {total:.3g}{unit} {'<=' if ok else '>'} {tolerance:.3g}{unit}"
+
+
+def information_pass(P, rules, fits, source, machs, node_of, rows, numerical=None):
+    """{(mach, coefficient): Info} of the CNa, Cma, xcp and CX0 rows of the given group Mach numbers. `rows` (the finished protocol
+    rows), `source` and the protocol are only read. numerical: {(mach, coefficient): U} of a numerical uncertainty the input provides, at the
+    same 95 % level as the measurement part (percent; xcp in cal); none of the inputs does today, so the statuses are never pass."""
+    numerical = numerical or {}
+    by = {(r.mach, r.coefficient): r for r in rows}
+    st = rules["status"]
+    factor, zero_pe = st["pe_to_95_factor"], st["printed_zero_pe_pct"]
+    upper = lambda pe: None if pe is None else (pe if pe > 0 else zero_pe)  # noqa: E731
+    out = {}
+    for mach in machs:
+        g = P["_groups"][mach]
+        meas, pe, _ = measured_values(P, g)
+        node = node_of[mach]
+        md = source.data(node) if node is not None else None
+        amp, amp_notes = amplitude(P, rules, md, g)
+        mean, mean_note = single_fit_mean(rules, fits, mach)
+        for q in ("CNa", "Cma", "xcp", "CX0"):
+            r = by[(mach, q)]
+            info = Info(notes=tuple(f for f in r.flags if f == "not_converged"))
+            if q in ("CNa", "Cma"):
+                info.amp = amp.get(q, {})
+                info.notes += tuple(amp_notes)
+            if q == "CNa":
+                if mean is not None:
+                    info.single = dict(mean, error_pct=None if r.model is None else 100 * (r.model - mean["mean"]) / abs(mean["mean"]))
+                else:
+                    info.notes += (mean_note,)
+            valid = r.model is not None and "not_converged" not in r.flags
+            if q == "xcp":
+                if pe["CNa"] is not None and pe["Cma"] is not None:
+                    bound = xcp_uncertainty(meas["CNa"], meas["Cma"], upper(pe["CNa"]), upper(pe["Cma"]))[1]
+                    arm = abs(meas["xcp"] - P["reference_quantities"]["moment_reference_cal"])
+                    info.xcp_u = xcp_uncertainty(meas["CNa"], meas["Cma"], pe["CNa"], pe["Cma"]) + (arm, bound)
+                    u_meas = factor * bound
+                else:
+                    u_meas = None
+                error, tol, unit = (None if r.model is None else r.model - r.measured), st["xcp_tolerance_fraction"] * abs(r.measured), " cal"
+            else:
+                u_meas = None if pe[q] is None else factor * upper(pe[q])
+                error, tol, unit = r.error_pct, st["tolerance_pct"], " %"
+            info.status, info.reason = acceptance_status(error, tol, u_meas, numerical.get((mach, q)), valid,
+                                                         st["max_uncertainty_fraction_of_tolerance"], unit)
+            out[(mach, q)] = info
+    return out
+
+
+def info_cells(info):
+    """The strings of INFO_COLUMNS for one row (all empty without an Info)."""
+    if info is None:
+        return [""] * len(INFO_COLUMNS)
+    cells = []
+    for label in AMP_LABELS:
+        v = info.amp.get(label)
+        cells += [fmt(v and v[0], ".8g"), fmt(v and v[1], ".4f")]
+    s = info.single
+    cells += [fmt(s and s["mean"], ".8g"), fmt(s and s["n"], "d"), fmt(s and s["mach"], ".4f"), fmt(s and s["error_pct"], ".4f")]
+    u = info.xcp_u
+    cells += [fmt(u and u[0], ".4g"), fmt(u and 100 * u[0] / u[2], ".3g"), fmt(u and u[1], ".4g"), fmt(u and 100 * u[1] / u[2], ".3g"),
+              fmt(u and u[3], ".4g"), fmt(u and 100 * u[3] / u[2], ".3g")]
+    return cells + [info.status, info.reason, "; ".join(info.notes)]
+
+
+def info_header(P, rules, fits_path):
+    """The comment line that describes the information columns in the CSV."""
+    st, amp = rules["status"], rules["amplitude"]
+    return (f"# information columns (info_*): read after the measurement was opened, not part of protocol {P['version']}, never used for a pass or a fail "
+            f"or for the count of points within {P['target_pct']:g} %. info_a0 / info_lo / info_hi: CNa or Cma (value, error_pct) of the same odd cubic at "
+            f"alpha_eff = 0 (tangent), {amp['lo_factor']:g} alpha_eff and {amp['hi_factor']:g} alpha_eff against the measured value at that yaw "
+            f"(Cma + Cma3 sin^2 alpha; the printed Cma at 0), empty above the largest computed angle: the CFD runs reach "
+            f"{P['model_fit']['fit_alpha_max_deg']:g} deg and nothing beyond is extrapolated. info_single_mean / _n / _mach / _err_pct: the mean of the fitted single-shot CNa of the "
+            f"group, the number of those shots, their mean Mach number and the error of CNa against the mean (Table VIII, held-fixed values excluded, at least {rules['single_fits']['min_fitted_shots']} fitted shots; single_fits.csv sha256 {sha256(fits_path)}). "
+            f"info_xcp_u_*: uncertainty of the measured xcp propagated from the probable errors of CNa and Cma (probable-error level, a printed 0 used as 0), "
+            f"independent and worst-case correlation, in cal and in percent of the arm |xcp - {P['reference_quantities']['moment_reference_cal']:g}|, "
+            f"and the worst case with a printed 0 taken as {rules['status']['printed_zero_pe_pct']:g} % (_worst_ub). "
+            f"info_status: prospective acceptance (pass, fail, not_demonstrated): |e| + U <= {st['tolerance_pct']:g} % (xcp: {st['xcp_tolerance_fraction']:g} |xcp_measured| cal) "
+            f"with U at most {st['max_uncertainty_fraction_of_tolerance']:g} of that; a probable error is the 50 % half-width and U uses {st['pe_to_95_factor']:g} times it "
+            f"(a printed 0 as {st['printed_zero_pe_pct']:g} %, xcp by the worst-case correlation); no numerical uncertainty is provided, so no status is pass. "
+            f"Rules: info_rules.json sha256 {sha256(INFO_RULES)}")
+
+
+def grid(table, left=()):
+    """Aligned text lines of a list of rows (the first one is the header)."""
+    w = [max(len(row[i]) for row in table) for i in range(len(table[0]))]
+    lines = ["  ".join(c.ljust(w[i]) if i in left else c.rjust(w[i]) for i, c in enumerate(row)).rstrip() for row in table]
+    lines.insert(1, "  ".join("-" * x for x in w))
+    return lines
+
+
+def information_text(P, rules, rows, info):
+    """The 'information' block of the text output (lines), for the Mach numbers whose rows are shown."""
+    by = {(r.mach, r.coefficient): r for r in rows if r.coefficient != "*"}
+    machs = sorted({m for m, _ in by})
+    if not machs:
+        return []
+    st, amp_rules = rules["status"], rules["amplitude"]
+    top = P["model_fit"]["fit_alpha_max_deg"]
+    cell = lambda v: "n/a" if v is None else f"{v[0]:.5g} ({v[1]:+.2f})"  # noqa: E731
+    out = [f"information (read after the measurement was opened; not part of protocol {P['version']}; never used for pass/fail or for the count above)"]
+
+    out += ["", f"amplitude dependence: CNa and Cma of the odd cubic at alpha_eff = 0 (tangent), {amp_rules['lo_factor']:g}, 1 and {amp_rules['hi_factor']:g} alpha_eff, with the error [%] against the",
+            f"  measured value at the same yaw. The CFD runs reach {top:g} deg; no value above the largest computed angle is extrapolated (n/a)."]
+    table = [["Mach", "a_eff", "coef", "tangent", f"{amp_rules['lo_factor']:g} a_eff", "a_eff (primary)", f"{amp_rules['hi_factor']:g} a_eff"]]
+    for m in machs:
+        for q in ("CNa", "Cma"):
+            i, r = info[(m, q)], by[(m, q)]
+            table.append([f"{m:g}", f"{r.alpha_eff_deg:.3f}", q, cell(i.amp.get("a0")), cell(i.amp.get("lo")),
+                          "n/a" if r.model is None else f"{r.model:.5g} ({r.error_pct:+.2f})", cell(i.amp.get("hi"))])
+    out += ["  " + line for line in grid(table, left=(0, 2))]
+    for m in machs:
+        g = P["_groups"][m]
+        if g["measured"]["Cma3"]["value"] != 0 and "a0" in info[(m, "Cma")].amp:
+            tangent, primary = info[(m, "Cma")].amp["a0"][1], by[(m, "Cma")].error_pct
+            out.append(f"  Cma at Mach {m:g}: Cma3 is fitted, so the printed Cma ({g['measured']['Cma']['value']:g}) is the zero-yaw tangent; tangent against tangent "
+                       f"{tangent:+.2f} %, the primary comparison (secant against Cma + Cma3 sin^2 alpha_eff) {primary:+.2f} %, difference {tangent - primary:+.2f} points")
+
+    out += ["", f"CNa against the mean of the fitted single-shot values of the group (DREV-TM-9703 Table VIII, single_fits.csv; held-fixed values excluded, at least",
+            f"  {rules['single_fits']['min_fitted_shots']} fitted shots); the shots are at their own Mach numbers, the mean Mach number of the fitted shots is given."]
+    table = [["Mach", "CNa", "multi-fit", "err %", "single mean", "n", "held", "shot Mach", "err %"]]
+    for m in machs:
+        r, s = by[(m, "CNa")], info[(m, "CNa")].single
+        table.append([f"{m:g}", fmt(r.model, ".5g"), f"{r.measured:.5g}", fmt(r.error_pct, "+.2f"),
+                      "n/a" if s is None else f"{s['mean']:.5g}", "" if s is None else str(s["n"]), "" if s is None else str(s["held"]),
+                      "" if s is None else f"{s['mach']:.3f}", "n/a" if s is None else fmt(s["error_pct"], "+.2f")])
+    out += ["  " + line for line in grid(table)]
+    for m in machs:
+        out += [f"  Mach {m:g}: {n}" for n in info[(m, "CNa")].notes if n.startswith("no mean")]
+
+    out += ["", "xcp uncertainty of the measured value, propagated from the probable errors of CNa and Cma at the probable-error level (50 % half-width), with the",
+            "  covariance unknown: independent, and the worst-case correlation |Cov| = u_A u_B. Printed probable errors are used as printed (a printed 0 as 0, which leaves no",
+            f"  covariance term); the last pair takes a printed 0 as {st['printed_zero_pe_pct']:g} %. In cal and in percent of the arm |xcp - 5.50| to the moment reference."]
+    table = [["Mach", "xcp meas", "arm cal", "indep cal", "% arm", "worst cal", "% arm", "worst, 0 as bound", "% arm"]]
+    for m in machs:
+        u, r = info[(m, "xcp")].xcp_u, by[(m, "xcp")]
+        table.append([f"{m:g}", f"{r.measured:.5g}"] + (["n/a"] * 7 if u is None else
+                      [f"{u[2]:.4g}", f"{u[0]:.4g}", f"{100 * u[0] / u[2]:.3g}", f"{u[1]:.4g}", f"{100 * u[1] / u[2]:.3g}", f"{u[3]:.4g}", f"{100 * u[3] / u[2]:.3g}"]))
+    out += ["  " + line for line in grid(table)]
+
+    out += ["", f"prospective acceptance (announced rule, not part of protocol {P['version']}): |e| + U <= {st['tolerance_pct']:g} % (xcp: {st['xcp_tolerance_fraction']:g} |xcp_measured| cal) with U at most",
+            f"  {st['max_uncertainty_fraction_of_tolerance']:g} of that. A probable error is the 50 % half-width; U uses {st['pe_to_95_factor']:g} times it (0.6745 sigma to 2 sigma), a printed 0 as {st['printed_zero_pe_pct']:g} %,",
+            "  xcp by the worst-case correlation. No input provides a numerical uncertainty, so no status is pass; an unknown or too large U, an unconverged required case or a",
+            "  missing value gives not_demonstrated."]
+    table = [["Mach", "coef", "status", "reason"]]
+    for m in machs:
+        for q in ("CNa", "Cma", "xcp", "CX0"):
+            table.append([f"{m:g}", q, info[(m, q)].status, info[(m, q)].reason])
+    out += ["  " + line for line in grid(table, left=(0, 1, 2, 3))]
+    return out
+
+
 # ---- output ---------------------------------------------------------------------------------------------------------
 
 
@@ -653,12 +942,16 @@ def csv_row(r):
             fmt(r.error_pct, ".4f"), fmt(r.pe_pct, ".4g"), r.pe_source, r.within_1pct, " ".join(r.flags), r.detail]
 
 
-def write_csv(path, header, rows):
+def write_csv(path, header, rows, info=None, info_comment=""):
+    """The protocol columns; with `info` ({(mach, coefficient): Info}) the information columns follow them and `info_comment` is a second
+    comment line."""
     with open(path, "w", newline="") as fh:
         fh.write(header.rstrip("\n") + "\n")
+        if info is not None:
+            fh.write(info_comment.rstrip("\n") + "\n")
         w = csv.writer(fh, lineterminator="\n")
-        w.writerow(COLUMNS)
-        w.writerows(csv_row(r) for r in rows)
+        w.writerow(COLUMNS + (INFO_COLUMNS if info is not None else []))
+        w.writerows(csv_row(r) + (info_cells(info.get((r.mach, r.coefficient))) if info is not None else []) for r in rows)
 
 
 def readable(P, rows, notes):
@@ -733,6 +1026,7 @@ def parse_args(argv):
     ap.add_argument("--base-treatment", help="rows of cfd_euler.csv to score (fairing or flat)")
     ap.add_argument("--unseal-held-out", action="store_true", help="also report the held-out Mach numbers (logged)")
     ap.add_argument("--reason", help="why the held-out Mach numbers are looked at (required with --unseal-held-out)")
+    ap.add_argument("--no-info", action="store_true", help="leave out the information-only columns and block (protocol columns only)")
     ap.add_argument("--quiet", action="store_true", help="do not print the table")
     return ap.parse_args(argv)
 
@@ -746,6 +1040,10 @@ def run(argv):
         raise Refused("--reason is only used with --unseal-held-out")
     if not Path(args.input).is_file():
         raise Refused(f"{args.input}: no such file")
+    rules = fits = None
+    if not args.no_info:
+        rules = load_info_rules()
+        fits = load_single_fits(P, rules)
     source = open_source(args.input, P, args)
     node_of = match_machs(P, source)
     dev, held = list(P["split"]["dev_machs"]), list(P["split"]["held_out_machs"])
@@ -756,6 +1054,7 @@ def run(argv):
         shown, sealed = sorted(dev), sorted(held)
     rows = evaluate_groups(P, source, shown, node_of) + sealed_rows(P, sealed)
     rows.sort(key=lambda r: (r.mach, r.coefficient != "*"))
+    info = None if rules is None else information_pass(P, rules, fits, source, shown, node_of, rows)
     notes = [f"input {Path(args.input).name} ({source.kind}) sha256 {source.sha256[:16]}"] + source.notes
     notes.append("held-out Machs " + (f"UNSEALED (logged in {UNSEAL_LOG.name}): {args.reason}" if args.unseal_held_out
                                       else "sealed: " + ", ".join(f"{m:g}" for m in sealed)))
@@ -766,9 +1065,11 @@ def run(argv):
                   + "; " + "; ".join(source.notes)
                   + (f"; companions {source.companion_hashes()}" if source.companions else "")
                   + f". {P['probable_error']['xcp_label']}. Generated by doc/scripts/basic_finner_evaluate.py; error_pct = 100 (model - measured) / |measured|.")
-        write_csv(args.out, header, rows)
+        write_csv(args.out, header, rows, info, None if info is None else info_header(P, rules, INFO_RULES.parent / rules["single_fits"]["file"]))
     if not args.quiet:
         print(readable(P, rows, notes))
+        if info is not None:
+            print("\n" + "\n".join(information_text(P, rules, rows, info)))
     return 0
 
 

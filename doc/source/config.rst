@@ -815,7 +815,7 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
    * - .. _cfg-aero-cfd-nondimensional:
 
        ``aero.cfd.nondimensional``
-          真偽値、なし（RANS は ``true``、Euler と ``scheme = "jst"`` は SI 単位）
+          真偽値、なし（RANS の ``"roe"`` と ``"hllc"`` は ``true``、Euler と ``scheme = "jst"`` は SI 単位）
      - RANS を無次元の定式化で解く。書かなければ ``true`` で、1 次精度の起動の段、2 次精度の段、その解き直しのすべてで、自由流の圧力、密度、温度を 1 とした無次元の変数で解く。``false`` は SI 単位で解く。方程式は変わらず、変わるのは単位を持つ閾値の基準である。Venkatakrishnan の制限関数の閾値は、自由流の値の約 1 % になる。``limiter = "van_albada_edge"`` の閾値は ``1e-16`` と、どちらの単位でも無視できるほど小さいので、組み合わせても単位が変わるだけである。残差の値は、無次元の計算では無次元の単位になり、SI 単位の計算の値とは比べられない。Euler と ``scheme = "jst"`` は、キーを書かなければ SI 単位で解く。この二つで ``true`` を指定するとエラーである。``false`` は書いてもよい。``true`` と ``false`` の係数表は別に保存され、リスタートファイルは定式化の違うものを読まない（:ref:`sec-cfd-int-discretization`、:ref:`sec-cfd-int-rans-stages`）。
    * - .. _cfg-aero-cfd-prefix:
 

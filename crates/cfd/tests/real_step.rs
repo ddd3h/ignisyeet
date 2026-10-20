@@ -477,7 +477,12 @@ fn the_rans_mesh_of_the_basic_finner_refines_the_tip_edges_and_false_gives_the_u
     assert!(t.applied(), "{}", t.summary());
     assert_eq!((t.tip_faces, t.faces_meshed, t.curves, t.size), (4, 3, 12, Some(0.00014)));
     let r = t.rule.clone().unwrap();
-    assert!(r.top_ratio_p99 <= 20.28 && r.top_faces_above_10 as f64 <= 0.0165 * r.top_faces as f64 && r.sicn_min_tips >= 0.006, "{r:?}");
+    assert!(
+        r.top_ratio_p99 <= 20.28
+            && r.top_faces_above_10 as f64 <= 0.0165 * r.top_faces as f64
+            && r.sicn_min_tips.is_some_and(|s| s >= cfd::tip_edges::RULE_SICN_FLOOR),
+        "{r:?}"
+    );
     assert!(on.stats.cells > 2_000_000 && on.stats.cells < 2_500_000, "{}", on.stats.cells);
     let params = std::fs::read_to_string(on.su2.with_file_name("params.json")).unwrap();
     assert!(params.contains("\"tip_refine\""));

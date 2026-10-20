@@ -23,6 +23,7 @@ import numpy as np
 import gmsh
 
 STATE = {}
+# Field ids of the tip field: mesh_step.py uses 1 to 5 (wall distance and threshold 1, 2; fin faces 3, 4; their minimum 5).
 DISTANCE, THRESHOLD, MINIMUM = 23, 24, 22
 
 

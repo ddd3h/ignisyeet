@@ -1095,7 +1095,7 @@ pub fn ensure_mesh_step(
                         _ => {}
                     }
                     match stats.tip_refinement.as_ref() {
-                        Some(t) if t.status == "fallback" => {
+                        Some(t) if t.status == tip_edges::TipStatus::Fallback => {
                             let w = tip_edges::fallback_warning(mach, t);
                             eprintln!("{}", crate::coded_line("warning", "aero.cfd:", &w));
                             warnings.push(w);
@@ -1212,13 +1212,26 @@ fn run_mesh(opt: &CfdOptions, dir: &Path, params: &StepParams, bytes: &[u8]) -> 
 }
 
 /// The record, in the mesh directory of a Mach number, of a request of the fin-tip edge refinement that fell back to the
-/// unrefined mesh: the same request (hash) is not tried again.
+/// unrefined mesh: the same request (hash) is not tried again with the same gmsh and the same classification of the failures
+/// ([`tip_edges::CLASSIFIER_VERSION`]); another gmsh version or classification tries it again.
 const TIP_FALLBACK: &str = "tip_fallback.json";
 
 #[derive(Serialize, Deserialize)]
 struct TipFallback {
     hash: String,
+    /// The version line of the gmsh python the attempts ran with.
+    #[serde(default)]
+    gmsh: Option<String>,
+    #[serde(default)]
+    classifier: u32,
     record: tip_edges::TipRecord,
+}
+
+impl TipFallback {
+    /// Whether this record decides the request `hash` meshed with the gmsh of `gmsh`.
+    fn decides(&self, hash: &str, gmsh: Option<&str>) -> bool {
+        self.hash == hash && self.gmsh.as_deref() == gmsh && self.classifier == tip_edges::CLASSIFIER_VERSION
+    }
 }
 
 /// What `tip_edges.py` found in the meshed domain (`tip_edges.json`).
@@ -1251,15 +1264,21 @@ fn run_tip_mesh(opt: &CfdOptions, dir: &Path, base: &StepParams, req: &tip_edges
         }
         return Ok((stats, hash, true));
     }
+    let tools = tools::check_tools(opt, &[]);
+    if !tools.gmsh.ok() {
+        bail!("{}", crate::not_installed_message(&tools, opt));
+    }
+    let gmsh = tools.gmsh.version.clone();
     let fallback_path = dir.join(TIP_FALLBACK);
-    if let Some(fb) = std::fs::read_to_string(&fallback_path).ok().and_then(|t| serde_json::from_str::<TipFallback>(&t).ok()).filter(|f| f.hash == hash) {
+    let remembered = std::fs::read_to_string(&fallback_path).ok().and_then(|t| serde_json::from_str::<TipFallback>(&t).ok());
+    if let Some(fb) = remembered.filter(|f| f.decides(&hash, gmsh.as_deref())) {
         let (mut stats, h0, cached) = run_mesh(opt, dir, base, bytes)?;
         stats.tip_refinement = Some(fb.record);
         return Ok((stats, h0, cached));
     }
     let tdir = dir.join("tip");
     std::fs::create_dir_all(&tdir).with_context(|| format!("cannot create {}", tdir.display()))?;
-    let (py, prefix) = python(opt)?;
+    let (py, prefix) = (tools.gmsh.path.clone().context("no python with gmsh")?, tools.prefix.clone());
     std::fs::write(tdir.join("mesh_step.py"), tip_edges::mesh_script(SCRIPT))?;
     std::fs::write(tdir.join("su2_writer.py"), mesh::WRITER)?;
     std::fs::write(tdir.join("bl_layer.py"), mesh::BL_LAYER)?;
@@ -1275,26 +1294,34 @@ fn run_tip_mesh(opt: &CfdOptions, dir: &Path, base: &StepParams, req: &tip_edges
     // The boxes of the SICN criterion, from the layer of the refined mesh (the unrefined mesh is judged in the same boxes).
     let top_size = base.bl.as_ref().map_or(base.wall_size, |b| b.top_size);
     let zone = |stats: &MeshStats| tip_edges::zone_boxes(req, stats.bl_thickness, base.wall_size, base.growth, top_size);
-    let run = |a: &tip_edges::Attempt| -> std::result::Result<(MeshStats, TipFound, (f64, usize)), String> {
+    type Attempted = (MeshStats, TipFound, (f64, usize));
+    let run = |a: &tip_edges::Attempt| -> std::result::Result<Attempted, (String, tip_edges::Failure)> {
+        let other = |e: String| (e, tip_edges::Failure::Other);
         let p = attempt_params(a);
         for n in ["params_retry.json", "mesh.su2", "mesh_stats.json", "tip_edges.json"] {
             let _ = std::fs::remove_file(tdir.join(n));
         }
-        let pj = serde_json::to_string_pretty(&p).map_err(|e| e.to_string())?;
-        std::fs::write(tdir.join("params.json"), pj).map_err(|e| e.to_string())?;
+        let pj = serde_json::to_string_pretty(&p).map_err(|e| other(e.to_string()))?;
+        std::fs::write(tdir.join("params.json"), pj).map_err(|e| other(e.to_string()))?;
         let what = "gmsh meshing of the CAD surface with the fin-tip edge refinement";
-        run_python(&py, prefix.as_deref(), &tdir, "mesh_step.py", "params.json", "mesh.log", "MESH_OK", what).map_err(|e| format!("{e:#}"))?;
-        let text = std::fs::read_to_string(&p.stats_json).map_err(|e| format!("cannot read {}: {e}", p.stats_json))?;
-        let mut stats: MeshStats = serde_json::from_str(&text).map_err(|e| format!("bad mesh_stats.json: {e}"))?;
+        run_python(&py, prefix.as_deref(), &tdir, "mesh_step.py", "params.json", "mesh.log", "MESH_OK", what).map_err(|e| {
+            let msg = format!("{e:#}");
+            let log = std::fs::read_to_string(tdir.join("mesh.log")).unwrap_or_default();
+            let kind = tip_edges::classify_failure(&msg, &log);
+            (msg, kind)
+        })?;
+        let text = std::fs::read_to_string(&p.stats_json).map_err(|e| other(format!("cannot read {}: {e}", p.stats_json)))?;
+        let mut stats: MeshStats = serde_json::from_str(&text).map_err(|e| other(format!("bad mesh_stats.json: {e}")))?;
         mesh::record_level(&mut stats, &tdir.join("mesh.su2"), Path::new(&p.stats_json), opt.size_factor, p.length);
         let found = std::fs::read_to_string(tdir.join("tip_edges.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        let tips = crate::size_bands::tet_sicn_min_in(&tdir.join("mesh.su2"), &zone(&stats)).map_err(|e| format!("cannot read the refined mesh: {e:#}"))?;
+        let tips =
+            crate::size_bands::tet_sicn_min_in(&tdir.join("mesh.su2"), &zone(&stats)).map_err(|e| other(format!("cannot read the refined mesh: {e:#}")))?;
         Ok((stats, found, tips))
     };
     // The unrefined mesh, when the SICN comparison needs it, and the rule metrics of the refined mesh that came out.
     let mut unrefined: Option<(MeshStats, String, bool)> = None;
     let mut judged: Option<(Option<tip_edges::RuleMetrics>, usize, TipFound)> = None;
-    let judge = |(stats, found, tips): &(MeshStats, TipFound, (f64, usize))| -> std::result::Result<(), String> {
+    let judge = |(stats, found, tips): &Attempted| -> std::result::Result<(), String> {
         judged = Some((None, stats.cells, found.clone()));
         if found.curves.is_empty() {
             return Err("the tip faces of the shape are not found in the meshed domain".into());
@@ -1307,13 +1334,15 @@ fn run_tip_mesh(opt: &CfdOptions, dir: &Path, base: &StepParams, req: &tip_edges
             }
             let sicn = crate::size_bands::tet_sicn_min_in(&dir.join("mesh.su2"), &zone(stats))
                 .map_err(|e| format!("cannot read the mesh without the refinement: {e:#}"))?;
-            (metrics, verdict) = tip_edges::judge(stats, *tips, Some(sicn.0));
+            (metrics, verdict) = tip_edges::judge(stats, *tips, (sicn.1 > 0).then_some(sicn.0));
         }
         judged = Some((metrics, stats.cells, found.clone()));
         match verdict {
             tip_edges::Verdict::Pass => Ok(()),
             tip_edges::Verdict::Fail(why) => Err(why),
-            tip_edges::Verdict::NeedsUnrefined => Err("the SICN comparison with the mesh without the refinement was not made".into()),
+            tip_edges::Verdict::NeedsUnrefined => {
+                Err("the SICN near the tips is below the floor and the mesh without the refinement has no tetrahedron there to compare with".into())
+            }
         }
     };
     let mut log = Vec::new();
@@ -1332,7 +1361,7 @@ fn run_tip_mesh(opt: &CfdOptions, dir: &Path, base: &StepParams, req: &tip_edges
     };
     match end {
         tip_edges::ChainEnd::Accepted { attempt, mesh: (mut stats, _, _) } => {
-            record.status = "applied".into();
+            record.status = tip_edges::TipStatus::Applied;
             record.size = Some(attempt.size);
             stats.tip_refinement = Some(record);
             let _ = std::fs::remove_file(&stamp_path);
@@ -1352,7 +1381,7 @@ fn run_tip_mesh(opt: &CfdOptions, dir: &Path, base: &StepParams, req: &tip_edges
             Ok((stats, hash, false))
         }
         tip_edges::ChainEnd::Fallback(reason) => {
-            record.status = "fallback".into();
+            record.status = tip_edges::TipStatus::Fallback;
             record.reason = Some(reason);
             let _ = std::fs::remove_file(tdir.join("mesh.su2"));
             let (mut stats, h0, cached) = match unrefined {
@@ -1360,7 +1389,8 @@ fn run_tip_mesh(opt: &CfdOptions, dir: &Path, base: &StepParams, req: &tip_edges
                 None => run_mesh(opt, dir, base, bytes)?,
             };
             record.cells_unrefined = Some(stats.cells);
-            std::fs::write(&fallback_path, serde_json::to_string_pretty(&TipFallback { hash, record: record.clone() })?)?;
+            let fb = TipFallback { hash, gmsh, classifier: tip_edges::CLASSIFIER_VERSION, record: record.clone() };
+            std::fs::write(&fallback_path, serde_json::to_string_pretty(&fb)?)?;
             stats.tip_refinement = Some(record);
             Ok((stats, h0, cached))
         }

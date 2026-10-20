@@ -11,23 +11,30 @@
 //! # The fin tip face
 //!
 //! [`select`] reads the faces of the prepared shape ([`FaceInfo`] of `step_report.json`) and the fin set extracted from the
-//! rocket geometry. A face that is not a base face is a fin tip face when
+//! rocket geometry (tip radius `r_tip = body_radius + span`, the axial range of the tip chord `x_le_root + sweep` to
+//! `x_le_root + sweep + tip_chord`). A face that is not a base face is a fin tip face when
 //!
 //! 1. it is planar (the planar test of the prepare stage),
-//! 2. its normal is radial: `|n . e_r| >= cos 10 deg` ([`RADIAL_COS`]), `e_r` the unit vector from the body axis to its
-//!    centre of mass,
-//! 3. it lies at the fin tip radius: its centre of mass is within [`TIP_RADIUS_SPAN_FRACTION`] of the span of
-//!    `body_radius + span` of the fin set from the axis,
-//! 4. it runs along the tip chord: its axial extent is at least [`MIN_CHORD_FRACTION`] of the tip chord and at least
-//!    [`MIN_LENGTH_WALL_SIZES`] wall sizes,
+//! 2. it lies at the fin tips along the axis: its axial extent overlaps the range of the tip chord, widened by
+//!    [`TIP_RADIUS_SPAN_FRACTION`] of the span (a rail guide or a lug standing as high as the fins lies elsewhere),
+//! 3. it lies at the tip radius: its radial range (the corners of its bounding box projected on `e_r`, the unit vector from
+//!    the body axis to its centre of mass) reaches `r_tip` within [`TIP_RADIUS_SPAN_FRACTION`] of the span, and it lies in
+//!    the outer half of the span (its radial range starts at least half the span above the root; a highly swept flat
+//!    leading edge reaches the tip radius as well, but from the root),
+//! 4. its normal is radial: `|n . e_r| >= cos 10 deg` ([`RADIAL_COS`]); a tip that rises along the chord (a tilted tip face)
+//!    qualifies up to this tilt, because condition 3 takes the radial range of the face, not its centre,
 //! 5. it is narrow: its width `2 area / perimeter` is at most [`MAX_WIDTH_WALL_SIZES`] wall sizes (a wider face is
-//!    resolved across by the wall mesh).
+//!    resolved across by the wall mesh),
+//! 6. it runs along the tip chord: the faces that pass 1 to 5 are grouped into coplanar patches that touch each other (a
+//!    tip face split into patches by the CAD), and the axial extent of the group is at least [`MIN_CHORD_FRACTION`] of the
+//!    tip chord and at least [`MIN_LENGTH_WALL_SIZES`] wall sizes; every patch of such a group is selected.
 //!
 //! Every threshold is a ratio of lengths of the shape or of `wall_size` (the unscaled option, like the other gates on the
 //! geometry, so every level of a grid study selects the same faces): the same shape scaled by `s` with `wall_size` scaled by
-//! `s` selects the same faces. A rocket without fins is not refined and nothing is said; a shape with fins but no tip face
-//! (pointed or rounded tips, blunt tips wider than two wall sizes) is not refined, with a note. Either way the parameters,
-//! the scripts and the mesh are those of the unrefined mesh.
+//! `s` selects the same faces. A rocket without fins is not refined and nothing is said; a shape with fins but no tip face is
+//! not refined, with a note that says what the planar faces at the fin tips are (tilted more than 10 degrees, radial but
+//! below the tip radius, wider than two wall sizes, too short along the axis, or none at all: pointed or rounded tips).
+//! Either way the parameters, the scripts and the mesh are those of the unrefined mesh.
 //!
 //! # Edge size
 //!
@@ -43,8 +50,11 @@
 //! [`RULE_TOP_RATIO_P99`], the layer-top faces with a jump above 10 at most [`RULE_TOP_ABOVE_10_FRACTION`] of them, and the
 //! smallest SICN of the tetrahedra near the fin tips ([`zone_boxes`]) at least [`RULE_SICN_FLOOR`] or at least that of the
 //! unrefined mesh of the same Mach number in the same place (built for the comparison only when the floor is not met). The
-//! SICN is taken near the tips because the smallest SICN of the whole mesh is one flat tetrahedron away from them (in front
-//! of the fin roots on the Basic Finner), whose value changes from one mesh to the next whatever the tips are. When gmsh crashes the mesher is run again in the order of
+//! SICN is taken near the tips because the smallest SICN of the whole mesh is one to three flat tetrahedra away from them
+//! (in front of the fin roots on the Basic Finner), whose value changes with any change of the mesher's input whatever the
+//! tips are. The rule as it stands counts the 0.12 mm mesh of the study at M 1.293 as clean, which the study did not: its
+//! only violation was a tetrahedron at a fin root (SICN 0.0035), and its smallest SICN near the tips is 0.044. When gmsh
+//! crashes the mesher is run again in the order of
 //! [`attempts`]; the first mesh that comes out is judged ([`run_chain`]). A mesh that fails the rule, gmsh crashing in every
 //! attempt, running out of memory or any other failure of the refined mesh gives the unrefined mesh and the warning IY-F516;
 //! the refinement alone never fails a run. The outcome is recorded per mesh ([`TipRecord`]).
@@ -60,8 +70,13 @@ pub const SCRIPT: &str = include_str!("tip_edges.py");
 pub const TIP_SIZE_RATIO: f64 = 0.14 / 1.5;
 /// A tip face faces radially outward within 10 degrees: `cos 10 deg`.
 pub const RADIAL_COS: f64 = 0.984_807_753_012_208;
-/// A tip face lies within this fraction of the span of the tip radius `body_radius + span`.
+/// A tip face reaches the tip radius `body_radius + span` within this fraction of the span, and its axial extent overlaps
+/// the range of the tip chord within this fraction of the span.
 pub const TIP_RADIUS_SPAN_FRACTION: f64 = 0.05;
+/// A tip face lies above this fraction of the span from the root.
+pub const OUTER_SPAN_FRACTION: f64 = 0.5;
+/// Patches of one tip face: their planes agree within this fraction of the span, their bounding boxes touch within it.
+pub const PATCH_SPAN_FRACTION: f64 = 0.01;
 /// A tip face spans at least this fraction of the tip chord along the axis ...
 pub const MIN_CHORD_FRACTION: f64 = 0.5;
 /// ... and at least this many wall sizes (a pointed tip has no tip face of that length).
@@ -75,9 +90,12 @@ pub const RULE_TOP_RATIO_P99: f64 = 20.28;
 /// Quality rule: largest share of the layer-top faces with a size jump above 10 (1 304 of the 79 329 faces of the mesh the
 /// rule was fixed on).
 pub const RULE_TOP_ABOVE_10_FRACTION: f64 = 0.0165;
-/// Quality rule: the smallest SICN of the tetrahedra near the fin tips that a refined mesh may have without comparing it with
-/// the unrefined mesh (the smallest of the whole unrefined Basic Finner meshes at the eight Mach numbers is 0.00604).
-pub const RULE_SICN_FLOOR: f64 = 0.006;
+/// Quality rule: the smallest SICN of the tetrahedra near the fin tips ([`zone_boxes`]) that a refined mesh may have without
+/// comparing it with the unrefined mesh. It is the lowest such minimum of the unrefined Basic Finner meshes measured (the
+/// tip zone of the eight Mach numbers: 0.0184 at M 1.293, the others 0.023 to 0.073), so a refined mesh that is at least as
+/// good near the tips as the worst unrefined one passes without the comparison; the refined meshes of the study that passed
+/// its rule have 0.024 to 0.072 there, the 0.07 mm meshes that did not 0.011 and 0.013.
+pub const RULE_SICN_FLOOR: f64 = 0.018;
 /// Relative changes of the edge size of the second and third attempt.
 pub const SIZE_PERTURBATIONS: [f64; 2] = [1e-6, 2e-6];
 
@@ -119,45 +137,109 @@ fn norm(v: [f64; 3]) -> f64 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
+/// The radial range `[r_lo, r_hi]` of a face: its centre of mass `c` at radius `r` plus the corners of its bounding box
+/// projected on `e_r` (the unit vector from the axis to `c` in the `y-z` plane).
+fn radial_range(c: [f64; 3], r: f64, bbox: &[f64; 6]) -> (f64, f64) {
+    let (ey, ez) = (c[1] / r, c[2] / r);
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for y in [bbox[1], bbox[4]] {
+        for z in [bbox[2], bbox[5]] {
+            let d = (y - c[1]) * ey + (z - c[2]) * ez;
+            lo = lo.min(r + d);
+            hi = hi.max(r + d);
+        }
+    }
+    (lo, hi)
+}
+
+/// Whether two candidate faces are patches of one tip face: their planes agree and their bounding boxes touch.
+fn same_tip_face(a: &TipFace, b: &TipFace, tol: f64) -> bool {
+    let dot = a.normal[0] * b.normal[0] + a.normal[1] * b.normal[1] + a.normal[2] * b.normal[2];
+    let off = (0..3).map(|k| (b.point[k] - a.point[k]) * a.normal[k]).sum::<f64>();
+    let touch = (0..3).all(|k| a.bbox[k] <= b.bbox[k + 3] + tol && b.bbox[k] <= a.bbox[k + 3] + tol);
+    dot.abs() >= 1.0 - 1e-6 && off.abs() <= tol && touch
+}
+
 /// The fin tip faces among `faces` (see the module documentation) for the fin set `fins` and the wall size `wall_size` of
 /// the options (not of the level).
 pub fn select(faces: &[FaceInfo], fins: Option<&FinSet>, wall_size: f64) -> Selection {
     let Some(f) = fins.filter(|f| f.count > 0 && f.span > 0.0) else { return Selection::NoFins };
     let r_tip = f.body_radius + f.span;
+    let (tol, r_outer) = (TIP_RADIUS_SPAN_FRACTION * f.span, f.body_radius + OUTER_SPAN_FRACTION * f.span);
+    let (x_tip0, x_tip1) = (f.x_le_root + f.sweep, f.x_le_root + f.sweep + f.tip_chord.max(0.0));
     let min_len = (MIN_CHORD_FRACTION * f.tip_chord).max(MIN_LENGTH_WALL_SIZES * wall_size);
     let max_width = MAX_WIDTH_WALL_SIZES * wall_size;
-    let (mut at_tip, mut short, mut wide) = (0usize, 0usize, 0usize);
-    let mut out = Vec::new();
+    let (mut tilted, mut off_radius, mut wide) = (0usize, 0usize, 0usize);
+    let mut candidates: Vec<TipFace> = Vec::new();
     for face in faces.iter().filter(|x| !x.base && x.planar) {
         let (c, n) = (face.centroid, face.normal);
         let (r, nn) = (c[1].hypot(c[2]), norm(n));
         if r <= 0.0 || nn <= 0.0 || r.is_nan() || nn.is_nan() {
             continue;
         }
-        let radial = ((n[1] * c[1] + n[2] * c[2]) / (r * nn)).abs() >= RADIAL_COS;
-        if !radial || (r - r_tip).abs() > TIP_RADIUS_SPAN_FRACTION * f.span {
+        // Planar faces at the fin tips along the axis and in the outer half of the span: the faces the note speaks of.
+        let (r_lo, r_hi) = radial_range(c, r, &face.bbox);
+        if face.bbox[3] < x_tip0 - tol || face.bbox[0] > x_tip1 + tol || r_lo < r_outer {
             continue;
         }
-        at_tip += 1;
-        if face.bbox[3] - face.bbox[0] < min_len {
-            short += 1;
-        } else if face.width > max_width {
-            wide += 1;
-        } else {
-            out.push(TipFace { tag: face.tag, normal: n.map(|v| v / nn), point: c, bbox: face.bbox, width: face.width });
+        let radial = ((n[1] * c[1] + n[2] * c[2]) / (r * nn)).abs() >= RADIAL_COS;
+        let at_radius = r_lo - tol <= r_tip && r_tip <= r_hi + tol;
+        match (at_radius, radial) {
+            (true, true) if face.width > max_width => wide += 1,
+            (true, true) => candidates.push(TipFace { tag: face.tag, normal: n.map(|v| v / nn), point: c, bbox: face.bbox, width: face.width }),
+            (true, false) => tilted += 1,
+            (false, true) => off_radius += 1,
+            (false, false) => {}
         }
     }
+    // Patches of one tip face (coplanar, touching) are judged together along the axis.
+    let tol_patch = PATCH_SPAN_FRACTION * f.span;
+    let mut group: Vec<usize> = (0..candidates.len()).collect();
+    fn root(g: &mut [usize], mut i: usize) -> usize {
+        while g[i] != i {
+            g[i] = g[g[i]];
+            i = g[i];
+        }
+        i
+    }
+    for i in 0..candidates.len() {
+        for j in i + 1..candidates.len() {
+            if same_tip_face(&candidates[i], &candidates[j], tol_patch) {
+                let (a, b) = (root(&mut group, i), root(&mut group, j));
+                group[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    let roots: Vec<usize> = (0..candidates.len()).map(|i| root(&mut group, i)).collect();
+    let extent = |g: usize| {
+        let members = candidates.iter().zip(&roots).filter(|(_, r)| **r == g).map(|(c, _)| c);
+        let (lo, hi) = members.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| (lo.min(c.bbox[0]), hi.max(c.bbox[3])));
+        hi - lo
+    };
+    let long: Vec<bool> = roots.iter().map(|&g| extent(g) >= min_len).collect();
+    let short = long.iter().filter(|l| !**l).count();
+    let out: Vec<TipFace> = candidates.into_iter().zip(&long).filter(|(_, l)| **l).map(|(c, _)| c).collect();
     if !out.is_empty() {
         return Selection::Faces(out);
     }
-    Selection::NoTipFace(if at_tip == 0 {
-        format!("no planar face of the CAD shape faces radially outward at the fin tip radius {r_tip:.4} m (pointed or rounded fin tips)")
-    } else {
-        format!(
-            "of the {at_tip} planar face(s) facing radially outward at the fin tip radius {r_tip:.4} m, {short} are shorter along the axis than {min_len:.3e} m \
-             (half the tip chord, at least 2 wall_size) and {wide} are wider than 2 wall_size = {max_width:.3e} m (the wall mesh resolves them)"
-        )
-    })
+    let at = format!("at the fin tips (x {x_tip0:.4} to {x_tip1:.4} m, radius {r_tip:.4} m)");
+    if tilted + off_radius + wide + short == 0 {
+        return Selection::NoTipFace(format!("no planar face of the CAD shape lies {at}: the tips are pointed or rounded"));
+    }
+    let mut found = Vec::new();
+    if tilted > 0 {
+        found.push(format!("{tilted} planar face(s) tilted more than 10 degrees from the radial direction"));
+    }
+    if off_radius > 0 {
+        found.push(format!("{off_radius} radial planar face(s) that do not reach the tip radius"));
+    }
+    if wide > 0 {
+        found.push(format!("{wide} face(s) wider than 2 wall_size = {max_width:.3e} m (the wall mesh resolves them)"));
+    }
+    if short > 0 {
+        found.push(format!("{short} face(s) shorter along the axis than {min_len:.3e} m (half the tip chord, at least 2 wall_size)"));
+    }
+    Selection::NoTipFace(format!("{at} the CAD shape has {}, but no tip face to refine", found.join(", ")))
 }
 
 /// `v` rounded to 9 significant digits: the edge sizes differ by whole digits, never by the last bit of a product.
@@ -207,8 +289,8 @@ pub struct RuleMetrics {
     /// Faces at the layer top that carry a tetrahedron, and those with a size jump above 10.
     pub top_faces: usize,
     pub top_faces_above_10: usize,
-    /// Smallest SICN of the tetrahedra near the fin tips ([`zone_boxes`]) and their number.
-    pub sicn_min_tips: f64,
+    /// Smallest SICN of the tetrahedra near the fin tips ([`zone_boxes`]) (`None`: no tetrahedron lies there) and their number.
+    pub sicn_min_tips: Option<f64>,
     pub tets_near_tips: usize,
     /// The same of the unrefined mesh of the same Mach number, when it was compared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -238,9 +320,9 @@ pub fn judge(stats: &MeshStats, tips: (f64, usize), tips_unrefined: Option<f64>)
         top_ratio_p99: stats.bl_top_ratio_p99,
         top_faces: q.bl_top_faces,
         top_faces_above_10: q.bl_top_faces_above_10,
-        sicn_min_tips: tips.0,
+        sicn_min_tips: (tips.1 > 0 && tips.0.is_finite()).then_some(tips.0),
         tets_near_tips: tips.1,
-        sicn_min_tips_unrefined: tips_unrefined,
+        sicn_min_tips_unrefined: tips_unrefined.filter(|u| u.is_finite()),
         sicn_min: q.sicn_min,
     };
     let mut fails = Vec::new();
@@ -259,22 +341,22 @@ pub fn judge(stats: &MeshStats, tips: (f64, usize), tips_unrefined: Option<f64>)
             100.0 * RULE_TOP_ABOVE_10_FRACTION
         ));
     }
-    if tips.1 == 0 {
+    let Some(near) = m.sicn_min_tips else {
         fails.push("no tetrahedron lies near the fin tips".to_string());
-    }
+        return (Some(m), Verdict::Fail(fails.join("; ")));
+    };
     if !fails.is_empty() {
         return (Some(m), Verdict::Fail(fails.join("; ")));
     }
-    if m.sicn_min_tips >= RULE_SICN_FLOOR {
+    if near >= RULE_SICN_FLOOR {
         return (Some(m), Verdict::Pass);
     }
-    match tips_unrefined {
+    match m.sicn_min_tips_unrefined {
         None => (Some(m), Verdict::NeedsUnrefined),
-        Some(u) if m.sicn_min_tips >= u => (Some(m), Verdict::Pass),
+        Some(u) if near >= u => (Some(m), Verdict::Pass),
         Some(u) => {
             let why = format!(
-                "the smallest SICN of the tetrahedra near the fin tips, {:.5}, is below {RULE_SICN_FLOOR} and below the {u:.5} of the mesh without the refinement",
-                m.sicn_min_tips
+                "the smallest SICN of the tetrahedra near the fin tips, {near:.5}, is below {RULE_SICN_FLOOR} and below the {u:.5} of the mesh without the refinement"
             );
             (Some(m), Verdict::Fail(why))
         }
@@ -286,9 +368,14 @@ pub fn judge(stats: &MeshStats, tips: (f64, usize), tips_unrefined: Option<f64>)
 pub fn rule_key() -> String {
     format!(
         "p99 <= {RULE_TOP_RATIO_P99}; above 10 <= {RULE_TOP_ABOVE_10_FRACTION}; tip SICN >= {RULE_SICN_FLOOR} or >= unrefined; \
-         zone = bbox + layer + (wall - size) / (growth - 1) + 2 top_size; attempts HXT, HXT x (1 + {SIZE_PERTURBATIONS:?}), Delaunay"
+         zone = bbox + layer + (wall - size) / (growth - 1) + 2 top_size; attempts HXT, HXT x (1 + {SIZE_PERTURBATIONS:?}), Delaunay; \
+         classifier {CLASSIFIER_VERSION}"
     )
 }
+
+/// Version of the classification of the failures of the mesher ([`classify_failure`]) and of the reasons a fallback records:
+/// raise it when either changes, so that a remembered fallback ([`crate::step_mesh`]) is tried again.
+pub const CLASSIFIER_VERSION: u32 = 2;
 
 // ---- attempts and fallback ---------------------------------------------------------------------------------------------
 
@@ -318,7 +405,8 @@ pub fn attempts(size: f64) -> Vec<Attempt> {
 /// How a run of the mesher failed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Failure {
-    /// gmsh was killed by a signal other than 9, or its 3D mesher failed: another attempt may mesh.
+    /// gmsh was killed by a signal other than 9, its 3D mesher failed, or the process ended without a coded error and
+    /// without a Python traceback: another attempt may mesh.
     Crash,
     /// Killed by signal 9 (the out-of-memory killer): a refined mesh does not fit.
     OutOfMemory,
@@ -326,11 +414,13 @@ pub enum Failure {
     Other,
 }
 
-/// The kind of failure of the mesher from the text of its error.
-pub fn classify_failure(msg: &str) -> Failure {
+/// The kind of failure of the mesher from the text of its error `msg` and its log `log`: a failure without a code of the
+/// script (`IY-F010`) is a crash only when the log holds no Python traceback (an error in the scripts is not retried).
+pub fn classify_failure(msg: &str, log: &str) -> Failure {
+    let traceback = |t: &str| t.contains("Traceback (most recent call last)");
     if msg.contains("killed by signal 9") {
         Failure::OutOfMemory
-    } else if ["[IY-F011]", "[IY-F010]", "[IY-F036]"].iter().any(|c| msg.contains(c)) {
+    } else if msg.contains("[IY-F011]") || msg.contains("[IY-F036]") || (msg.contains("[IY-F010]") && !traceback(log) && !traceback(msg)) {
         Failure::Crash
     } else {
         Failure::Other
@@ -356,11 +446,12 @@ pub enum ChainEnd<T> {
 }
 
 /// Runs the attempts of [`attempts`] with `run` until one gives a mesh, and judges that mesh with `judge`: accepted, or the
-/// fallback with the reason. A crash ([`Failure::Crash`]) goes on with the next attempt; running out of memory or another
-/// failure ends the chain. `log` gets one record per attempt run.
+/// fallback with the reason. `run` returns the error of a failed attempt with its kind ([`classify_failure`]). A crash
+/// ([`Failure::Crash`]) goes on with the next attempt; running out of memory or another failure ends the chain. `log` gets
+/// one record per attempt run.
 pub fn run_chain<T>(
     size: f64,
-    mut run: impl FnMut(&Attempt) -> Result<T, String>,
+    mut run: impl FnMut(&Attempt) -> Result<T, (String, Failure)>,
     mut judge: impl FnMut(&T) -> Result<(), String>,
     log: &mut Vec<AttemptRecord>,
 ) -> ChainEnd<T> {
@@ -383,9 +474,9 @@ pub fn run_chain<T>(
                     }
                 };
             }
-            Err(msg) => {
+            Err((msg, kind)) => {
                 let what = failure_summary(&msg);
-                match classify_failure(&msg) {
+                match kind {
                     Failure::Crash => {
                         log.push(record(format!("crashed: {what}")));
                         crashed.push(a.describe());
@@ -419,11 +510,33 @@ pub fn failure_summary(msg: &str) -> String {
 
 // ---- record ------------------------------------------------------------------------------------------------------------
 
+/// Whether a mesh has the fin-tip edge refinement (written as `applied`, `fallback`, `not_applicable`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TipStatus {
+    /// The mesh has it.
+    Applied,
+    /// Asked for; the mesh is the unrefined one.
+    Fallback,
+    /// The shape has no fin tip face, or the surface is not a CAD B-rep.
+    #[default]
+    NotApplicable,
+}
+
+impl TipStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TipStatus::Applied => "applied",
+            TipStatus::Fallback => "fallback",
+            TipStatus::NotApplicable => "not_applicable",
+        }
+    }
+}
+
 /// Outcome of the fin-tip edge refinement of one mesh (`tip_refinement` of the mesh statistics; RANS meshes only).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct TipRecord {
-    /// `applied` (the mesh has it), `fallback` (asked for, the mesh is the unrefined one) or `not_applicable`.
-    pub status: String,
+    pub status: TipStatus,
     /// Why it was not applied (`fallback`, `not_applicable`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -455,19 +568,20 @@ pub struct TipRecord {
 
 impl TipRecord {
     pub fn not_applicable(reason: impl Into<String>) -> Self {
-        Self { status: "not_applicable".into(), reason: Some(reason.into()), ..Default::default() }
+        Self { status: TipStatus::NotApplicable, reason: Some(reason.into()), ..Default::default() }
     }
 
     pub fn applied(&self) -> bool {
-        self.status == "applied"
+        self.status == TipStatus::Applied
     }
 
     /// One line for the mesh report (`cfd-check --mesh`, the run's notes).
     pub fn summary(&self) -> String {
         let rule = self.rule.as_ref().map_or(String::new(), |r| {
-            let sicn = match r.sicn_min_tips_unrefined {
-                Some(u) => format!("smallest SICN near the tips {:.4} (unrefined mesh {u:.4})", r.sicn_min_tips),
-                None => format!("smallest SICN near the tips {:.4} (at least {RULE_SICN_FLOOR})", r.sicn_min_tips),
+            let sicn = match (r.sicn_min_tips, r.sicn_min_tips_unrefined) {
+                (None, _) => "no tetrahedron near the tips".to_string(),
+                (Some(t), Some(u)) => format!("smallest SICN near the tips {t:.4} (unrefined mesh {u:.4})"),
+                (Some(t), None) => format!("smallest SICN near the tips {t:.4} (at least {RULE_SICN_FLOOR})"),
             };
             format!(
                 "; quality rule: 99 % of the size jumps at the layer top within {:.2} (at most {RULE_TOP_RATIO_P99}), {} of {} layer-top faces above 10 ({:.2} %, at most {:.2} %), {sicn}; smallest SICN of the mesh {:.4}",
@@ -479,8 +593,8 @@ impl TipRecord {
                 r.sicn_min
             )
         });
-        match self.status.as_str() {
-            "applied" => format!(
+        match self.status {
+            TipStatus::Applied => format!(
                 "fin-tip edges: {:.4} mm on {} tip face(s) of the shape ({} face(s) and {} curve(s) of the meshed domain), attempt {} of {}{rule}",
                 self.size.unwrap_or(0.0) * 1e3,
                 self.tip_faces,
@@ -489,8 +603,10 @@ impl TipRecord {
                 self.attempts.len(),
                 attempts(self.requested_size.unwrap_or(0.0)).len()
             ),
-            "fallback" => format!("fin-tip edges: not refined, the mesh without the refinement is used ({}){rule}", self.reason.as_deref().unwrap_or("")),
-            _ => format!("fin-tip edges: not applied ({})", self.reason.as_deref().unwrap_or("")),
+            TipStatus::Fallback => {
+                format!("fin-tip edges: not refined, the mesh without the refinement is used ({}){rule}", self.reason.as_deref().unwrap_or(""))
+            }
+            TipStatus::NotApplicable => format!("fin-tip edges: not applied ({})", self.reason.as_deref().unwrap_or("")),
         }
     }
 }
@@ -615,40 +731,130 @@ mod tests {
         assert!(matches!(select(&basic_finner_faces(), Some(&fins), 0.0006), Selection::NoTipFace(_)));
     }
 
+    /// The tip face of a plate fin at azimuth `(cy, cz)` whose tip runs from `(x0, r0)` to `(x1, r1)` (x, radius) and is
+    /// `w` wide: centre, normal tilted in the x-r plane by the rise of the tip, bounding box.
+    fn plate_tip(tag: i64, (cy, cz): (f64, f64), (x0, r0): (f64, f64), (x1, r1): (f64, f64), w: f64) -> FaceInfo {
+        let (dx, dr) = (x1 - x0, r1 - r0);
+        let l = dx.hypot(dr);
+        let (nx, nr) = (-dr / l, dx / l);
+        let (rm, xm) = (0.5 * (r0 + r1), 0.5 * (x0 + x1));
+        let (ty, tz) = (-cz, cy);
+        let (rlo, rhi) = (r0.min(r1), r0.max(r1));
+        let ys = [rlo * cy - 0.5 * w * ty.abs(), rhi * cy + 0.5 * w * ty.abs()];
+        let zs = [rlo * cz - 0.5 * w * tz.abs(), rhi * cz + 0.5 * w * tz.abs()];
+        let bbox = [x0, ys[0].min(ys[1]), zs[0].min(zs[1]), x1, ys[0].max(ys[1]), zs[0].max(zs[1])];
+        face(tag, [xm, rm * cy, rm * cz], [nx, nr * cy, nr * cz], bbox, w, true)
+    }
+
+    const AZIMUTHS: [(f64, f64); 4] = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+
+    /// Plate fins 30 mm in chord and span on a 15 mm body, the tip of each fin given by `tip`.
+    fn plate_fins(tip: impl Fn(i64, (f64, f64)) -> Vec<FaceInfo>) -> (Vec<FaceInfo>, FinSet) {
+        let faces = AZIMUTHS.iter().enumerate().flat_map(|(k, &a)| tip(10 * k as i64 + 1, a)).collect();
+        (faces, FinSet { thickness: 0.0012, te_thickness: None, ..basic_finner_fins() })
+    }
+
     #[test]
-    fn blunt_pointed_and_rounded_tips_and_cones_are_not_refined() {
+    fn blunt_pointed_and_rounded_tips_and_cones_are_not_refined_and_the_note_says_what_was_found() {
         let fins = basic_finner_fins();
         // Blunt tips: the tip faces 8 mm wide against a 1.5 mm wall.
         let blunt: Vec<FaceInfo> = basic_finner_faces().into_iter().map(|f| if f.width == 1.261e-3 { FaceInfo { width: 0.008, ..f } } else { f }).collect();
         match select(&blunt, Some(&fins), 0.0015) {
-            Selection::NoTipFace(why) => assert!(why.contains("4 are wider than 2 wall_size") && why.contains("0 are shorter"), "{why}"),
+            Selection::NoTipFace(why) => assert!(why.contains("4 face(s) wider than 2 wall_size") && !why.contains("shorter"), "{why}"),
             s => panic!("{s:?}"),
         }
-        // Pointed tips (tip chord 0): the faces at the tip radius are short slivers.
+        // Pointed tips (tip chord 0 at the trailing edge, sweep 30 mm): the faces at the tip are short slivers.
         let pointed: Vec<FaceInfo> = basic_finner_faces()
             .into_iter()
             .map(|f| if f.width == 1.261e-3 { FaceInfo { bbox: [0.2999, f.bbox[1], f.bbox[2], 0.3, f.bbox[4], f.bbox[5]], ..f } } else { f })
             .collect();
-        match select(&pointed, Some(&FinSet { tip_chord: 0.0, ..fins.clone() }), 0.0015) {
-            Selection::NoTipFace(why) => assert!(why.contains("4 are shorter along the axis"), "{why}"),
+        match select(&pointed, Some(&FinSet { tip_chord: 0.0, sweep: 0.03, ..fins.clone() }), 0.0015) {
+            Selection::NoTipFace(why) => assert!(why.contains("4 face(s) shorter along the axis"), "{why}"),
             s => panic!("{s:?}"),
         }
-        // Rounded tips: the tip faces are not planar.
+        // Rounded tips: the tip faces are not planar; nothing planar is at the tips.
         let rounded: Vec<FaceInfo> = basic_finner_faces().into_iter().map(|f| if f.width == 1.261e-3 { FaceInfo { planar: false, ..f } } else { f }).collect();
         match select(&rounded, Some(&fins), 0.0015) {
-            Selection::NoTipFace(why) => assert!(why.contains("no planar face"), "{why}"),
+            Selection::NoTipFace(why) => assert!(why.contains("no planar face") && why.contains("pointed or rounded"), "{why}"),
             s => panic!("{s:?}"),
         }
-        // A tip face tilted by more than 10 degrees out of the radial direction is not one.
-        let c = 0.18f64.cos();
-        let tilted: Vec<FaceInfo> = basic_finner_faces()
-            .into_iter()
-            .map(|f| if f.width == 1.261e-3 { FaceInfo { normal: [(1.0 - c * c).sqrt(), f.normal[1] * c, f.normal[2] * c], ..f } } else { f })
-            .collect();
-        assert!(matches!(select(&tilted, Some(&fins), 0.0015), Selection::NoTipFace(_)));
         // A cone (nose and base only) has no fins.
         let cone = vec![basic_finner_faces()[1].clone(), basic_finner_faces().last().unwrap().clone()];
         assert_eq!(select(&cone, None, 0.0015), Selection::NoFins);
+    }
+
+    #[test]
+    fn a_tip_that_rises_along_the_chord_is_a_tip_face_up_to_10_degrees_and_named_as_tilted_beyond() {
+        // The tip of the plate fins runs from r 45 - d/2 at the leading edge to r 45 + d/2 at the trailing edge; the extracted
+        // fin set has its tip at the largest radius (the faces of the reviewer's CADs slant3, slant7, slant12).
+        for (d, deg, selected) in [(0.0016, 3.05, true), (0.004, 7.59, true), (0.0064, 12.04, false)] {
+            let (faces, fins) = plate_fins(|t, a| vec![plate_tip(t, a, (0.27, 0.045 - 0.5 * d), (0.3, 0.045 + 0.5 * d), 0.0012)]);
+            let fins = FinSet { span: 0.03 + 0.5 * d, ..fins };
+            let n = &faces[0].normal;
+            let tilt = n[1].hypot(n[2]).acos().to_degrees();
+            assert!((tilt - deg).abs() < 0.01, "{tilt}");
+            match (select(&faces, Some(&fins), 0.0015), selected) {
+                (Selection::Faces(f), true) => assert_eq!(f.len(), 4),
+                (Selection::NoTipFace(why), false) => {
+                    assert!(why.contains("4 planar face(s) tilted more than 10 degrees") && !why.contains("pointed or rounded"), "{why}")
+                }
+                (s, _) => panic!("{deg} deg: {s:?}"),
+            }
+        }
+        // Radial but below the tip radius (a step 3 mm below the tip): named as such.
+        let (faces, fins) = plate_fins(|t, a| vec![plate_tip(t, a, (0.27, 0.042), (0.3, 0.042), 0.0012)]);
+        match select(&faces, Some(&fins), 0.0015) {
+            Selection::NoTipFace(why) => assert!(why.contains("4 radial planar face(s) that do not reach the tip radius"), "{why}"),
+            s => panic!("{s:?}"),
+        }
+        // A flat leading edge of a delta fin swept by 81.5 degrees faces radially within 10 degrees and reaches the tip radius,
+        // but from the root: not a tip face, and not one of the faces at the tips the note speaks of.
+        let (faces, fins) = plate_fins(|t, a| vec![plate_tip(t, a, (0.1, 0.015), (0.3, 0.045), 0.0012)]);
+        let delta = FinSet { x_le_root: 0.1, sweep: 0.2, tip_chord: 0.0, root_chord: 0.2, ..fins };
+        match select(&faces, Some(&delta), 0.0015) {
+            Selection::NoTipFace(why) => assert!(why.contains("no planar face"), "{why}"),
+            s => panic!("{s:?}"),
+        }
+    }
+
+    #[test]
+    fn a_tip_face_split_into_patches_is_judged_and_selected_as_one() {
+        // The reviewer's split6040: each tip face in two coplanar patches, 18 mm and 12 mm long (half the tip chord is 15 mm).
+        let (faces, fins) =
+            plate_fins(|t, a| vec![plate_tip(t, a, (0.27, 0.045), (0.288, 0.045), 0.0012), plate_tip(t + 1, a, (0.288, 0.045), (0.3, 0.045), 0.0012)]);
+        match select(&faces, Some(&fins), 0.0015) {
+            Selection::Faces(f) => assert_eq!(f.iter().map(|t| t.tag).collect::<Vec<_>>(), [1, 2, 11, 12, 21, 22, 31, 32]),
+            s => panic!("{s:?}"),
+        }
+        // Two patches 10 mm apart are separate faces: each is short.
+        let (faces, fins) =
+            plate_fins(|t, a| vec![plate_tip(t, a, (0.27, 0.045), (0.28, 0.045), 0.0012), plate_tip(t + 1, a, (0.29, 0.045), (0.3, 0.045), 0.0012)]);
+        match select(&faces, Some(&fins), 0.0015) {
+            Selection::NoTipFace(why) => assert!(why.contains("8 face(s) shorter along the axis"), "{why}"),
+            s => panic!("{s:?}"),
+        }
+        // Patches of different fins are never one group (the planes differ, opposite fins are 90 mm apart).
+        assert!(!same_tip_face(
+            &TipFace { tag: 1, normal: [0.0, 1.0, 0.0], point: [0.28, 0.045, 0.0], bbox: [0.27, 0.045, -6e-4, 0.3, 0.045, 6e-4], width: 1e-3 },
+            &TipFace { tag: 2, normal: [0.0, -1.0, 0.0], point: [0.28, -0.045, 0.0], bbox: [0.27, -0.045, -6e-4, 0.3, -0.045, 6e-4], width: 1e-3 },
+            3e-4
+        ));
+    }
+
+    #[test]
+    fn a_rail_guide_as_high_as_the_fins_is_not_a_tip_face() {
+        // The reviewer's rail: guides 20 mm long at x 150..170 mm with their top at r 45 mm, between the fins.
+        let r = std::f64::consts::FRAC_1_SQRT_2;
+        let (mut faces, fins) = plate_fins(|t, a| vec![plate_tip(t, a, (0.27, 0.045), (0.3, 0.045), 0.0012)]);
+        for (k, a) in [(r, r), (-r, r), (-r, -r), (r, -r)].into_iter().enumerate() {
+            faces.push(plate_tip(100 + k as i64, a, (0.15, 0.045), (0.17, 0.045), 0.0016));
+        }
+        assert_eq!(tags(&select(&faces, Some(&fins), 0.0015)), [1, 11, 21, 31]);
+        // Without the fin tips the guides alone give the note of nothing at the tips.
+        match select(&faces[4..], Some(&fins), 0.0015) {
+            Selection::NoTipFace(why) => assert!(why.contains("no planar face"), "{why}"),
+            s => panic!("{s:?}"),
+        }
     }
 
     #[test]
@@ -692,14 +898,23 @@ mod tests {
         assert!(matches!(judge(&stats(5.0, 10_000, 166), tips(0.024), None).1, Verdict::Fail(w) if w.contains("166 of 10000")));
         // The faces of the mesh the rule was fixed on: 1 304 of 79 329 pass.
         assert!(pass(&stats(5.0, 79_329, 1304), tips(0.024), None));
-        // SICN near the tips: at the floor passes; below it the unrefined mesh decides.
+        // SICN near the tips: the floor 0.018 (the lowest of the unrefined meshes near the tips) passes; below it the unrefined
+        // mesh decides, also for 0.007 (above the smallest SICN of a whole mesh, but below the floor near the tips).
+        assert_eq!(RULE_SICN_FLOOR, 0.018);
         assert!(pass(&stats(5.0, 10_000, 10), tips(RULE_SICN_FLOOR), None));
-        assert_eq!(judge(&stats(5.0, 10_000, 10), tips(0.0035), None).1, Verdict::NeedsUnrefined);
-        assert!(pass(&stats(5.0, 10_000, 10), tips(0.0005), Some(0.000494)));
-        assert!(pass(&stats(5.0, 10_000, 10), tips(0.000494), Some(0.000494)));
-        assert!(
-            matches!(judge(&stats(5.0, 10_000, 10), tips(0.0035), Some(0.0060)).1, Verdict::Fail(w) if w.contains("0.00350") && w.contains("near the fin tips"))
-        );
+        assert!(pass(&stats(5.0, 10_000, 10), tips(0.026), None), "the lowest of the eight product meshes");
+        assert_eq!(judge(&stats(5.0, 10_000, 10), tips(0.0179), None).1, Verdict::NeedsUnrefined);
+        assert_eq!(judge(&stats(5.0, 10_000, 10), tips(0.007), None).1, Verdict::NeedsUnrefined);
+        assert!(matches!(judge(&stats(5.0, 10_000, 10), tips(0.007), Some(0.0184)).1, Verdict::Fail(w) if w.contains("0.00700") && w.contains("0.01840")));
+        assert!(pass(&stats(5.0, 10_000, 10), tips(0.007), Some(0.0065)));
+        assert!(pass(&stats(5.0, 10_000, 10), tips(0.0005), Some(0.0005)));
+        // The 0.07 mm meshes of the study (0.0108 and 0.0133 near the tips) go to the comparison and fail against their
+        // unrefined meshes (0.065 near the tips at M 2.375).
+        for t in [0.01077, 0.01334] {
+            assert!(matches!(judge(&stats(5.0, 10_000, 10), tips(t), Some(0.06516)).1, Verdict::Fail(w) if w.contains("near the fin tips")));
+        }
+        // A comparison value that is not a number (the unrefined mesh has no tetrahedron there) is no comparison.
+        assert_eq!(judge(&stats(5.0, 10_000, 10), tips(0.007), Some(f64::INFINITY)).1, Verdict::NeedsUnrefined);
         // A failing p99 or count does not ask for the unrefined mesh; no tetrahedron near the tips fails.
         assert!(matches!(judge(&stats(25.0, 10_000, 10), tips(0.001), None).1, Verdict::Fail(_)));
         assert!(matches!(judge(&stats(5.0, 10_000, 10), (f64::INFINITY, 0), None).1, Verdict::Fail(w) if w.contains("no tetrahedron")));
@@ -713,7 +928,7 @@ mod tests {
             top_ratio_p99: 7.1,
             top_faces: 36_746,
             top_faces_above_10: 45,
-            sicn_min_tips: 0.024,
+            sicn_min_tips: Some(0.024),
             tets_near_tips: 140_375,
             sicn_min_tips_unrefined: Some(0.065),
             sicn_min: 0.0049,
@@ -736,10 +951,16 @@ mod tests {
         let big = zone_boxes(&request(vec![face10], 0.015), 0.0528, 0.015, 1.2, 0.00936);
         assert!((big[0][1] - 10.0 * z[0][1]).abs() < 1e-9);
         // The rule enters the hash of a request.
-        assert!(rule_key().contains("20.28") && rule_key().contains("0.0165") && rule_key().contains("0.006") && rule_key().contains("Delaunay"));
+        assert!(
+            rule_key().contains("20.28")
+                && rule_key().contains("0.0165")
+                && rule_key().contains("0.018")
+                && rule_key().contains("Delaunay")
+                && rule_key().contains("classifier 2")
+        );
     }
 
-    /// A mocked mesher: the outcome of each attempt in order.
+    /// A mocked mesher: the outcome of each attempt in order (an error is classified with an empty log).
     fn chain(outcomes: &[Result<f64, &str>], rule: impl Fn(f64) -> Result<(), String>) -> (ChainEnd<f64>, Vec<AttemptRecord>, usize) {
         let mut log = Vec::new();
         let mut calls = 0;
@@ -747,7 +968,7 @@ mod tests {
             0.00014,
             |_a| {
                 calls += 1;
-                outcomes[calls - 1].map_err(|e| e.to_string())
+                outcomes[calls - 1].map_err(|e| (e.to_string(), classify_failure(e, "")))
             },
             |m| rule(*m),
             &mut log,
@@ -784,7 +1005,7 @@ mod tests {
         let (end, _, calls) = chain(&[Err(oom), Ok(1.0)], ok);
         assert!(calls == 1 && matches!(end, ChainEnd::Fallback(r) if r.contains("out of memory")));
         let layer = "gmsh meshing failed (log: m.log):\n[IY-F038] mesh error: the prismatic boundary layer is invalid";
-        assert_eq!(classify_failure(layer), Failure::Other);
+        assert_eq!(classify_failure(layer, ""), Failure::Other);
         let (end, _, calls) = chain(&[Err(layer), Ok(1.0)], ok);
         assert!(calls == 1 && matches!(end, ChainEnd::Fallback(r) if r.contains("failed")));
         // Crashes before another failure are named in its reason, with the line of the log that says why.
@@ -806,9 +1027,16 @@ mod tests {
         let advice = "gmsh meshing failed (log: m.log):\nInfo : x\n[IY-F038] mesh error: 245 inverted prisms; use model = \"euler\"";
         assert_eq!(failure_summary(advice), "gmsh meshing failed (log: m.log): [IY-F038] mesh error: 245 inverted prisms");
         assert_eq!(failure_summary("[IY-F010] failed (log: x)"), "[IY-F010] failed (log: x)");
-        assert_eq!(classify_failure(abort), Failure::Crash);
-        assert_eq!(classify_failure(tet), Failure::Crash);
-        assert_eq!(classify_failure("[IY-F010] gmsh meshing failed (log: x):\nTraceback"), Failure::Crash);
+        assert_eq!(classify_failure(abort, ""), Failure::Crash);
+        assert_eq!(classify_failure(tet, ""), Failure::Crash);
+        // A failure without a code is a crash only without a Python traceback: an error in the scripts is not retried.
+        let uncoded = "[IY-F010] gmsh meshing failed (log: x):\nInfo : Meshing 3D...";
+        assert_eq!(classify_failure(uncoded, "Info : Meshing 3D...\n"), Failure::Crash);
+        let traceback = "Traceback (most recent call last):\n  File \"tip_edges.py\", line 40, in match\nKeyError: 'point'\n";
+        assert_eq!(classify_failure(uncoded, traceback), Failure::Other);
+        assert_eq!(classify_failure(&format!("[IY-F010] gmsh meshing failed (log: x):\n{traceback}"), ""), Failure::Other);
+        let (end, log, calls) = chain(&[Err("[IY-F010] failed (log: x):\nTraceback (most recent call last):\nKeyError: 'point'"), Ok(1.0)], ok);
+        assert!(calls == 1 && log[0].outcome.starts_with("failed: ") && matches!(end, ChainEnd::Fallback(r) if r.contains("KeyError")), "{log:?}");
     }
 
     #[test]
@@ -853,7 +1081,7 @@ mod tests {
         assert_eq!(j["status"], "not_applicable");
         assert!(j.get("size").is_none() && j.get("attempts").is_none() && j.get("rule").is_none());
         let fb = TipRecord {
-            status: "fallback".into(),
+            status: TipStatus::Fallback,
             reason: Some("gmsh crashed in all 4 attempts".into()),
             requested_size: Some(0.00014),
             tip_faces: 4,
@@ -862,7 +1090,7 @@ mod tests {
         let w = fallback_warning(3.147, &fb);
         assert!(w.starts_with("[IY-F516] RANS mesh of M = 3.147:") && w.contains("0.1400 mm on 4 tip face(s)") && w.contains("gmsh crashed in all 4"), "{w}");
         let ap = TipRecord {
-            status: "applied".into(),
+            status: TipStatus::Applied,
             reason: None,
             size: Some(0.00014),
             requested_size: Some(0.00014),
@@ -874,7 +1102,7 @@ mod tests {
                 top_ratio_p99: 7.1,
                 top_faces: 36_746,
                 top_faces_above_10: 45,
-                sicn_min_tips: 0.024,
+                sicn_min_tips: Some(0.024),
                 tets_near_tips: 140_375,
                 sicn_min_tips_unrefined: None,
                 sicn_min: 0.0064,
@@ -889,5 +1117,25 @@ mod tests {
         );
         let back: TipRecord = serde_json::from_value(serde_json::to_value(&ap).unwrap()).unwrap();
         assert_eq!(back, ap);
+        // The status is written as the names of the record.
+        for (st, name) in [(TipStatus::Applied, "applied"), (TipStatus::Fallback, "fallback"), (TipStatus::NotApplicable, "not_applicable")] {
+            assert_eq!(serde_json::to_value(st).unwrap(), serde_json::json!(name));
+            assert_eq!(st.as_str(), name);
+        }
+        // A fallback for "no tetrahedron near the tips" is read back from its text (it is remembered in a file).
+        let stats = MeshStats {
+            bl_top_ratio_p99: 5.0,
+            quality_counts: Some(QualityCounts { tets: 10, sicn_min: 0.3, bl_top_faces: 100, ..Default::default() }),
+            ..Default::default()
+        };
+        let (metrics, verdict) = judge(&stats, (f64::INFINITY, 0), None);
+        assert!(matches!(verdict, Verdict::Fail(ref w) if w.contains("no tetrahedron")));
+        let none = TipRecord { status: TipStatus::Fallback, reason: Some("no tetrahedron lies near the fin tips".into()), rule: metrics, ..Default::default() };
+        let text = serde_json::to_string(&none).unwrap();
+        assert!(!text.contains("inf") && !text.contains("NaN"), "{text}");
+        let back: TipRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, none);
+        assert_eq!(back.rule.unwrap().sicn_min_tips, None);
+        assert!(none.summary().contains("no tetrahedron near the tips"), "{}", none.summary());
     }
 }

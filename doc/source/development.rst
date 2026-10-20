@@ -261,8 +261,8 @@ GitHub Pages への公開は ``main`` への push（と手動の実行）のと�
 
 .. code-block:: sh
 
-   git tag v0.4.0
-   git push origin v0.4.0
+   git tag v0.5.0
+   git push origin v0.5.0
 
 .. _sec-release-history:
 

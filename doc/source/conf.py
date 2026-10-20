@@ -5,7 +5,7 @@
 project = "IgnisYeet"
 author = "西濱大将 (NISHIHAMA Daisuke)"
 copyright = "2024-2026, 西濱大将 (NISHIHAMA Daisuke)"
-release = "0.4.0"
+release = "0.5.0"
 language = "ja"
 
 extensions = ["sphinx.ext.mathjax", "sphinxcontrib.bibtex", "sphinxext.opengraph", "sphinx_reredirects"]

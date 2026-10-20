@@ -21,7 +21,8 @@
 //! accepted on resume either. The records protect the restart files, which the hash does not see. What they catch: a case
 //! directory that was copied or put together from runs of both formulations with the records beside the restart files, and,
 //! in a non-dimensional run, a restart file with no record. What they do not catch: a restart file that was replaced while its
-//! old record stayed, and a restart file with no record placed in a directory of an SI run, which is read as SI units. The record names the formulation of the run that wrote the file; it does not look into the file.
+//! old record stayed, and a restart file with no record placed in a directory of an SI run, which is read as SI units. The
+//! record names the formulation of the run that wrote the file; it does not look into the file.
 
 use crate::config::{CfdOptions, REF_DIMENSIONAL};
 use crate::su2cfg::STARTUP_RESTART;

@@ -413,4 +413,4 @@ v0.5.0
 **前のリリースからの変更点。**
 
 * RANS で CAD のモデル（``surface = "step"``）を解くとき、フィンの翼端の面の縁を ``wall_size`` の 0.14/1.5 倍に細かくするようにした（``aero.cfd.tip_refinement``、書かなければ有効）。できたメッシュが品質の条件を満たさないときは細かくしないメッシュを使い、:ref:`IY-F516 <IY-F516>` を出す。
-  Basic Finner ではセル数が約 7 割増え、法線力が 0.3〜4 % 変わる。``tip_refinement = false`` で前のリリースと同じメッシュになる（:ref:`sec-cfd-tip-edges`）。
+  Basic Finner ではセル数が約 7 割増え、法線力が 0.3〜4 % 変わる。``tip_refinement = false`` で細かくしないメッシュになる（:ref:`sec-cfd-tip-edges`）。

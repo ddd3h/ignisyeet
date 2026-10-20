@@ -462,6 +462,13 @@ pub struct CfdOptions {
     /// formulation and is not part of the cache key.
     #[serde(skip_serializing_if = "is_default")]
     pub nondimensional: bool,
+    /// RANS on the CAD B-rep (`surface = "step"`): the boundary edges of the fin tip faces get a refined edge size, the finished
+    /// mesh is checked against a quality rule, and the mesh without the refinement replaces it when the mesher fails or the
+    /// rule does (see [`crate::tip_edges`]). Unset: on for RANS, off for Euler. `false`: the mesh of the wall size alone, as
+    /// without the key; `true` with Euler or another surface: an error. Part of the cache key of a RANS table of the CAD
+    /// B-rep through [`CfdOptions::refines_tip_edges`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tip_refinement: Option<bool>,
     /// Installation prefix of the CFD tools (`<prefix>/bin/SU2_CFD`, `mpirun`, `python` with gmsh).
     /// Empty: use the `IGNISYEET_CFD_PREFIX` environment variable, else look in `PATH`.
     /// A leading `~` is expanded.
@@ -521,6 +528,7 @@ impl Default for CfdOptions {
             scheme: Scheme::Roe,
             limiter: None,
             nondimensional: false,
+            tip_refinement: None,
             prefix: String::new(),
             su2: crate::tools::DEFAULT_SU2.into(),
             mpi: "mpirun".into(),
@@ -682,6 +690,19 @@ impl CfdOptions {
         } else {
             REF_DIMENSIONAL
         }
+    }
+
+    /// Whether the fin-tip edge refinement is asked for: RANS and `tip_refinement` not `false` (whether a mesh gets it depends
+    /// on the surface and on the shape, see [`crate::tip_edges`]).
+    pub fn tip_refinement_enabled(&self) -> bool {
+        self.model == FlowModel::Rans && self.tip_refinement != Some(false)
+    }
+
+    /// Whether the RANS meshes of the CAD B-rep are made with the fin-tip edge refinement (`surface = "step"` and
+    /// [`CfdOptions::tip_refinement_enabled`]): the one place that decides the stamp of the table cache key. An unset key
+    /// and `true` are the same setting; `false`, Euler and the other surfaces are meshed as without the key.
+    pub fn refines_tip_edges(&self) -> bool {
+        self.surface == SurfaceKind::Step && self.tip_refinement_enabled()
     }
 
     /// RANS with `rans_base = "cfd"`: the base drag is the force integrated on the base cap.
@@ -848,6 +869,20 @@ impl CfdOptions {
                 bail!(
                     "[IY-C143] aero.cfd.nondimensional = true is not available with scheme = \"jst\" (a central scheme without reconstruction \
                      and limiter; the option puts the limiter threshold on the freestream values): leave the key out"
+                );
+            }
+        }
+        if self.tip_refinement == Some(true) {
+            if self.model == FlowModel::Euler {
+                bail!(
+                    "[IY-C144] aero.cfd.tip_refinement = true needs model = \"rans\": the Euler mesh has no prism layer and refines the fins with \
+                     fin_size (leave the key out or write false)"
+                );
+            }
+            if self.surface != SurfaceKind::Step {
+                bail!(
+                    "[IY-C145] aero.cfd.tip_refinement = true needs surface = \"step\": the fin tip faces are found among the faces of a CAD \
+                     B-rep (leave the key out or write false)"
                 );
             }
         }
@@ -1385,6 +1420,42 @@ mod tests {
         let ej = CfdOptions { scheme: Scheme::Jst, nondimensional: true, ..Default::default() }.validate().unwrap_err().to_string();
         assert!(ej.starts_with("[IY-C142] "), "{ej}");
         CfdOptions { scheme: Scheme::Jst, nondimensional: false, ..CfdOptions::rans() }.validate().unwrap();
+    }
+
+    #[test]
+    fn tip_refinement_key_parses_validates_and_is_written_only_when_set() {
+        let parse = |t: &str| serde_json::from_str::<CfdOptions>(t).unwrap();
+        let step = |o: CfdOptions| CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), ..o };
+        // Unset: on for RANS, off for Euler; not written.
+        let unset = parse(r#"{"model":"rans","surface":"step","step_file":"r.step"}"#);
+        assert_eq!(unset.tip_refinement, None);
+        assert!(unset.tip_refinement_enabled() && unset.refines_tip_edges());
+        assert!(!CfdOptions::default().tip_refinement_enabled() && !CfdOptions::default().refines_tip_edges());
+        assert!(!serde_json::to_string(&unset).unwrap().contains("tip_refinement"));
+        // `true` and `false` are written as set; `false` switches it off.
+        let on = parse(r#"{"model":"rans","surface":"step","step_file":"r.step","tip_refinement":true}"#);
+        let off = parse(r#"{"model":"rans","surface":"step","step_file":"r.step","tip_refinement":false}"#);
+        assert!(on.refines_tip_edges() && !off.refines_tip_edges() && !off.tip_refinement_enabled());
+        assert!(serde_json::to_string(&on).unwrap().contains("\"tip_refinement\":true"));
+        assert!(serde_json::to_string(&off).unwrap().contains("\"tip_refinement\":false"));
+        assert!(serde_json::from_str::<CfdOptions>(r#"{"tip_refinement":"yes"}"#).is_err());
+        for o in [unset, on, off] {
+            o.validate().unwrap();
+        }
+        // RANS on the rebuilt geometry: enabled (recorded as not applicable) but no mesh of the CAD B-rep to refine.
+        let cad = CfdOptions::rans();
+        assert!(cad.tip_refinement_enabled() && !cad.refines_tip_edges());
+        CfdOptions { tip_refinement: Some(false), ..CfdOptions::rans() }.validate().unwrap();
+        // Explicit `true`: an error with Euler (any surface) and with RANS off the CAD B-rep.
+        let e = step(CfdOptions { tip_refinement: Some(true), base_treatment: Some(BaseTreatment::Flat), ..Default::default() }).validate().unwrap_err().to_string();
+        assert!(e.starts_with("[IY-C144] ") && e.contains("model = \"rans\""), "{e}");
+        let e = CfdOptions { tip_refinement: Some(true), ..Default::default() }.validate().unwrap_err().to_string();
+        assert!(e.starts_with("[IY-C144] "), "{e}");
+        let e = CfdOptions { tip_refinement: Some(true), ..CfdOptions::rans() }.validate().unwrap_err().to_string();
+        assert!(e.starts_with("[IY-C145] ") && e.contains("surface = \"step\""), "{e}");
+        // `false` is accepted everywhere.
+        CfdOptions { tip_refinement: Some(false), ..Default::default() }.validate().unwrap();
+        step(CfdOptions { tip_refinement: Some(false), base_treatment: Some(BaseTreatment::Flat), ..Default::default() }).validate().unwrap();
     }
 
     #[test]

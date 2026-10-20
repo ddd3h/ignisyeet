@@ -817,6 +817,11 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
        ``aero.cfd.nondimensional``
           真偽値、``false``
      - RANS を無次元の定式化で解く。``true`` にすると、1 次精度の起動の段、2 次精度の段、その解き直しのすべてで、自由流の圧力、密度、温度を 1 とした無次元の変数で解く。``false`` は SI 単位で解く。方程式は変わらず、変わるのは単位を持つ閾値の基準である。Venkatakrishnan の制限関数の閾値は、自由流の値の約 1 % になる。``limiter = "van_albada_edge"`` の閾値は ``1e-16`` と、どちらの単位でも無視できるほど小さいので、組み合わせても単位が変わるだけである。残差の値は無次元の単位になり、SI 単位の計算の値とは比べられない。Euler と ``scheme = "jst"`` では指定できずエラーである。``true`` と ``false`` の係数表は別に保存され、リスタートファイルは定式化の違うものを読まない（:ref:`sec-cfd-int-discretization`、:ref:`sec-cfd-int-rans-stages`）。
+   * - .. _cfg-aero-cfd-tip_refinement:
+
+       ``aero.cfd.tip_refinement``
+          真偽値、なし（RANS は細かくする、Euler は細かくしない）
+     - RANS で CAD のモデル（``surface = "step"``）の壁面を解くとき、フィンの翼端の面の縁を細かくする。書かなければ RANS で細かくし、Euler では細かくしない。縁の要素の大きさは ``wall_size`` の 0.14/1.5 倍で、できたメッシュが品質の条件を満たさないときは細かくしないメッシュを使う。``false`` は細かくしない。``true`` は Euler と ``surface = "step"`` 以外ではエラーである。書かないときと ``true`` の係数表は同じで、``false`` の係数表とは別に保存される（:ref:`sec-cfd-tip-edges`）。
    * - .. _cfg-aero-cfd-prefix:
 
        ``aero.cfd.prefix``

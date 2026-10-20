@@ -85,6 +85,7 @@ use crate::config::{BaseTreatment, CfdOptions, FlowModel, StepUnit};
 use crate::fidelity::{self, Distances};
 use crate::mesh::{self, run_python, BlParams, MeshResult, MeshStats};
 use crate::symmetry::{self, PlaneCheck, SymmetryDecision};
+use crate::tip_edges;
 use crate::tools;
 use aero::atmosphere::Atmosphere;
 use anyhow::{bail, Context, Result};
@@ -678,6 +679,10 @@ pub struct StepParams {
     /// extracted body profile `(x, r)` that tell the fin faces from the body; `None` = no fin refinement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fin_refine: Option<FinRefine>,
+    /// Fin-tip edge refinement of the RANS mesh ([`crate::tip_edges`]): the tip faces and the edge size of their boundary
+    /// curves; `None` = the mesh of the wall size alone (and `mesh_step.py` as it is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip_refine: Option<crate::tip_edges::TipRefine>,
     pub out_su2: String,
     pub stats_json: String,
     pub threads: usize,
@@ -713,14 +718,22 @@ pub fn prepare_hash(p: &StepParams, file_bytes: &[u8]) -> String {
     hash_parts(&[file_bytes, serde_json::to_string(&k).unwrap_or_default().as_bytes(), SCRIPT.as_bytes()])
 }
 
-/// Mesh hash: the file bytes, every parameter (paths, mode and thread count excluded) and the scripts.
+/// Mesh hash: the file bytes, every parameter (paths, mode and thread count excluded) and the scripts. With the fin-tip edge
+/// refinement (`tip_refine`) the script is the extended `mesh_step.py`, and `tip_edges.py` and the quality rule with the
+/// attempts ([`tip_edges::rule_key`]) enter as well; without it the hash is that of the unrefined mesh.
 pub fn step_mesh_hash(p: &StepParams, file_bytes: &[u8]) -> String {
     let mut q = p.clone();
     for s in [&mut q.mode, &mut q.step_file, &mut q.prepared_brep, &mut q.tess_stl, &mut q.report_json, &mut q.out_su2, &mut q.stats_json] {
         s.clear();
     }
     q.threads = 0;
-    hash_parts(&[file_bytes, serde_json::to_string(&q).unwrap_or_default().as_bytes(), SCRIPT.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes()])
+    let json = serde_json::to_string(&q).unwrap_or_default();
+    if q.tip_refine.is_some() {
+        let (script, rule) = (tip_edges::mesh_script(SCRIPT), tip_edges::rule_key());
+        let parts: [&[u8]; 7] = [file_bytes, json.as_bytes(), script.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes(), tip_edges::SCRIPT.as_bytes(), rule.as_bytes()];
+        return hash_parts(&parts);
+    }
+    hash_parts(&[file_bytes, json.as_bytes(), SCRIPT.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes()])
 }
 
 /// One face of the B-rep (`step_report.json`).
@@ -893,6 +906,7 @@ fn base_params(opt: &CfdOptions, geom: &Geometry, dir: &Path, threads: usize, un
         algorithm3d: 10,
         bl: None,
         fin_refine: fin_refine(opt, geom),
+        tip_refine: None,
         out_su2: p("mesh.su2"),
         stats_json: p("mesh_stats.json"),
         threads: threads.max(1),
@@ -1043,6 +1057,11 @@ pub fn ensure_mesh_step(
     let feature = report.smallest_face_width;
     params.mode = "mesh".into();
     params.min_size = opt.level_length(min_size(feature, opt.wall_size));
+    // The fin tip faces of the shape for the edge refinement of the RANS meshes (the same for every Mach number).
+    let tips = (opt.model == FlowModel::Rans && opt.tip_refinement_enabled()).then(|| tip_edges::select(&report.faces, geom.fins.as_ref(), opt.wall_size));
+    if let Some(tip_edges::Selection::NoTipFace(why)) = &tips {
+        eprintln!("note: aero.cfd: the fin-tip edge refinement is not applied: {why}");
+    }
     'meshes: loop {
         // `apply` takes the quarter mesh (z_mirror_mesh) from the decision.
         let ropt = symmetry::apply(&symmetry_options(opt), &decision);
@@ -1061,8 +1080,26 @@ pub fn ensure_mesh_step(
             let mdir = mesh::mesh_dir(opt, workdir, mach);
             std::fs::create_dir_all(&mdir).with_context(|| format!("cannot create {}", mdir.display()))?;
             let p = mach_params(&params, &mdir, &ropt, geom, atm, mach);
-            match run_mesh(opt, &mdir, &p, &bytes) {
-                Ok((stats, hash, was_cached)) => {
+            let result = match &tips {
+                Some(tip_edges::Selection::Faces(f)) => run_tip_mesh(opt, &mdir, &p, &tip_edges::request(f.clone(), opt.level_wall_size()), &bytes),
+                _ => run_mesh(opt, &mdir, &p, &bytes),
+            };
+            match result {
+                Ok((mut stats, hash, was_cached)) => {
+                    match &tips {
+                        Some(tip_edges::Selection::NoFins) => stats.tip_refinement = Some(tip_edges::TipRecord::not_applicable("the rocket has no fins")),
+                        Some(tip_edges::Selection::NoTipFace(why)) => stats.tip_refinement = Some(tip_edges::TipRecord::not_applicable(format!("no fin tip face: {why}"))),
+                        _ => {}
+                    }
+                    match stats.tip_refinement.as_ref() {
+                        Some(t) if t.status == "fallback" => {
+                            let w = tip_edges::fallback_warning(mach, t);
+                            eprintln!("{}", crate::coded_line("warning", "aero.cfd:", &w));
+                            warnings.push(w);
+                        }
+                        Some(t) if t.applied() => eprintln!("note: aero.cfd: RANS mesh of M = {mach}: {}", t.summary()),
+                        _ => {}
+                    }
                     if opt.model == FlowModel::Rans && machs.len() > 1 {
                         eprintln!("{}", mesh::mach_mesh_note(mach, i, machs.len(), &stats, was_cached));
                     }
@@ -1163,6 +1200,161 @@ fn run_mesh(opt: &CfdOptions, dir: &Path, params: &StepParams, bytes: &[u8]) -> 
     mesh::record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length);
     std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
     Ok((stats, hash, false))
+}
+
+/// The record, in the mesh directory of a Mach number, of a request of the fin-tip edge refinement that fell back to the
+/// unrefined mesh: the same request (hash) is not tried again.
+const TIP_FALLBACK: &str = "tip_fallback.json";
+
+#[derive(Serialize, Deserialize)]
+struct TipFallback {
+    hash: String,
+    record: tip_edges::TipRecord,
+}
+
+/// What `tip_edges.py` found in the meshed domain (`tip_edges.json`).
+#[derive(Debug, Clone, Default, Deserialize)]
+struct TipFound {
+    #[serde(default)]
+    faces: Vec<i64>,
+    #[serde(default)]
+    curves: Vec<i64>,
+}
+
+/// The RANS mesh of `base` (the unrefined parameters of one Mach number) with the fin-tip edge refinement `req` (see
+/// [`crate::tip_edges`]): the refined mesh when it was made before for the same request or one of the attempts gives a mesh
+/// that passes the quality rule, otherwise the unrefined mesh of [`run_mesh`] (also when that was decided before for the same
+/// request). The attempts run in `<dir>/tip/`; an accepted mesh is moved into `dir`. Returns the statistics with the record
+/// of the refinement, the hash of the mesh that is in `dir` (of the request for a refined mesh, of the unrefined parameters
+/// otherwise, so that cases solved on the unrefined mesh are shared) and whether it was cached.
+fn run_tip_mesh(opt: &CfdOptions, dir: &Path, base: &StepParams, req: &tip_edges::TipRefine, bytes: &[u8]) -> Result<(MeshStats, String, bool)> {
+    let hash = step_mesh_hash(&StepParams { tip_refine: Some(req.clone()), ..base.clone() }, bytes);
+    let su2 = dir.join("mesh.su2");
+    let stamp_path = dir.join("mesh.json");
+    if let Some(st) = std::fs::read_to_string(&stamp_path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Stamp>(&t).ok())
+        .filter(|st| st.hash == hash && su2.exists() && st.stats.tip_refinement.as_ref().is_some_and(|t| t.applied()))
+    {
+        let mut stats = st.stats;
+        if mesh::record_level(&mut stats, &su2, Path::new(&base.stats_json), opt.size_factor, base.length) {
+            std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
+        }
+        return Ok((stats, hash, true));
+    }
+    let fallback_path = dir.join(TIP_FALLBACK);
+    if let Some(fb) = std::fs::read_to_string(&fallback_path).ok().and_then(|t| serde_json::from_str::<TipFallback>(&t).ok()).filter(|f| f.hash == hash) {
+        let (mut stats, h0, cached) = run_mesh(opt, dir, base, bytes)?;
+        stats.tip_refinement = Some(fb.record);
+        return Ok((stats, h0, cached));
+    }
+    let tdir = dir.join("tip");
+    std::fs::create_dir_all(&tdir).with_context(|| format!("cannot create {}", tdir.display()))?;
+    let (py, prefix) = python(opt)?;
+    std::fs::write(tdir.join("mesh_step.py"), tip_edges::mesh_script(SCRIPT))?;
+    std::fs::write(tdir.join("su2_writer.py"), mesh::WRITER)?;
+    std::fs::write(tdir.join("bl_layer.py"), mesh::BL_LAYER)?;
+    std::fs::write(tdir.join("tip_edges.py"), tip_edges::SCRIPT)?;
+    let path = |n: &str| tdir.join(n).display().to_string();
+    let attempt_params = |a: &tip_edges::Attempt| StepParams {
+        tip_refine: Some(tip_edges::TipRefine { size: a.size, ..req.clone() }),
+        algorithm3d: a.algorithm3d,
+        out_su2: path("mesh.su2"),
+        stats_json: path("mesh_stats.json"),
+        ..base.clone()
+    };
+    // The boxes of the SICN criterion, from the layer of the refined mesh (the unrefined mesh is judged in the same boxes).
+    let top_size = base.bl.as_ref().map_or(base.wall_size, |b| b.top_size);
+    let zone = |stats: &MeshStats| tip_edges::zone_boxes(req, stats.bl_thickness, base.wall_size, base.growth, top_size);
+    let run = |a: &tip_edges::Attempt| -> std::result::Result<(MeshStats, TipFound, (f64, usize)), String> {
+        let p = attempt_params(a);
+        for n in ["params_retry.json", "mesh.su2", "mesh_stats.json", "tip_edges.json"] {
+            let _ = std::fs::remove_file(tdir.join(n));
+        }
+        let pj = serde_json::to_string_pretty(&p).map_err(|e| e.to_string())?;
+        std::fs::write(tdir.join("params.json"), pj).map_err(|e| e.to_string())?;
+        let what = "gmsh meshing of the CAD surface with the fin-tip edge refinement";
+        run_python(&py, prefix.as_deref(), &tdir, "mesh_step.py", "params.json", "mesh.log", "MESH_OK", what).map_err(|e| format!("{e:#}"))?;
+        let text = std::fs::read_to_string(&p.stats_json).map_err(|e| format!("cannot read {}: {e}", p.stats_json))?;
+        let mut stats: MeshStats = serde_json::from_str(&text).map_err(|e| format!("bad mesh_stats.json: {e}"))?;
+        mesh::record_level(&mut stats, &tdir.join("mesh.su2"), Path::new(&p.stats_json), opt.size_factor, p.length);
+        let found = std::fs::read_to_string(tdir.join("tip_edges.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let tips = crate::size_bands::tet_sicn_min_in(&tdir.join("mesh.su2"), &zone(&stats)).map_err(|e| format!("cannot read the refined mesh: {e:#}"))?;
+        Ok((stats, found, tips))
+    };
+    // The unrefined mesh, when the SICN comparison needs it, and the rule metrics of the refined mesh that came out.
+    let mut unrefined: Option<(MeshStats, String, bool)> = None;
+    let mut judged: Option<(Option<tip_edges::RuleMetrics>, usize, TipFound)> = None;
+    let judge = |(stats, found, tips): &(MeshStats, TipFound, (f64, usize))| -> std::result::Result<(), String> {
+        judged = Some((None, stats.cells, found.clone()));
+        if found.curves.is_empty() {
+            return Err("the tip faces of the shape are not found in the meshed domain".into());
+        }
+        let (mut metrics, mut verdict) = tip_edges::judge(stats, *tips, None);
+        if verdict == tip_edges::Verdict::NeedsUnrefined {
+            if unrefined.is_none() {
+                let u = run_mesh(opt, dir, base, bytes).map_err(|e| format!("the mesh without the refinement (for the SICN comparison) failed: {e:#}"))?;
+                unrefined = Some(u);
+            }
+            let sicn = crate::size_bands::tet_sicn_min_in(&dir.join("mesh.su2"), &zone(stats))
+                .map_err(|e| format!("cannot read the mesh without the refinement: {e:#}"))?;
+            (metrics, verdict) = tip_edges::judge(stats, *tips, Some(sicn.0));
+        }
+        judged = Some((metrics, stats.cells, found.clone()));
+        match verdict {
+            tip_edges::Verdict::Pass => Ok(()),
+            tip_edges::Verdict::Fail(why) => Err(why),
+            tip_edges::Verdict::NeedsUnrefined => Err("the SICN comparison with the mesh without the refinement was not made".into()),
+        }
+    };
+    let mut log = Vec::new();
+    let end = tip_edges::run_chain(req.size, run, judge, &mut log);
+    let (metrics, cells, found) = judged.map_or((None, None, TipFound::default()), |(m, c, f)| (m, Some(c), f));
+    let mut record = tip_edges::TipRecord {
+        requested_size: Some(req.size),
+        tip_faces: req.faces.len(),
+        faces_meshed: found.faces.len(),
+        curves: found.curves.len(),
+        attempts: log,
+        rule: metrics,
+        cells_refined: cells,
+        cells_unrefined: unrefined.as_ref().map(|u| u.0.cells),
+        ..Default::default()
+    };
+    match end {
+        tip_edges::ChainEnd::Accepted { attempt, mesh: (mut stats, _, _) } => {
+            record.status = "applied".into();
+            record.size = Some(attempt.size);
+            stats.tip_refinement = Some(record);
+            let _ = std::fs::remove_file(&stamp_path);
+            std::fs::rename(tdir.join("mesh.su2"), &su2).with_context(|| format!("cannot move the refined mesh to {}", su2.display()))?;
+            for n in ["mesh.log", "tip_edges.json"] {
+                let _ = std::fs::copy(tdir.join(n), dir.join(n));
+            }
+            let used = StepParams { out_su2: base.out_su2.clone(), stats_json: base.stats_json.clone(), ..attempt_params(&attempt) };
+            std::fs::write(dir.join("params.json"), serde_json::to_string_pretty(&used)?)?;
+            let mut written = std::fs::read_to_string(tdir.join("mesh_stats.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).unwrap_or_default();
+            if let Some(o) = written.as_object_mut() {
+                o.insert("tip_refinement".into(), serde_json::to_value(&stats.tip_refinement)?);
+            }
+            std::fs::write(&base.stats_json, serde_json::to_string_pretty(&written)?)?;
+            std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
+            Ok((stats, hash, false))
+        }
+        tip_edges::ChainEnd::Fallback(reason) => {
+            record.status = "fallback".into();
+            record.reason = Some(reason);
+            let _ = std::fs::remove_file(tdir.join("mesh.su2"));
+            let (mut stats, h0, cached) = match unrefined {
+                Some(u) => u,
+                None => run_mesh(opt, dir, base, bytes)?,
+            };
+            record.cells_unrefined = Some(stats.cells);
+            std::fs::write(&fallback_path, serde_json::to_string_pretty(&TipFallback { hash, record: record.clone() })?)?;
+            stats.tip_refinement = Some(record);
+            Ok((stats, h0, cached))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1537,6 +1729,45 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
         for k in ["layers", "first_height", "thickness", "smoothing", "corner_smoothing", "junction", "fan", "retry"] {
             assert!(blk.contains_key(k), "{k}");
         }
+    }
+
+    #[test]
+    fn the_tip_refinement_extends_the_script_and_the_hash_only_when_asked_for() {
+        let atm = aero::atmosphere::AtmosphereModel::default().at(0.0);
+        let p = StepParams { bl: Some(step_bl(&CfdOptions::rans(), &sample_geom(), &atm, 2.0)), mode: "mesh".into(), ..params() };
+        // Without a request: no key in params.json and the hash of the script as it is.
+        assert!(p.tip_refine.is_none() && !serde_json::to_string(&p).unwrap().contains("tip_refine"));
+        let mut q = p.clone();
+        for s in [&mut q.mode, &mut q.step_file, &mut q.prepared_brep, &mut q.tess_stl, &mut q.report_json, &mut q.out_su2, &mut q.stats_json] {
+            s.clear();
+        }
+        q.threads = 0;
+        let unrefined = hash_parts(&[b"x", serde_json::to_string(&q).unwrap().as_bytes(), SCRIPT.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes()]);
+        assert_eq!(step_mesh_hash(&p, b"x"), unrefined);
+        // A request: its own hash, which follows the edge size and the faces; the prepared shape does not depend on it.
+        let face = tip_edges::TipFace { tag: 5, normal: [0.0, 1.0, 0.0], point: [0.289, 0.045, 0.0], bbox: [0.27, 0.045, -0.0012, 0.3, 0.045, 0.0012], width: 1.26e-3 };
+        let req = tip_edges::request(vec![face.clone()], 0.0015);
+        let t = StepParams { tip_refine: Some(req.clone()), ..p.clone() };
+        let ht = step_mesh_hash(&t, b"x");
+        assert_ne!(ht, unrefined);
+        assert_ne!(ht, step_mesh_hash(&StepParams { tip_refine: Some(tip_edges::TipRefine { size: 1.4000014e-4, ..req.clone() }), ..p.clone() }, b"x"));
+        assert_ne!(ht, step_mesh_hash(&StepParams { tip_refine: Some(tip_edges::TipRefine { faces: vec![face.clone(), face], ..req.clone() }), ..p.clone() }, b"x"));
+        assert_eq!(prepare_hash(&p, b"x"), prepare_hash(&t, b"x"));
+        // The script of the request is the script with the tip field; every key the module reads is in the parameters.
+        assert_eq!(SCRIPT.matches(tip_edges::ANCHOR).count(), 1);
+        let j = serde_json::to_value(&t).unwrap();
+        let mut keys = 0;
+        for line in tip_edges::SCRIPT.lines() {
+            let mut rest = line;
+            while let Some(i) = rest.find("p[\"") {
+                rest = &rest[i + 3..];
+                let key = &rest[..rest.find('"').unwrap()];
+                assert!(j.get(key).is_some(), "tip_edges.py reads missing key {key}");
+                keys += 1;
+            }
+        }
+        assert!(keys >= 5, "{keys}");
+        assert_eq!(j["tip_refine"]["size"], serde_json::json!(0.00014));
     }
 
     #[test]

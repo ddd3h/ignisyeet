@@ -2387,6 +2387,32 @@ IY-F515
 関連
     :ref:`sec-cfd-size-factor`
 
+.. _IY-F516:
+
+IY-F516
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F516]: aero.cfd: RANS mesh of M = <Mach>: the fin-tip edge refinement (<size> mm on <n> tip face(s)) is not used, the mesh is made without it: <reason>; the normal force of the fins then has the larger discretisation error of the coarser tip edges
+
+意味
+    RANS の CAD のモデルのメッシュで、フィンの翼端の面の縁を細かくしたメッシュが使えなかったので、その Mach 数では細かくしないメッシュで解く。計算は止まらない。
+    ``<reason>`` は理由で、細かくしたメッシュが品質の条件を満たさない（層の上面の大きさの比の 99 % 値、比が 10 を超える面の割合、四面体の SICN の最小値のどれか）、gmsh がすべての試行で異常終了した、メモリが足りなかった、のどれかである。
+    フィンの法線力は、翼端の縁の解像度に応じて細かくしたメッシュより大きく出る（:ref:`sec-limitations-cfd`）。
+    同じ形状と設定では同じ結果になるので、やり直しても同じ Mach 数で同じ警告が出る。
+
+主な原因
+    翼端の面が層の厚さに比べて細かく、層の上面の四面体が扁平になった。Basic Finner では、Mach 数によっては gmsh の四面体の生成が異常終了する。
+
+対処
+    警告が出た Mach 数の法線力は、細かくしたメッシュより翼端の解像度の誤差が大きいものとして扱う。係数表の ``provenance`` と ``cfd_report.json`` の Mach 数ごとのメッシュの記録に、どの Mach 数で細かくしなかったかが残る。``wall_size`` を少し変えると、gmsh の結果が変わってメッシュができることがある。
+
+関連
+    :ref:`sec-cfd-tip-edges`
+
 .. _IY-F520:
 
 IY-F520

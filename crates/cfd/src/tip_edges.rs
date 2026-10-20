@@ -1,0 +1,846 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke)
+//! Fin-tip edge refinement of the RANS mesh of a CAD B-rep (`surface = "step"`, `aero.cfd.tip_refinement`).
+//!
+//! The normal force of a fin depends on the flow round its sharp tip edges, which the wall size alone resolves with one
+//! or two cells across a thin flat tip face. The RANS mesh of the CAD B-rep therefore refines the boundary curves of the
+//! fin tip faces to [`tip_size`] and grades the size from there by the growth of the wall size field; everything else
+//! (leading edges, fin and body faces, base, far field, the prism layer law) is that of the unrefined mesh.
+//! `tip_edges.py` ([`SCRIPT`]) builds the size field inside `mesh_step.py` ([`mesh_script`]).
+//!
+//! # The fin tip face
+//!
+//! [`select`] reads the faces of the prepared shape ([`FaceInfo`] of `step_report.json`) and the fin set extracted from the
+//! rocket geometry. A face that is not a base face is a fin tip face when
+//!
+//! 1. it is planar (the planar test of the prepare stage),
+//! 2. its normal is radial: `|n . e_r| >= cos 10 deg` ([`RADIAL_COS`]), `e_r` the unit vector from the body axis to its
+//!    centre of mass,
+//! 3. it lies at the fin tip radius: its centre of mass is within [`TIP_RADIUS_SPAN_FRACTION`] of the span of
+//!    `body_radius + span` of the fin set from the axis,
+//! 4. it runs along the tip chord: its axial extent is at least [`MIN_CHORD_FRACTION`] of the tip chord and at least
+//!    [`MIN_LENGTH_WALL_SIZES`] wall sizes,
+//! 5. it is narrow: its width `2 area / perimeter` is at most [`MAX_WIDTH_WALL_SIZES`] wall sizes (a wider face is
+//!    resolved across by the wall mesh).
+//!
+//! Every threshold is a ratio of lengths of the shape or of `wall_size` (the unscaled option, like the other gates on the
+//! geometry, so every level of a grid study selects the same faces): the same shape scaled by `s` with `wall_size` scaled by
+//! `s` selects the same faces. A rocket without fins is not refined and nothing is said; a shape with fins but no tip face
+//! (pointed or rounded tips, blunt tips wider than two wall sizes) is not refined, with a note. Either way the parameters,
+//! the scripts and the mesh are those of the unrefined mesh.
+//!
+//! # Edge size
+//!
+//! [`tip_size`] is [`TIP_SIZE_RATIO`] times the wall size of the level of `size_factor`, rounded to 9 significant digits:
+//! 0.14 mm on the 1.5 mm wall of the Basic Finner at every Mach number. It follows the wall size because the height of the
+//! last prism layer (the layer top the tetrahedra sit on) does, so the size jump between the last layer and the tetrahedra
+//! over the tip curves stays bounded at any scale. `min_size` follows the smallest face of the whole shape (a lug can set
+//! it) and the width of a tip face can be arbitrarily small, so neither keeps that jump bounded.
+//!
+//! # Quality rule and fallback
+//!
+//! A refined mesh is used only when it passes [`judge`]: the 99th percentile of the size jump at the layer top at most
+//! [`RULE_TOP_RATIO_P99`], the layer-top faces with a jump above 10 at most [`RULE_TOP_ABOVE_10_FRACTION`] of them, and the
+//! smallest SICN of the tetrahedra near the fin tips ([`zone_boxes`]) at least [`RULE_SICN_FLOOR`] or at least that of the
+//! unrefined mesh of the same Mach number in the same place (built for the comparison only when the floor is not met). The
+//! SICN is taken near the tips because the smallest SICN of the whole mesh is one flat tetrahedron away from them (in front
+//! of the fin roots on the Basic Finner), whose value changes from one mesh to the next whatever the tips are. When gmsh crashes the mesher is run again in the order of
+//! [`attempts`]; the first mesh that comes out is judged ([`run_chain`]). A mesh that fails the rule, gmsh crashing in every
+//! attempt, running out of memory or any other failure of the refined mesh gives the unrefined mesh and the warning IY-F516;
+//! the refinement alone never fails a run. The outcome is recorded per mesh ([`TipRecord`]).
+
+use crate::mesh::MeshStats;
+use crate::step_mesh::FaceInfo;
+use geom::FinSet;
+use serde::{Deserialize, Serialize};
+
+/// The size field of the tip curves inside `mesh_step.py` (imported by [`mesh_script`]).
+pub const SCRIPT: &str = include_str!("tip_edges.py");
+/// Edge size of the tip curves in wall sizes: 0.14 mm on the 1.5 mm wall of the Basic Finner.
+pub const TIP_SIZE_RATIO: f64 = 0.14 / 1.5;
+/// A tip face faces radially outward within 10 degrees: `cos 10 deg`.
+pub const RADIAL_COS: f64 = 0.984_807_753_012_208;
+/// A tip face lies within this fraction of the span of the tip radius `body_radius + span`.
+pub const TIP_RADIUS_SPAN_FRACTION: f64 = 0.05;
+/// A tip face spans at least this fraction of the tip chord along the axis ...
+pub const MIN_CHORD_FRACTION: f64 = 0.5;
+/// ... and at least this many wall sizes (a pointed tip has no tip face of that length).
+pub const MIN_LENGTH_WALL_SIZES: f64 = 2.0;
+/// A tip face is at most this many wall sizes wide (`2 area / perimeter`).
+pub const MAX_WIDTH_WALL_SIZES: f64 = 2.0;
+/// Points per curve of the distance field of the tip curves.
+pub const SAMPLING: usize = 3000;
+/// Quality rule: largest 99th percentile of the size jump at the layer top.
+pub const RULE_TOP_RATIO_P99: f64 = 20.28;
+/// Quality rule: largest share of the layer-top faces with a size jump above 10 (1 304 of the 79 329 faces of the mesh the
+/// rule was fixed on).
+pub const RULE_TOP_ABOVE_10_FRACTION: f64 = 0.0165;
+/// Quality rule: the smallest SICN of the tetrahedra near the fin tips that a refined mesh may have without comparing it with
+/// the unrefined mesh (the smallest of the whole unrefined Basic Finner meshes at the eight Mach numbers is 0.00604).
+pub const RULE_SICN_FLOOR: f64 = 0.006;
+/// Relative changes of the edge size of the second and third attempt.
+pub const SIZE_PERTURBATIONS: [f64; 2] = [1e-6, 2e-6];
+
+/// A fin tip face of the prepared shape: what the mesher needs to find it (or its halves) in the meshed domain.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TipFace {
+    /// Tag of the face in the prepared shape (`step_report.json`).
+    pub tag: i64,
+    /// Unit normal, a point of its plane (the centre of mass) and the bounding box `[xmin, ymin, zmin, xmax, ymax, zmax]`.
+    pub normal: [f64; 3],
+    pub point: [f64; 3],
+    pub bbox: [f64; 6],
+    /// `2 area / perimeter` \[m\].
+    pub width: f64,
+}
+
+/// `tip_refine` in `params.json`: the tip faces and the edge size of their boundary curves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TipRefine {
+    /// Edge size of the tip curves \[m\].
+    pub size: f64,
+    /// Points per curve of the distance field.
+    pub sampling: usize,
+    pub faces: Vec<TipFace>,
+}
+
+/// What [`select`] found.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Selection {
+    /// The rocket has no fins: nothing to refine and nothing to say.
+    NoFins,
+    /// Fins, but no face of the shape is a fin tip face; why.
+    NoTipFace(String),
+    /// The fin tip faces of the shape.
+    Faces(Vec<TipFace>),
+}
+
+fn norm(v: [f64; 3]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+/// The fin tip faces among `faces` (see the module documentation) for the fin set `fins` and the wall size `wall_size` of
+/// the options (not of the level).
+pub fn select(faces: &[FaceInfo], fins: Option<&FinSet>, wall_size: f64) -> Selection {
+    let Some(f) = fins.filter(|f| f.count > 0 && f.span > 0.0) else { return Selection::NoFins };
+    let r_tip = f.body_radius + f.span;
+    let min_len = (MIN_CHORD_FRACTION * f.tip_chord).max(MIN_LENGTH_WALL_SIZES * wall_size);
+    let max_width = MAX_WIDTH_WALL_SIZES * wall_size;
+    let (mut at_tip, mut short, mut wide) = (0usize, 0usize, 0usize);
+    let mut out = Vec::new();
+    for face in faces.iter().filter(|x| !x.base && x.planar) {
+        let (c, n) = (face.centroid, face.normal);
+        let (r, nn) = (c[1].hypot(c[2]), norm(n));
+        if !(r > 0.0 && nn > 0.0) {
+            continue;
+        }
+        let radial = ((n[1] * c[1] + n[2] * c[2]) / (r * nn)).abs() >= RADIAL_COS;
+        if !radial || (r - r_tip).abs() > TIP_RADIUS_SPAN_FRACTION * f.span {
+            continue;
+        }
+        at_tip += 1;
+        if face.bbox[3] - face.bbox[0] < min_len {
+            short += 1;
+        } else if face.width > max_width {
+            wide += 1;
+        } else {
+            out.push(TipFace { tag: face.tag, normal: n.map(|v| v / nn), point: c, bbox: face.bbox, width: face.width });
+        }
+    }
+    if !out.is_empty() {
+        return Selection::Faces(out);
+    }
+    Selection::NoTipFace(if at_tip == 0 {
+        format!("no planar face of the CAD shape faces radially outward at the fin tip radius {r_tip:.4} m (pointed or rounded fin tips)")
+    } else {
+        format!(
+            "of the {at_tip} planar face(s) facing radially outward at the fin tip radius {r_tip:.4} m, {short} are shorter along the axis than {min_len:.3e} m \
+             (half the tip chord, at least 2 wall_size) and {wide} are wider than 2 wall_size = {max_width:.3e} m (the wall mesh resolves them)"
+        )
+    })
+}
+
+/// `v` rounded to 9 significant digits: the edge sizes differ by whole digits, never by the last bit of a product.
+pub fn round_sig(v: f64) -> f64 {
+    format!("{v:.8e}").parse().unwrap_or(v)
+}
+
+/// Edge size of the tip curves for the wall size `level_wall_size` of the level of `size_factor` \[m\].
+pub fn tip_size(level_wall_size: f64) -> f64 {
+    round_sig(TIP_SIZE_RATIO * level_wall_size)
+}
+
+/// The request of the mesh: the tip faces with the edge size of `level_wall_size`.
+pub fn request(faces: Vec<TipFace>, level_wall_size: f64) -> TipRefine {
+    TipRefine { size: tip_size(level_wall_size), sampling: SAMPLING, faces }
+}
+
+// ---- the script ------------------------------------------------------------------------------------------------------
+
+/// The lines of `mesh_step.py` (prism layer branch) between the size field and the prism layer; [`mesh_script`] puts the
+/// tip field after the size field and takes it away again after the surface mesh.
+pub const ANCHOR: &str = "    size_field(wall + cap)\n    t1 = time.time()\n    surface_mesh()\n\n    bl_layer.build(\n";
+const PATCH: &str =
+    "    size_field(wall + cap)\n    import tip_edges\n\n    tip_edges.apply(p, wall, face_plane)\n    t1 = time.time()\n    surface_mesh()\n    tip_edges.restore()\n\n    bl_layer.build(\n";
+
+/// `mesh_step.py` (`base`) with the tip refinement: the text of [`ANCHOR`] (which occurs once) extended by the calls of
+/// `tip_edges.py`. The unrefined mesh is made with `base` itself.
+pub fn mesh_script(base: &str) -> String {
+    base.replacen(ANCHOR, PATCH, 1)
+}
+
+// ---- quality rule ------------------------------------------------------------------------------------------------------
+
+/// The boxes of the SICN criterion of the rule: the bounding boxes of the tip faces of `req`, enlarged by the distance up to
+/// which the refinement changes the mesh: the thickness of the prism layer, the distance over which the size grows from the
+/// tip size to the wall size (`level_wall_size`, growth `growth` per element row) and two tetrahedra of the layer top.
+pub fn zone_boxes(req: &TipRefine, layer_thickness: f64, level_wall_size: f64, growth: f64, top_size: f64) -> Vec<[f64; 6]> {
+    let m = layer_thickness + (level_wall_size - req.size).max(0.0) / (growth - 1.0) + 2.0 * top_size;
+    req.faces.iter().map(|f| [f.bbox[0] - m, f.bbox[1] - m, f.bbox[2] - m, f.bbox[3] + m, f.bbox[4] + m, f.bbox[5] + m]).collect()
+}
+
+/// The quantities of the quality rule of a refined mesh.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct RuleMetrics {
+    /// 99th percentile of the size jump at the layer top (tetrahedron height over last layer height, or the inverse).
+    pub top_ratio_p99: f64,
+    /// Faces at the layer top that carry a tetrahedron, and those with a size jump above 10.
+    pub top_faces: usize,
+    pub top_faces_above_10: usize,
+    /// Smallest SICN of the tetrahedra near the fin tips ([`zone_boxes`]) and their number.
+    pub sicn_min_tips: f64,
+    pub tets_near_tips: usize,
+    /// The same of the unrefined mesh of the same Mach number, when it was compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sicn_min_tips_unrefined: Option<f64>,
+    /// Smallest SICN of all tetrahedra of the mesh (not part of the rule: it is one cell, set away from the tips).
+    pub sicn_min: f64,
+}
+
+/// The decision of [`judge`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Verdict {
+    Pass,
+    /// Why not.
+    Fail(String),
+    /// The SICN floor is not met near the tips: the unrefined mesh of the same Mach number decides.
+    NeedsUnrefined,
+}
+
+/// The quality rule (see the module documentation) on the statistics of a refined mesh: `tips` is the smallest SICN of the
+/// tetrahedra near the fin tips and their number ([`zone_boxes`]), `tips_unrefined` the smallest SICN of the unrefined mesh
+/// of the same Mach number in the same boxes, when it is known.
+pub fn judge(stats: &MeshStats, tips: (f64, usize), tips_unrefined: Option<f64>) -> (Option<RuleMetrics>, Verdict) {
+    let Some(q) = &stats.quality_counts else {
+        return (None, Verdict::Fail(format!("its quality counts could not be computed ({})", stats.analysis_error.as_deref().unwrap_or("not recorded"))));
+    };
+    let m = RuleMetrics {
+        top_ratio_p99: stats.bl_top_ratio_p99,
+        top_faces: q.bl_top_faces,
+        top_faces_above_10: q.bl_top_faces_above_10,
+        sicn_min_tips: tips.0,
+        tets_near_tips: tips.1,
+        sicn_min_tips_unrefined: tips_unrefined,
+        sicn_min: q.sicn_min,
+    };
+    let mut fails = Vec::new();
+    if q.bl_top_faces == 0 {
+        fails.push("it has no faces at the layer top".to_string());
+    }
+    if !(m.top_ratio_p99 <= RULE_TOP_RATIO_P99) {
+        fails.push(format!("99 % of the size jumps at the layer top are within {:.2}, more than {RULE_TOP_RATIO_P99}", m.top_ratio_p99));
+    }
+    if q.bl_top_faces_above_10 as f64 > RULE_TOP_ABOVE_10_FRACTION * q.bl_top_faces as f64 {
+        fails.push(format!(
+            "{} of {} faces at the layer top ({:.2} %) have a size jump above 10, more than {} %",
+            q.bl_top_faces_above_10,
+            q.bl_top_faces,
+            100.0 * q.bl_top_faces_above_10 as f64 / q.bl_top_faces.max(1) as f64,
+            100.0 * RULE_TOP_ABOVE_10_FRACTION
+        ));
+    }
+    if tips.1 == 0 {
+        fails.push("no tetrahedron lies near the fin tips".to_string());
+    }
+    if !fails.is_empty() {
+        return (Some(m), Verdict::Fail(fails.join("; ")));
+    }
+    if m.sicn_min_tips >= RULE_SICN_FLOOR {
+        return (Some(m), Verdict::Pass);
+    }
+    match tips_unrefined {
+        None => (Some(m), Verdict::NeedsUnrefined),
+        Some(u) if m.sicn_min_tips >= u => (Some(m), Verdict::Pass),
+        Some(u) => {
+            let why = format!(
+                "the smallest SICN of the tetrahedra near the fin tips, {:.5}, is below {RULE_SICN_FLOOR} and below the {u:.5} of the mesh without the refinement",
+                m.sicn_min_tips
+            );
+            (Some(m), Verdict::Fail(why))
+        }
+    }
+}
+
+/// The rule and the attempts as text: part of the hash of a request ([`crate::step_mesh::step_mesh_hash`]), so that a mesh
+/// accepted or a fallback decided under another rule is not reused.
+pub fn rule_key() -> String {
+    format!(
+        "p99 <= {RULE_TOP_RATIO_P99}; above 10 <= {RULE_TOP_ABOVE_10_FRACTION}; tip SICN >= {RULE_SICN_FLOOR} or >= unrefined; \
+         zone = bbox + layer + (wall - size) / (growth - 1) + 2 top_size; attempts HXT, HXT x (1 + {SIZE_PERTURBATIONS:?}), Delaunay"
+    )
+}
+
+// ---- attempts and fallback ---------------------------------------------------------------------------------------------
+
+/// One run of the mesher: the edge size and the 3D algorithm of gmsh (10 HXT, 1 Delaunay).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Attempt {
+    pub size: f64,
+    pub algorithm3d: u32,
+}
+
+impl Attempt {
+    pub fn describe(&self) -> String {
+        format!("{} with {:.8e} m", if self.algorithm3d == 1 { "Delaunay" } else { "HXT" }, self.size)
+    }
+}
+
+/// The attempts in order: HXT at `size`, HXT at `size` changed by each of [`SIZE_PERTURBATIONS`] (whether HXT aborts is a
+/// chaotic function of its input, so a change in the sixth digit gives another chance), and the Delaunay algorithm at `size`
+/// (slower; the algorithm the product falls back to when HXT fails).
+pub fn attempts(size: f64) -> Vec<Attempt> {
+    let mut v = vec![Attempt { size, algorithm3d: 10 }];
+    v.extend(SIZE_PERTURBATIONS.iter().map(|e| Attempt { size: round_sig(size * (1.0 + e)), algorithm3d: 10 }));
+    v.push(Attempt { size, algorithm3d: 1 });
+    v
+}
+
+/// How a run of the mesher failed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Failure {
+    /// gmsh was killed by a signal other than 9, or its 3D mesher failed: another attempt may mesh.
+    Crash,
+    /// Killed by signal 9 (the out-of-memory killer): a refined mesh does not fit.
+    OutOfMemory,
+    /// Anything else (the prism layer, the shape): another attempt does not help.
+    Other,
+}
+
+/// The kind of failure of the mesher from the text of its error.
+pub fn classify_failure(msg: &str) -> Failure {
+    if msg.contains("killed by signal 9") {
+        Failure::OutOfMemory
+    } else if ["[IY-F011]", "[IY-F010]", "[IY-F036]"].iter().any(|c| msg.contains(c)) {
+        Failure::Crash
+    } else {
+        Failure::Other
+    }
+}
+
+/// One attempt as recorded.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttemptRecord {
+    pub size: f64,
+    pub algorithm3d: u32,
+    /// `accepted`, `rejected: <why>`, `crashed: <error>`, `out of memory: <error>` or `failed: <error>`.
+    pub outcome: String,
+}
+
+/// The end of [`run_chain`].
+#[derive(Debug)]
+pub enum ChainEnd<T> {
+    /// The mesh of `attempt` passed the rule.
+    Accepted { attempt: Attempt, mesh: T },
+    /// No refined mesh is used; why.
+    Fallback(String),
+}
+
+/// Runs the attempts of [`attempts`] with `run` until one gives a mesh, and judges that mesh with `judge`: accepted, or the
+/// fallback with the reason. A crash ([`Failure::Crash`]) goes on with the next attempt; running out of memory or another
+/// failure ends the chain. `log` gets one record per attempt run.
+pub fn run_chain<T>(
+    size: f64,
+    mut run: impl FnMut(&Attempt) -> Result<T, String>,
+    mut judge: impl FnMut(&T) -> Result<(), String>,
+    log: &mut Vec<AttemptRecord>,
+) -> ChainEnd<T> {
+    let all = attempts(size);
+    let mut crashed = Vec::new();
+    for a in &all {
+        let record = |outcome: String| AttemptRecord { size: a.size, algorithm3d: a.algorithm3d, outcome };
+        match run(a) {
+            Ok(mesh) => {
+                return match judge(&mesh) {
+                    Ok(()) => {
+                        log.push(record("accepted".into()));
+                        ChainEnd::Accepted { attempt: *a, mesh }
+                    }
+                    Err(why) => {
+                        log.push(record(format!("rejected: {why}")));
+                        ChainEnd::Fallback(format!("the refined mesh ({}) fails the quality rule: {why}", a.describe()))
+                    }
+                };
+            }
+            Err(msg) => {
+                let head = msg.lines().next().unwrap_or("").trim().to_string();
+                match classify_failure(&msg) {
+                    Failure::Crash => {
+                        log.push(record(format!("crashed: {head}")));
+                        crashed.push(a.describe());
+                    }
+                    Failure::OutOfMemory => {
+                        log.push(record(format!("out of memory: {head}")));
+                        return ChainEnd::Fallback(format!("gmsh ran out of memory on the refined mesh ({})", a.describe()));
+                    }
+                    Failure::Other => {
+                        log.push(record(format!("failed: {head}")));
+                        return ChainEnd::Fallback(format!("the refined mesh ({}) failed: {head}", a.describe()));
+                    }
+                }
+            }
+        }
+    }
+    ChainEnd::Fallback(format!("gmsh crashed in all {} attempts ({})", all.len(), crashed.join(", ")))
+}
+
+// ---- record ------------------------------------------------------------------------------------------------------------
+
+/// Outcome of the fin-tip edge refinement of one mesh (`tip_refinement` of the mesh statistics; RANS meshes only).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct TipRecord {
+    /// `applied` (the mesh has it), `fallback` (asked for, the mesh is the unrefined one) or `not_applicable`.
+    pub status: String,
+    /// Why it was not applied (`fallback`, `not_applicable`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Edge size of the tip curves in the mesh \[m\] (`None`: the mesh has no refinement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// The edge size asked for ([`tip_size`]) \[m\].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_size: Option<f64>,
+    /// Fin tip faces of the shape; faces and boundary curves of the meshed domain that got the size (of the refined mesh).
+    #[serde(default)]
+    pub tip_faces: usize,
+    #[serde(default)]
+    pub faces_meshed: usize,
+    #[serde(default)]
+    pub curves: usize,
+    /// Every attempt run, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attempts: Vec<AttemptRecord>,
+    /// The quality rule on the refined mesh that came out (accepted or rejected).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<RuleMetrics>,
+    /// Cells of the refined mesh that came out and of the unrefined mesh, where they are known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells_refined: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells_unrefined: Option<usize>,
+}
+
+impl TipRecord {
+    pub fn not_applicable(reason: impl Into<String>) -> Self {
+        Self { status: "not_applicable".into(), reason: Some(reason.into()), ..Default::default() }
+    }
+
+    pub fn applied(&self) -> bool {
+        self.status == "applied"
+    }
+
+    /// One line for the mesh report (`cfd-check --mesh`, the run's notes).
+    pub fn summary(&self) -> String {
+        let rule = self.rule.as_ref().map_or(String::new(), |r| {
+            let sicn = match r.sicn_min_tips_unrefined {
+                Some(u) => format!("smallest SICN near the tips {:.4} (unrefined mesh {u:.4})", r.sicn_min_tips),
+                None => format!("smallest SICN near the tips {:.4} (at least {RULE_SICN_FLOOR})", r.sicn_min_tips),
+            };
+            format!(
+                "; quality rule: 99 % of the size jumps at the layer top within {:.2} (at most {RULE_TOP_RATIO_P99}), {} of {} layer-top faces above 10 ({:.2} %, at most {:.2} %), {sicn}; smallest SICN of the mesh {:.4}",
+                r.top_ratio_p99,
+                r.top_faces_above_10,
+                r.top_faces,
+                100.0 * r.top_faces_above_10 as f64 / r.top_faces.max(1) as f64,
+                100.0 * RULE_TOP_ABOVE_10_FRACTION,
+                r.sicn_min
+            )
+        });
+        match self.status.as_str() {
+            "applied" => format!(
+                "fin-tip edges: {:.4} mm on {} tip face(s) of the shape ({} face(s) and {} curve(s) of the meshed domain), attempt {} of {}{rule}",
+                self.size.unwrap_or(0.0) * 1e3,
+                self.tip_faces,
+                self.faces_meshed,
+                self.curves,
+                self.attempts.len(),
+                attempts(self.requested_size.unwrap_or(0.0)).len()
+            ),
+            "fallback" => format!(
+                "fin-tip edges: not refined, the mesh without the refinement is used ({}){rule}",
+                self.reason.as_deref().unwrap_or("")
+            ),
+            _ => format!("fin-tip edges: not applied ({})", self.reason.as_deref().unwrap_or("")),
+        }
+    }
+}
+
+/// The warning of a mesh that falls back to the unrefined mesh (`mach`: the Mach number of the RANS mesh).
+pub fn fallback_warning(mach: f64, record: &TipRecord) -> String {
+    format!(
+        "[IY-F516] RANS mesh of M = {mach}: the fin-tip edge refinement ({:.4} mm on {} tip face(s)) is not used, the mesh is made without it: {}; \
+         the normal force of the fins then has the larger discretisation error of the coarser tip edges",
+        record.requested_size.unwrap_or(0.0) * 1e3,
+        record.tip_faces,
+        record.reason.as_deref().unwrap_or("")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::size_bands::QualityCounts;
+
+    fn face(tag: i64, centroid: [f64; 3], normal: [f64; 3], bbox: [f64; 6], width: f64, planar: bool) -> FaceInfo {
+        FaceInfo { tag, kind: "BSpline surface".into(), area: 0.0, centroid, normal, planar, width, bbox, base: false }
+    }
+
+    /// The faces of the prepared `basic_finner.step` (full shape, CFD frame) as `step_report.json` lists them: nose cap,
+    /// nose, body, per fin the two side faces, the tip face and the leading-edge arc, and the base.
+    fn basic_finner_faces() -> Vec<FaceInfo> {
+        let mut v = vec![
+            face(1, [0.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, -6e-5, -6e-5, 0.0, 6e-5, 6e-5], 1.198e-4, true),
+            face(2, [0.0566, -1e-5, 1e-5], [-0.172, -0.697, 0.697], [0.0, -0.015, -0.015, 0.0852, 0.015, 0.015], 3.074e-2, false),
+            face(3, [0.1918, -1e-5, 2e-5], [0.0, -0.707, 0.707], [0.0852, -0.015, -0.015, 0.3, 0.015, 0.015], 4.743e-2, false),
+        ];
+        // Fin at azimuth phi (0: +y, 90: +z): tip face at r = 45 mm, side faces at r = 30 mm, arc at the leading edge.
+        let mut tag = 4;
+        for (cy, cz) in [(1.0f64, 0.0f64), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+            let (ty, tz) = (-cz, cy); // the fin plane's normal
+            let tip = [0.2891, 0.045 * cy, 0.045 * cz];
+            let half = 0.0012;
+            let bb = |c: [f64; 3], dx: f64, dr: f64, dt: f64| {
+                let (ry, rz) = (dr * cy.abs() + dt * ty.abs(), dr * cz.abs() + dt * tz.abs());
+                [c[0] - dx, c[1] - ry, c[2] - rz, c[0] + dx, c[1] + ry, c[2] + rz]
+            };
+            for s in [-1.0, 1.0] {
+                let side = [0.2851, 0.02999 * cy + 0.00066 * s * ty, 0.02999 * cz + 0.00066 * s * tz];
+                v.push(face(tag, side, [-0.036, 0.999 * s * ty, 0.999 * s * tz], bb(side, 0.015, 0.015, 0.0012), 1.498e-2, true));
+                tag += 1;
+            }
+            v.push(face(tag, tip, [0.0, cy, cz], bb([0.285, tip[1], tip[2]], 0.015, 0.0, half), 1.261e-3, true));
+            tag += 1;
+            let arc = [0.27, 0.03 * cy, 0.03 * cz];
+            v.push(face(tag, arc, [-1.0, 0.0, 0.0], bb(arc, 5e-5, 0.015, 1.2e-4), 3.643e-4, false));
+            tag += 1;
+        }
+        let mut base = face(tag, [0.3, 0.0, 0.0], [1.0, 0.0, 0.0], [0.3, -0.045, -0.045, 0.3, 0.045, 0.045], 5.947e-3, true);
+        base.base = true;
+        v.push(base);
+        v
+    }
+
+    fn basic_finner_fins() -> FinSet {
+        FinSet {
+            count: 4,
+            root_chord: 0.03,
+            tip_chord: 0.03,
+            span: 0.03,
+            sweep: 0.0,
+            thickness: 0.0013,
+            te_thickness: Some(0.0024),
+            x_le_root: 0.27,
+            body_radius: 0.015,
+            cant_deg: 0.0,
+        }
+    }
+
+    fn tags(s: &Selection) -> Vec<i64> {
+        match s {
+            Selection::Faces(f) => f.iter().map(|t| t.tag).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_basic_finner_selects_its_four_flat_tip_faces_and_nothing_else() {
+        let faces = basic_finner_faces();
+        let s = select(&faces, Some(&basic_finner_fins()), 0.0015);
+        // One tip face per fin (the third face of each fin block), nothing of the nose, body, side faces, arcs or base.
+        assert_eq!(tags(&s), vec![6, 10, 14, 18], "{s:?}");
+        if let Selection::Faces(f) = &s {
+            for t in f {
+                assert!((norm(t.normal) - 1.0).abs() < 1e-12 && (t.point[1].hypot(t.point[2]) - 0.045).abs() < 1e-9);
+            }
+        }
+        // No fins: not applicable, whatever the faces are.
+        assert_eq!(select(&faces, None, 0.0015), Selection::NoFins);
+        assert_eq!(select(&faces, Some(&FinSet { count: 0, ..basic_finner_fins() }), 0.0015), Selection::NoFins);
+    }
+
+    #[test]
+    fn the_selection_is_scale_invariant() {
+        let fins = basic_finner_fins();
+        let base = tags(&select(&basic_finner_faces(), Some(&fins), 0.0015));
+        for s in [1e-3, 0.1, 3.0, 25.4, 1000.0] {
+            let faces: Vec<FaceInfo> = basic_finner_faces()
+                .into_iter()
+                .map(|f| FaceInfo { area: f.area * s * s, centroid: f.centroid.map(|v| v * s), bbox: f.bbox.map(|v| v * s), width: f.width * s, ..f })
+                .collect();
+            let scaled = FinSet {
+                root_chord: fins.root_chord * s,
+                tip_chord: fins.tip_chord * s,
+                span: fins.span * s,
+                thickness: fins.thickness * s,
+                x_le_root: fins.x_le_root * s,
+                body_radius: fins.body_radius * s,
+                ..fins.clone()
+            };
+            let sel = select(&faces, Some(&scaled), 0.0015 * s);
+            assert_eq!(tags(&sel), base, "scale {s}");
+            // The edge size scales with the wall size: 0.14 mm at 1.5 mm.
+            assert!((tip_size(0.0015 * s) / (0.00014 * s) - 1.0).abs() < 1e-8, "scale {s}");
+        }
+        // The same faces with the wall size alone changed: the width rule (at most 2 wall sizes) cuts them off.
+        assert!(matches!(select(&basic_finner_faces(), Some(&fins), 0.0006), Selection::NoTipFace(_)));
+    }
+
+    #[test]
+    fn blunt_pointed_and_rounded_tips_and_cones_are_not_refined() {
+        let fins = basic_finner_fins();
+        // Blunt tips: the tip faces 8 mm wide against a 1.5 mm wall.
+        let blunt: Vec<FaceInfo> = basic_finner_faces().into_iter().map(|f| if f.width == 1.261e-3 { FaceInfo { width: 0.008, ..f } } else { f }).collect();
+        match select(&blunt, Some(&fins), 0.0015) {
+            Selection::NoTipFace(why) => assert!(why.contains("4 are wider than 2 wall_size") && why.contains("0 are shorter"), "{why}"),
+            s => panic!("{s:?}"),
+        }
+        // Pointed tips (tip chord 0): the faces at the tip radius are short slivers.
+        let pointed: Vec<FaceInfo> = basic_finner_faces()
+            .into_iter()
+            .map(|f| if f.width == 1.261e-3 { FaceInfo { bbox: [0.2999, f.bbox[1], f.bbox[2], 0.3, f.bbox[4], f.bbox[5]], ..f } } else { f })
+            .collect();
+        match select(&pointed, Some(&FinSet { tip_chord: 0.0, ..fins.clone() }), 0.0015) {
+            Selection::NoTipFace(why) => assert!(why.contains("4 are shorter along the axis"), "{why}"),
+            s => panic!("{s:?}"),
+        }
+        // Rounded tips: the tip faces are not planar.
+        let rounded: Vec<FaceInfo> = basic_finner_faces().into_iter().map(|f| if f.width == 1.261e-3 { FaceInfo { planar: false, ..f } } else { f }).collect();
+        match select(&rounded, Some(&fins), 0.0015) {
+            Selection::NoTipFace(why) => assert!(why.contains("no planar face"), "{why}"),
+            s => panic!("{s:?}"),
+        }
+        // A tip face tilted by more than 10 degrees out of the radial direction is not one.
+        let c = 0.18f64.cos();
+        let tilted: Vec<FaceInfo> = basic_finner_faces()
+            .into_iter()
+            .map(|f| if f.width == 1.261e-3 { FaceInfo { normal: [(1.0 - c * c).sqrt(), f.normal[1] * c, f.normal[2] * c], ..f } } else { f })
+            .collect();
+        assert!(matches!(select(&tilted, Some(&fins), 0.0015), Selection::NoTipFace(_)));
+        // A cone (nose and base only) has no fins.
+        let cone = vec![basic_finner_faces()[1].clone(), basic_finner_faces().last().unwrap().clone()];
+        assert_eq!(select(&cone, None, 0.0015), Selection::NoFins);
+    }
+
+    #[test]
+    fn the_edge_size_is_0_14_mm_on_the_basic_finner_and_follows_the_level() {
+        assert_eq!(tip_size(0.0015), 0.00014);
+        assert_eq!(tip_size(0.0015), (0.14f64 * 1e-3 * 1e9).round() / 1e9, "the value of the study");
+        // size_factor 0.794: the level wall size; 9 significant digits.
+        let h = tip_size(0.794 * 0.0015);
+        assert!((h / (0.794 * 0.00014) - 1.0).abs() < 1e-8 && h == round_sig(h));
+        // The perturbed sizes of the attempts are 1e-6 and 2e-6 larger, at 9 digits.
+        let a = attempts(0.00014);
+        assert_eq!(a.len(), 4);
+        assert_eq!((a[0].size, a[0].algorithm3d), (0.00014, 10));
+        assert_eq!((a[1].size, a[1].algorithm3d), (1.4000014e-4, 10));
+        assert_eq!((a[2].size, a[2].algorithm3d), (1.4000028e-4, 10));
+        assert_eq!((a[3].size, a[3].algorithm3d), (0.00014, 1));
+    }
+
+    fn stats(p99: f64, top: usize, above: usize) -> MeshStats {
+        MeshStats {
+            cells: 1000,
+            bl_top_ratio_p99: p99,
+            quality_counts: Some(QualityCounts { tets: 10, sicn_min: 0.0049, bl_top_faces: top, bl_top_faces_above_10: above, ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_quality_rule_at_its_thresholds() {
+        let tips = |s: f64| (s, 140_000usize);
+        let pass = |s: &MeshStats, t: (f64, usize), u: Option<f64>| judge(s, t, u).1 == Verdict::Pass;
+        // The 0.14 mm mesh of the Basic Finner at M 2.375: p99 7.10, 45 of 36 746 faces above 10, SICN near the tips 0.024 (the
+        // smallest of the whole mesh, 0.0049 here, is not part of the rule).
+        assert!(pass(&stats(7.10, 36_746, 45), tips(0.024), None));
+        // p99 at and just above 20.28.
+        assert!(pass(&stats(20.28, 36_746, 45), tips(0.024), None));
+        assert!(matches!(judge(&stats(20.29, 36_746, 45), tips(0.024), None).1, Verdict::Fail(w) if w.contains("20.29")));
+        assert!(matches!(judge(&stats(f64::NAN, 36_746, 45), tips(0.024), None).1, Verdict::Fail(_)));
+        // 1.65 % of the layer-top faces: 165 of 10 000 pass, 166 do not.
+        assert!(pass(&stats(5.0, 10_000, 165), tips(0.024), None));
+        assert!(matches!(judge(&stats(5.0, 10_000, 166), tips(0.024), None).1, Verdict::Fail(w) if w.contains("166 of 10000")));
+        // The faces of the mesh the rule was fixed on: 1 304 of 79 329 pass.
+        assert!(pass(&stats(5.0, 79_329, 1304), tips(0.024), None));
+        // SICN near the tips: at the floor passes; below it the unrefined mesh decides.
+        assert!(pass(&stats(5.0, 10_000, 10), tips(RULE_SICN_FLOOR), None));
+        assert_eq!(judge(&stats(5.0, 10_000, 10), tips(0.0035), None).1, Verdict::NeedsUnrefined);
+        assert!(pass(&stats(5.0, 10_000, 10), tips(0.0005), Some(0.000494)));
+        assert!(pass(&stats(5.0, 10_000, 10), tips(0.000494), Some(0.000494)));
+        assert!(matches!(judge(&stats(5.0, 10_000, 10), tips(0.0035), Some(0.0060)).1, Verdict::Fail(w) if w.contains("0.00350") && w.contains("near the fin tips")));
+        // A failing p99 or count does not ask for the unrefined mesh; no tetrahedron near the tips fails.
+        assert!(matches!(judge(&stats(25.0, 10_000, 10), tips(0.001), None).1, Verdict::Fail(_)));
+        assert!(matches!(judge(&stats(5.0, 10_000, 10), (f64::INFINITY, 0), None).1, Verdict::Fail(w) if w.contains("no tetrahedron")));
+        // Without quality counts or without a layer top the rule fails.
+        let none = MeshStats { quality_counts: None, analysis_error: Some("bad file".into()), ..stats(5.0, 1, 0) };
+        assert!(matches!(judge(&none, tips(0.1), None), (None, Verdict::Fail(w)) if w.contains("bad file")));
+        assert!(matches!(judge(&stats(1.0, 0, 0), tips(0.5), None).1, Verdict::Fail(w) if w.contains("no faces at the layer top")));
+        // The metrics are recorded with the verdict, the smallest SICN of the whole mesh as information.
+        let (m, _) = judge(&stats(7.1, 36_746, 45), (0.024, 140_375), Some(0.065));
+        let want = RuleMetrics {
+            top_ratio_p99: 7.1,
+            top_faces: 36_746,
+            top_faces_above_10: 45,
+            sicn_min_tips: 0.024,
+            tets_near_tips: 140_375,
+            sicn_min_tips_unrefined: Some(0.065),
+            sicn_min: 0.0049,
+        };
+        assert_eq!(m.unwrap(), want);
+    }
+
+    #[test]
+    fn the_zone_of_the_sicn_criterion_reaches_over_the_layer_and_the_grading_and_not_to_the_fin_roots() {
+        // The Basic Finner at M 2.375: layer 5.28 mm, wall 1.5 mm, tip 0.14 mm, growth 1.2, top size 0.936 mm: 14.0 mm round
+        // the +y tip face (r = 45 mm), so the zone starts at r = 31.0 mm, clear of the fin roots at r = 15 to 18 mm.
+        let face = TipFace { tag: 5, normal: [0.0, 1.0, 0.0], point: [0.289, 0.045, 0.0], bbox: [0.27, 0.045, -0.0012, 0.3, 0.045, 0.0012], width: 1.26e-3 };
+        let z = zone_boxes(&request(vec![face], 0.0015), 0.00528, 0.0015, 1.2, 0.000936);
+        let m: f64 = 0.00528 + (0.0015 - 0.00014) / 0.2 + 2.0 * 0.000936;
+        assert!((m - 0.013952).abs() < 1e-9);
+        assert!((z[0][1] - (0.045 - m)).abs() < 1e-12 && (z[0][4] - (0.045 + m)).abs() < 1e-12 && (z[0][0] - (0.27 - m)).abs() < 1e-12);
+        assert!(z[0][1] > 0.018, "the fin roots are outside");
+        // It scales with the shape.
+        let face10 = TipFace { tag: 5, normal: [0.0, 1.0, 0.0], point: [2.89, 0.45, 0.0], bbox: [2.7, 0.45, -0.012, 3.0, 0.45, 0.012], width: 1.26e-2 };
+        let big = zone_boxes(&request(vec![face10], 0.015), 0.0528, 0.015, 1.2, 0.00936);
+        assert!((big[0][1] - 10.0 * z[0][1]).abs() < 1e-9);
+        // The rule enters the hash of a request.
+        assert!(rule_key().contains("20.28") && rule_key().contains("0.0165") && rule_key().contains("0.006") && rule_key().contains("Delaunay"));
+    }
+
+    /// A mocked mesher: the outcome of each attempt in order.
+    fn chain(outcomes: &[Result<f64, &str>], rule: impl Fn(f64) -> Result<(), String>) -> (ChainEnd<f64>, Vec<AttemptRecord>, usize) {
+        let mut log = Vec::new();
+        let mut calls = 0;
+        let end = run_chain(
+            0.00014,
+            |_a| {
+                calls += 1;
+                outcomes[calls - 1].map_err(|e| e.to_string())
+            },
+            |m| rule(*m),
+            &mut log,
+        );
+        (end, log, calls)
+    }
+
+    #[test]
+    fn the_fallback_chain_retries_crashes_and_falls_back_on_the_rule_memory_and_other_errors() {
+        let abort = "[IY-F011] RANS mesh of M = 2.718: gmsh meshing of the CAD surface failed (killed by signal 6) (log: m.log):\ncorrupted size vs. prev_size";
+        let ok = |_: f64| Ok(());
+        // Abort, abort, mesh: the third attempt (size + 2e-6) is accepted.
+        let (end, log, calls) = chain(&[Err(abort), Err(abort), Ok(1.0)], ok);
+        assert_eq!(calls, 3);
+        match end {
+            ChainEnd::Accepted { attempt, mesh } => assert!(attempt.size == 1.4000028e-4 && attempt.algorithm3d == 10 && mesh == 1.0),
+            e => panic!("{e:?}"),
+        }
+        assert_eq!(log.iter().map(|r| r.outcome.split(':').next().unwrap()).collect::<Vec<_>>(), ["crashed", "crashed", "accepted"]);
+        // The first mesh decides: a rule failure falls back at once, without further attempts.
+        let (end, log, calls) = chain(&[Ok(9.0)], |_| Err("99 % of the size jumps ... more than 20.28".into()));
+        assert_eq!(calls, 1);
+        assert!(matches!(end, ChainEnd::Fallback(r) if r.contains("fails the quality rule") && r.contains("20.28")));
+        assert!(log[0].outcome.starts_with("rejected: "));
+        // Four crashes: the Delaunay attempt last, then the fallback naming all of them.
+        let tet = "gmsh meshing failed (log: m.log):\n[IY-F036] mesh error: the tetrahedral mesh outside the boundary layer failed";
+        let (end, log, calls) = chain(&[Err(abort), Err(abort), Err(tet), Err(abort)], ok);
+        assert_eq!(calls, 4);
+        assert_eq!(log.last().unwrap().algorithm3d, 1);
+        assert!(matches!(end, ChainEnd::Fallback(r) if r.starts_with("gmsh crashed in all 4 attempts") && r.contains("Delaunay")));
+        // Out of memory or another error: no further attempts.
+        let oom = "[IY-F011] gmsh meshing failed (killed by signal 9 (most likely out of memory: close other programs or use a larger wall_size)) (log: m.log):";
+        let (end, _, calls) = chain(&[Err(oom), Ok(1.0)], ok);
+        assert!(calls == 1 && matches!(end, ChainEnd::Fallback(r) if r.contains("out of memory")));
+        let layer = "gmsh meshing failed (log: m.log):\n[IY-F038] mesh error: the prismatic boundary layer is invalid";
+        assert_eq!(classify_failure(layer), Failure::Other);
+        let (end, _, calls) = chain(&[Err(layer), Ok(1.0)], ok);
+        assert!(calls == 1 && matches!(end, ChainEnd::Fallback(r) if r.contains("failed")));
+        assert_eq!(classify_failure(abort), Failure::Crash);
+        assert_eq!(classify_failure(tet), Failure::Crash);
+        assert_eq!(classify_failure("[IY-F010] gmsh meshing failed (log: x):\nTraceback"), Failure::Crash);
+    }
+
+    #[test]
+    fn the_script_patch_is_one_insertion_into_the_layer_branch() {
+        let base = crate::step_mesh::SCRIPT;
+        assert_eq!(base.matches(ANCHOR).count(), 1, "the anchor of the tip field must occur once in mesh_step.py");
+        let s = mesh_script(base);
+        assert_ne!(s, base);
+        // Only lines are added: removing them gives the script back.
+        let added = ["    import tip_edges\n\n", "    tip_edges.apply(p, wall, face_plane)\n", "    tip_edges.restore()\n"];
+        let mut back = s.clone();
+        for a in added {
+            assert_eq!(back.matches(a).count(), 1, "{a}");
+            back = back.replacen(a, "", 1);
+        }
+        assert_eq!(back, base);
+        // The tip field comes after the size field and before the surface mesh; it is gone before the prism layer.
+        let (f, a, m, r, b) =
+            (s.find("size_field(wall + cap)\n    import").unwrap(), s.find("tip_edges.apply").unwrap(), s.find("    surface_mesh()\n    tip_edges").unwrap(), s.find("tip_edges.restore").unwrap(), s.find("bl_layer.build(").unwrap());
+        assert!(f < a && a < m && m < r && r < b);
+        // The module reads what the parameters give it.
+        for k in ["p[\"tip_refine\"]", "tr[\"size\"]", "tr[\"sampling\"]", "s[\"normal\"]", "s[\"point\"]", "s[\"bbox\"]", "p[\"min_size\"]", "p[\"growth\"]"] {
+            assert!(SCRIPT.contains(k), "{k}");
+        }
+        let j = serde_json::to_value(request(vec![TipFace { tag: 1, normal: [0.0, 1.0, 0.0], point: [0.0; 3], bbox: [0.0; 6], width: 1e-3 }], 0.0015)).unwrap();
+        for k in ["size", "sampling", "faces"] {
+            assert!(j.get(k).is_some(), "{k}");
+        }
+        assert!(j["faces"][0].get("normal").is_some() && j["faces"][0].get("bbox").is_some() && j["faces"][0].get("point").is_some());
+    }
+
+    #[test]
+    fn records_say_what_happened() {
+        let na = TipRecord::not_applicable("the rocket has no fins");
+        assert!(!na.applied() && na.summary().contains("not applied (the rocket has no fins)"));
+        let j = serde_json::to_value(&na).unwrap();
+        assert_eq!(j["status"], "not_applicable");
+        assert!(j.get("size").is_none() && j.get("attempts").is_none() && j.get("rule").is_none());
+        let fb = TipRecord { status: "fallback".into(), reason: Some("gmsh crashed in all 4 attempts".into()), requested_size: Some(0.00014), tip_faces: 4, ..Default::default() };
+        let w = fallback_warning(2.718, &fb);
+        assert!(w.starts_with("[IY-F516] RANS mesh of M = 2.718:") && w.contains("0.1400 mm on 4 tip face(s)") && w.contains("gmsh crashed in all 4"), "{w}");
+        let ap = TipRecord {
+            status: "applied".into(),
+            reason: None,
+            size: Some(0.00014),
+            requested_size: Some(0.00014),
+            tip_faces: 4,
+            faces_meshed: 3,
+            curves: 12,
+            attempts: vec![AttemptRecord { size: 0.00014, algorithm3d: 10, outcome: "accepted".into() }],
+            rule: Some(RuleMetrics {
+                top_ratio_p99: 7.1,
+                top_faces: 36_746,
+                top_faces_above_10: 45,
+                sicn_min_tips: 0.024,
+                tets_near_tips: 140_375,
+                sicn_min_tips_unrefined: None,
+                sicn_min: 0.0064,
+            }),
+            cells_refined: Some(2_224_769),
+            cells_unrefined: None,
+        };
+        let s = ap.summary();
+        assert!(s.contains("0.1400 mm on 4 tip face(s)") && s.contains("3 face(s) and 12 curve(s)") && s.contains("attempt 1 of 4") && s.contains("45 of 36746"), "{s}");
+        let back: TipRecord = serde_json::from_value(serde_json::to_value(&ap).unwrap()).unwrap();
+        assert_eq!(back, ap);
+    }
+}

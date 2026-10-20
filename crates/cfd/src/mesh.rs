@@ -588,6 +588,10 @@ pub struct MeshStats {
     /// Why the size bands and the quality counts could not be computed; recorded once, they are not computed again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysis_error: Option<String>,
+    /// RANS mesh of a configuration that asks for the fin-tip edge refinement: whether the mesh has it, the edge size, the
+    /// tip faces and curves, the attempts and the quality rule ([`crate::tip_edges::TipRecord`]). `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip_refinement: Option<crate::tip_edges::TipRecord>,
 }
 
 impl Default for MeshStats {
@@ -613,6 +617,7 @@ impl Default for MeshStats {
             size_bands: Vec::new(),
             quality_counts: None,
             analysis_error: None,
+            tip_refinement: None,
         }
     }
 }

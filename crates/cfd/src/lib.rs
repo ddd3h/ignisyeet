@@ -34,6 +34,7 @@ pub mod su2cfg;
 pub mod surface;
 pub mod symmetry;
 pub mod table;
+pub mod tip_edges;
 #[cfg(test)]
 #[path = "../../../testutil/tmp.rs"]
 mod test_tmp;
@@ -577,6 +578,12 @@ fn ensure_mesh_any(
                 if m.mach.is_some() && machs.len() > 1 {
                     eprintln!("{}", mesh::mach_mesh_note(mach, i, machs.len(), &m.stats, m.cached));
                 }
+                let mut m = m;
+                if cfd.tip_refinement_enabled() {
+                    m.stats.tip_refinement = Some(tip_edges::TipRecord::not_applicable(
+                        "the rebuilt geometry (surface = \"cad\") is meshed without it: the fin tip faces are found among the faces of a CAD B-rep (surface = \"step\")",
+                    ));
+                }
                 meshes.push(m);
             }
             Ok((meshes, cfd.clone()))
@@ -708,7 +715,17 @@ fn cfd_provenance(
             nodes: Some(stats.nodes as u64),
             per_mach: mach_meshes
                 .iter()
-                .map(|m| aero::quality::MachMeshProvenance { mach: m.mach, mesh_hash: m.mesh_hash.clone(), cells: m.cells as u64, nodes: m.nodes as u64 })
+                .map(|m| aero::quality::MachMeshProvenance {
+                    mach: m.mach,
+                    mesh_hash: m.mesh_hash.clone(),
+                    cells: m.cells as u64,
+                    nodes: m.nodes as u64,
+                    tip_refinement: m.stats.tip_refinement.as_ref().map(|t| aero::quality::TipRefinementProvenance {
+                        status: t.status.clone(),
+                        reason: t.reason.clone(),
+                        size: t.size,
+                    }),
+                })
                 .collect(),
         },
         cases: quality::case_counts(results.iter().map(|r| (r.result.is_none(), quality::convergence_of(r.convergence().status)))),

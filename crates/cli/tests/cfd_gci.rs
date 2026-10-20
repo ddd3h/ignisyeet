@@ -375,6 +375,8 @@ fn input_errors_exit_with_status_1_and_a_code() {
     let o = run(&[paths[0], paths[1], &old_dir]);
     assert_eq!(o.status.code(), Some(1));
     assert!(text(&o).1.contains("[IY-O045]") && text(&o).1.contains("size_factor"), "{}", text(&o).1);
+    // a plain `aero` would reuse the cached table and write nothing new: the remedy is a rebuild
+    assert!(text(&o).1.contains("rebuild this level with `ignisyeet aero --force`"), "{}", text(&o).1);
     // the same directory twice
     let o = run(&[paths[0], paths[1], paths[0]]);
     assert_eq!(o.status.code(), Some(1));

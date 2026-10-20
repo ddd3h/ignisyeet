@@ -333,7 +333,7 @@ fn read_level(dir: &Path) -> Result<Level> {
     let all_stats: Vec<&Value> = per_mach.values().flat_map(|(_, v)| v.iter()).chain(single_file.iter()).chain(from_report.iter()).collect();
     let Some(stats) = all_stats.iter().copied().find(|s| s.get("size_factor").and_then(Value::as_f64).is_some()) else {
         bail!(
-            "[IY-O045] cfd-gci: {} records no size_factor of the mesh (neither a mesh_stats.json of the mesh directories nor `mesh_stats` or `mach_meshes` of {REPORT_JSON}): the output has no size_factor record; run `ignisyeet aero` again for this level",
+            "[IY-O045] cfd-gci: {} records no size_factor of the mesh (neither a mesh_stats.json of the mesh directories nor `mesh_stats` or `mach_meshes` of {REPORT_JSON}): the output has no size_factor record; rebuild this level with `ignisyeet aero --force`",
             dir.display()
         );
     };

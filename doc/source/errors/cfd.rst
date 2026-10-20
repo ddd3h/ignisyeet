@@ -1702,7 +1702,7 @@ IY-F111
     利用者の操作。
 
 対処
-    再実行すると収束済みのケースは再利用される。
+    同じ設定で ``ignisyeet aero`` を再実行すると、終わったケース（収束したケースも、``stalled`` などの分類つきで受け入れたケースも）は再利用され、残りのケースだけが解かれる。``aero --force`` で表を作り直している途中で止めたときは、もう一度 ``--force`` を付ける（:ref:`sec-cfd-resume`）。
 
 関連
     :ref:`sec-cfd-run`
@@ -1999,8 +1999,8 @@ IY-F124
 
 メッセージ::
 
-    error[IY-F124]: <restart.dat|restart_startup.dat> is incomplete: <reason>; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run
-    error[IY-F124]: <restart.dat|restart_startup.dat> is missing: SU2 writes it when it finishes; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run
+    error[IY-F124]: <restart.dat|restart_startup.dat> is incomplete: <reason>; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again when the table is built again (`ignisyeet aero --force` if the run wrote a table)
+    error[IY-F124]: <restart.dat|restart_startup.dat> is missing: SU2 writes it when it finishes; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again when the table is built again (`ignisyeet aero --force` if the run wrote a table)
 
 意味
     ケースの最後に SU2 が残したリスタートファイル（``restart.dat``、RANS の初期段階では ``restart_startup.dat``）が途中で切れている。ファイルは、変数の数と点の数が先頭に書かれ、それから決まる大きさと一致しなければならない。2 行目は、終わるよう頼んだ（または止めた）SU2 が、最後の書き込みでこのファイルを残さなかったときである。切れたファイルも欠けたファイルも、次のケースの初期値にも、再開にも使わない。ケースは失敗扱いで、結果の表は周囲のケースで補われる。大きさの確認は、書き込みの途中で止められたファイルが、大きさだけ満たして中に書かれなかった部分を持つ場合は見つけられない（SU2 は各プロセスが自分の位置に書く）。そのため SU2 は、書き込みの途中で止めずに、終わるのを待つ。
@@ -2009,7 +2009,7 @@ IY-F124
     SU2 が書き込みの途中で止められた。ディスクの空きがなくなった。
 
 対処
-    ディスクの空きを確かめて再実行する。切れたケースだけが解き直される。繰り返すときは、``su2.log`` の終わりを添えて報告する。
+    ディスクの空きを確かめて再実行する。表ができていれば ``ignisyeet aero --force`` で実行する（付けないと、できた表がそのまま使われる）。解き直されるのは、切れたケースと、ほかの失敗したケースと、SU2 の設定、``rans_base``、メッシュが前と違うケースで、それ以外の終わったケースは使われる（:ref:`sec-cfd-resume`）。繰り返すときは、``su2.log`` の終わりを添えて報告する。
 
 関連
     :ref:`sec-cfd-int-convergence`
@@ -2023,8 +2023,8 @@ IY-F125
 
 メッセージ::
 
-    error[IY-F125]: <surface_flow.vtk|surface_flow.csv> is incomplete: <reason>; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run
-    error[IY-F125]: <surface_flow.vtk|surface_flow.csv> is missing: SU2 writes it when it finishes; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run
+    error[IY-F125]: <surface_flow.vtk|surface_flow.csv> is incomplete: <reason>; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again when the table is built again (`ignisyeet aero --force` if the run wrote a table)
+    error[IY-F125]: <surface_flow.vtk|surface_flow.csv> is missing: SU2 writes it when it finishes; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again when the table is built again (`ignisyeet aero --force` if the run wrote a table)
 
 意味
     ケースの最後に SU2 が残した壁面の出力（``surface_flow.vtk`` または ``surface_flow.csv``）が途中で切れている。2 行目は、終わるよう頼んだ（または止めた）SU2 が、最後の書き込みでこのファイルを残さなかったときである。VTK は点、セル、各量の値の数が先頭に書かれ、それと実際の数が一致しなければならない。CSV は VTK の点の数だけの行を持ち、最後が改行で終わらなければならない。切れたファイルは壁面の :math:`y^+` の確認にも、:math:`C_p` の読み取りにも使わない。ケースは失敗扱いで、結果の表は周囲のケースで補われる。
@@ -2033,7 +2033,7 @@ IY-F125
     SU2 が書き込みの途中で止められた。ディスクの空きがなくなった。
 
 対処
-    ディスクの空きを確かめて再実行する。切れたケースだけが解き直される。
+    ディスクの空きを確かめて再実行する。表ができていれば ``ignisyeet aero --force`` で実行する（付けないと、できた表がそのまま使われる）。解き直されるのは、切れたケースと、ほかの失敗したケースと、SU2 の設定、``rans_base``、メッシュが前と違うケースで、それ以外の終わったケースは使われる（:ref:`sec-cfd-resume`）。
 
 関連
     :ref:`sec-cfd-int-convergence`
@@ -2148,7 +2148,7 @@ IY-F505
     SU2 が境界ごとの空力係数を履歴に書かなかった。RANS のケースは、壁面と底面の境界ごとの空力係数を履歴に書くように SU2 を設定する。その列を上の名前で書くのは、インストーラが入れる SU2 8.3.0 である。別の版の SU2（``aero.cfd.su2``、``aero.cfd.prefix``、環境変数で指定したもの）では、列の名前や有無が変わることがある。
 
 対処
-    インストーラの SU2 8.3.0 を使い、列のなかったケースのディレクトリの ``done.json`` を削除して ``ignisyeet aero`` を実行し直す。そのケースだけが解き直され、境界ごとの列が書かれれば、底面抗力は ``rans_base`` の設定どおりになる。列のなかったケースは、``cfd_report.json`` の ``axial_breakdown`` で ``cfd_wall_ca`` が ``null`` の行である。
+    インストーラの SU2 8.3.0 を使い、列のなかったケースのディレクトリの ``done.json`` を削除して ``ignisyeet aero --force`` を実行する（使う SU2 を変えても表の識別子は変わらないので、付けないと前の表がそのまま使われる）。そのケースだけが解き直され、境界ごとの列が書かれれば、底面抗力は ``rans_base`` の設定どおりになる。列のなかったケースは、``cfd_report.json`` の ``axial_breakdown`` で ``cfd_wall_ca`` が ``null`` の行である。
 
 関連
     :ref:`sec-cfd-rans-use`、:ref:`sec-cfd-base-check`
@@ -2687,7 +2687,7 @@ IY-F531
     SU2 が最後の書き込みの後でエラーになった。MPI の終了処理が失敗した。ファイルの書き込みが遅く、待つ時間（300 秒）に収まらなかった。
 
 対処
-    ``su2.log`` の終わりを読む。強制的に止めたケースは、そのケースの ``done.json`` を削除して再実行し、解き直す。同じ実行の中でそのケースの ``restart.dat`` から暖機起動した後続のケース（結果の表の ``warm_start`` が真で、同じ Mach 数の隣の迎角や横滑り角のケース）はそのリスタートファイルを読んでいて、その結果を残しているので、それらの ``done.json`` も削除する。
+    ``su2.log`` の終わりを読む。強制的に止めたケースは、そのケースの ``done.json`` を削除して ``ignisyeet aero --force`` を実行し、解き直す。同じ実行の中でそのケースの ``restart.dat`` から暖機起動した後続のケース（結果の表の ``warm_start`` が真で、同じ Mach 数の隣の迎角や横滑り角のケース）はそのリスタートファイルを読んでいて、その結果を残しているので、それらの ``done.json`` も削除する。
 
 関連
     :ref:`sec-cfd-int-convergence`

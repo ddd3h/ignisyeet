@@ -619,7 +619,8 @@ IY-O034
     表の元になった CFD ケースの一部が反復の上限や打ち切りで収束していない。あるいは、一部のケースが失敗し（SU2 のエラー、履歴の発散、出力ファイルの欠けなど）、表がその値を周りのケースから補っている。ノードは、ケースの値の変化に対して自分の値が 1 % 以上の割合で変わるすべてのケースに依存する。迎角 0 での傾きを決める 2 つの小さい迎角のケースや、補間で隣り合うケースを含むので、収束していないケースの影響は、それを囲むセルの外のノードにも及ぶ。
 
 対処
-    ``cfd_cases.csv`` と ``cfd_report.json`` の ``convergence`` で、収束していないケースのマッハ数と迎角を確認する。反復数を増やす、メッシュを見直すなどでそのケースを収束させて表を作り直すか、飛行がそのケースの近くを通らないようにする。失敗したケースは、ケースのディレクトリの ``failed.json`` に理由があり、``cfd_cases.csv`` では ``status`` が ``failed`` の行である。原因を直して ``ignisyeet aero`` を実行し直すと、そのケースが解き直される。
+    ``cfd_cases.csv`` と ``cfd_report.json`` の ``convergence`` で、収束していないケースのマッハ数と迎角を確認する。反復数を増やす、メッシュを見直すなどでそのケースを収束させて表を作り直すか、飛行がそのケースの近くを通らないようにする。失敗したケースは、ケースのディレクトリの ``failed.json`` に理由があり、``cfd_cases.csv`` では ``status`` が ``failed`` の行である。原因を直して ``ignisyeet aero --force`` を実行すると、そのケースが解き直される（設定を変えずに直したときに ``--force`` を付けないと、前の表がそのまま使われる）。
+    反復数（``iterations``）やメッシュの設定を変えて直したときは、表は ``--force`` なしで作り直されるが、ケースの SU2 の設定やメッシュも変わるので、そのケースだけでなく、変わったケースがすべて（反復数なら全ケースが）解き直される。
 
 関連
     :ref:`IY-O550`、:ref:`IY-F528`、:ref:`sec-aero-quality`
@@ -745,7 +746,7 @@ IY-O045
 
 メッセージ::
 
-    error[IY-O045]: cfd-gci: <DIR> records no size_factor of the mesh (neither a mesh_stats.json of the mesh directories nor `mesh_stats` or `mach_meshes` of cfd_report.json): the output has no size_factor record; run `ignisyeet aero` again for this level
+    error[IY-O045]: cfd-gci: <DIR> records no size_factor of the mesh (neither a mesh_stats.json of the mesh directories nor `mesh_stats` or `mach_meshes` of cfd_report.json): the output has no size_factor record; rebuild this level with `ignisyeet aero --force`
 
 意味
     ディレクトリの結果に、メッシュの細かさの倍率（``size_factor``）が記録されていない。段の順序と細かさの比が決まらないので、格子収束指標を求めない。
@@ -2036,7 +2037,7 @@ IY-O552
     ケースの結果（``done.json``）に収束の分類がない。あるいは、履歴が短くて判定できなかった。あるいは、ケースが失敗して係数がなく、使える履歴も残らなかった（表はそのケースを周りのケースから補っている）。
 
 対処
-    そのケースのディレクトリ（CFD の作業ディレクトリの下）の ``done.json`` を削除して ``ignisyeet aero`` を実行し直す。そのケースだけが解き直され、分類が付く。失敗したケースには ``done.json`` がない。``failed.json`` の理由を確かめ、原因を直して ``ignisyeet aero`` を実行し直すと、解き直される。
+    そのケースのディレクトリ（CFD の作業ディレクトリの下）の ``done.json`` を削除して ``ignisyeet aero --force`` を実行する。そのケースだけが解き直され、分類が付く。失敗したケースには ``done.json`` がない。``failed.json`` の理由を確かめ、原因を直して ``ignisyeet aero --force`` を実行すると、解き直される（:ref:`sec-cfd-resume`）。
 
 関連
     :ref:`IY-F528`、:ref:`sec-aero-quality`
@@ -2060,7 +2061,7 @@ IY-O553
     ``rans_base = "cfd"`` で作った空力表、または履歴に部品ごとの ``CFx`` の列がなかった RANS の空力表で飛行を計算した。
 
 対処
-    結果を相互比較の値として扱う。モデルの底面抗力で飛行を計算するときは、``rans_base`` を消すか ``"model"`` にして表を作り直す（CFD のケースは再利用される）。
+    結果を相互比較の値として扱う。モデルの底面抗力で飛行を計算するときは、``rans_base`` を消すか ``"model"`` にして表を作り直す。終わったケースを使うのは、SU2 の設定、``rans_base``、メッシュが前と同じときだけなので、``rans_base`` を変えると RANS のケースはすべて解き直しになる。
 
 関連
     :ref:`IY-F548 <IY-F548>`、:ref:`sec-cfd-base-check`、:ref:`sec-aero-quality`

@@ -1,17 +1,16 @@
-# CFD base force CFx(base) of the Basic Finner at angle of attack 0 against the model base of the table (rans_base = "model").
-# RANS (Spalart-Allmaras), half domain, STEP wall, wall_size 1.5 mm, yplus 1, the fin-tip edges at wall_size, Roe with the Venkatakrishnan
-# limiter, non-dimensional formulation, 24 ranks. cfd_base: the mesh without the near-wake box; cfd_base_wake: the mesh with the box of
-# aero.cfd.wake_refinement (2.5 d behind the base plane, radius 1.5 d), whose target size is the median size of the tetrahedra of the mesh
-# without the box behind the base (x 0 to 2 d, r <= 0.75 d) divided by 1.5. status: the classification of the case; a stalled value is the
-# average over the two last windows of 200 rows, 0.3 to 1.1 % above the steady value.
-# model_base: the base drag of the component build-up and of the flush fin trailing edges, 0.25 / M x 1.40753 (base area plus
-# the trailing-edge faces over the reference area, from the extracted geometry).
-mach,model_base,cfd_base,status,cfd_base_wake,status_wake
-1.077,0.32672,0.80022,converged,0.70309,converged
-1.293,0.27214,0.62831,converged,0.54115,converged
-1.832,0.19208,0.38797,converged,0.34339,converged
-2.375,0.14816,0.26200,converged,0.23520,converged
-2.718,0.12946,0.20948,converged,0.19275,stalled
-3.147,0.11182,0.16294,converged,0.15245,stalled
-3.734,0.09424,0.11986,stalled,0.11441,stalled
-4.3,0.08183,0.09312,stalled,0.08964,stalled
+# CFD base force CFx(base) of the Basic Finner at angle of attack 0 against the model base of the table (the default rans_base = "model"):
+# a cross-check between models, two single runs, no grid or closure sensitivity evaluated (doc/scripts/base_crosscheck.py; columns in its docstring).
+# The runs differ only in aero.cfd.wake_refinement (checked by the script: numerics, CFD wall, extracted geometry, prism layer and fin-tip edge size of each Mach mesh, and the 32 SU2 case files both runs have, equal but for the absolute mesh path; the CFL limits of the repeat after a divergence, IY-F527, of m1.832_a00.00 (A/C), m2.718_a00.00 (A) not compared).
+# Run A (no suffix): IgnisYeet commit 1c7a048 (the table records version 0.4.0), SU2 v8.3.0 "Harrier", rans Spalart-Allmaras (SA-neg, FT2), surface step, domain half, wall_size 1.5 mm, scheme roe, limiter venkatakrishnan, non-dimensional true, alpha_mode mirror, alpha 0, +-1, +-2, +-4 deg, 24 ranks per case, near-wake box none, fin-tip edges 0.14 mm.
+# Run C (suffix _wake, aero.cfd.wake_refinement = true: box 2.5 d behind the base plane, radius 1.5 d, cap h_ref / 1.5, h_ref estimated from the size rule of the mesh without the box): IgnisYeet commit c782c9f (the table records version 0.5.0), SU2 v8.3.0 "Harrier", rans Spalart-Allmaras (SA-neg, FT2), surface step, domain half, wall_size 1.5 mm, scheme roe, limiter venkatakrishnan, non-dimensional true, alpha_mode mirror, alpha 0, +-1 deg, 24 ranks per case, near-wake box applied, fin-tip edges 0.14 mm (made on a gmsh retry with the edge size changed by M 1.077 +2e-06, M 1.293 +1e-06, M 2.718 +1e-06 relative: the wall mesh differs slightly there).
+# status: converged, or the convergence class of the alpha-0 case; a value that is not converged is the average over the last two windows, not a steady value. Not converged at alpha 0: run A M 1.832, 2.375, 3.734, 4.3; run C M 1.832, 3.147, 4.3.
+# model_base: 0.25 / M x 1.40753 (base area plus the trailing-edge faces over the reference area, from the extracted geometry), the same in both runs.
+mach,model_base,cfd_base,status,cfd_base_wake,status_wake,base_change_pct,rel_model_pct,rel_model_wake_pct,wall_ca,wall_ca_wake,wall_ca_change_pct,cn1,cn1_wake,cn1_change_pct,mom1,mom1_wake,mom1_change_pct,status_pm1,status_pm1_wake,cells,cells_wake,cells_change_pct,nodes,nodes_wake,nodes_change_pct,h_ref_mm,h_cap_mm,disk_cp_wake,love_lo,love_hi,love_extrapolated,gate_converged,gate_wake_refined,gate_love_band,gate_grid_sensitivity,gate_closure_sensitivity
+1.077,0.32672,0.79099,converged,0.69620,converged,-11.98,142.1,113.1,0.36676,0.36646,-0.08,0.306594,0.306173,-0.14,0.076539,0.076420,-0.16,converged,converged,2058751,2460406,19.5,876474,941665,7.4,2.108,1.406,0.3541,0.156,0.332,false,pass,pass,fail,not_evaluated,not_evaluated
+1.293,0.27214,0.61650,converged,0.53479,converged,-13.25,126.5,96.5,0.32444,0.32424,-0.06,0.295596,0.295969,0.13,0.074373,0.074458,0.11,converged,converged,2088369,2497516,19.6,894294,961317,7.5,2.132,1.421,0.2856,0.1535,0.309,false,pass,pass,pass,not_evaluated,not_evaluated
+1.832,0.19208,0.38837,stalled,0.34292,stalled,-11.70,102.2,78.5,0.27010,0.27086,0.28,0.199952,0.200047,0.05,0.046802,0.046829,0.06,stalled,converged,2196166,2645275,20.4,925199,999143,8.0,2.029,1.352,0.2012,0.145,0.24,false,fail,pass,pass,not_evaluated,not_evaluated
+2.375,0.14816,0.26287,stalled,0.23442,converged,-10.82,77.4,58.2,0.23922,0.24003,0.34,0.164444,0.164676,0.14,0.036119,0.036189,0.19,converged,converged,2244240,2715831,21.0,945980,1023565,8.2,1.988,1.326,0.1476,0.1175,0.158,false,pass,pass,pass,not_evaluated,not_evaluated
+2.718,0.12946,0.20967,converged,0.19162,converged,-8.61,62.0,48.0,0.22497,0.22506,0.04,0.152453,0.152741,0.19,0.032436,0.032522,0.26,converged,converged,2249609,2685238,19.4,959882,1031013,7.4,2.028,1.352,0.1245,0.1025,0.143,false,pass,pass,pass,not_evaluated,not_evaluated
+3.147,0.11182,0.16193,converged,0.15252,stalled,-5.81,44.8,36.4,0.20895,0.20888,-0.03,0.141938,0.141889,-0.03,0.029267,0.029243,-0.08,converged,converged,2333600,2828776,21.2,973958,1055508,8.4,1.950,1.300,0.1016,0.088,0.128,true,fail,pass,pass,not_evaluated,not_evaluated
+3.734,0.09424,0.12093,stalled,0.11432,converged,-5.47,28.3,21.3,0.19153,0.19217,0.33,0.130988,0.131084,0.07,0.026067,0.026096,0.11,converged,converged,2326738,2810247,20.8,985505,1065089,8.1,1.975,1.317,0.0779,0.066,0.1,true,pass,pass,pass,not_evaluated,not_evaluated
+4.3,0.08183,0.09335,stalled,0.08997,stalled,-3.62,14.1,9.9,0.17866,0.17906,0.22,0.122422,0.122516,0.08,0.023677,0.023702,0.11,converged,converged,2402111,2924456,21.7,998147,1084055,8.6,1.918,1.278,0.0613,0.05,0.079,true,fail,pass,pass,not_evaluated,not_evaluated

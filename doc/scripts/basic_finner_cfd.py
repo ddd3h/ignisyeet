@@ -51,6 +51,7 @@ diff_pct = (model - measured) / |measured| x 100.
 import csv
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -171,7 +172,10 @@ def euler_from_stored(path, terms, te_term):
     for r in read_csv(path):
         m, a, bt = float(r["mach"]), float(r["alpha_deg"]), r["base_treatment"]
         if r["status"] == "failed":
-            euler_rows.append([bt, r["mach"], r["alpha_deg"], "failed"] + [""] * 12 + [r["ignisyeet"]])
+            # a failed row may have been written one field short, its revision then sits in the column before ignisyeet
+            rev = r.get("ignisyeet") or next((v for v in reversed(list(r.values())) if isinstance(v, str)
+                                               and re.fullmatch(r"[0-9a-f]{7,40}", v)), "")
+            euler_rows.append([bt, r["mach"], r["alpha_deg"], "failed"] + [""] * 12 + [rev])
             continue
         fr, ba = terms(m)
         te = te_term(m)

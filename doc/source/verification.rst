@@ -831,7 +831,8 @@ RANS の検証
 ``model = "rans"``\ （SA-neg、プリズム層つきのメッシュ、1 次精度の起動の段と 2 次精度の段）を、平板の摩擦の基準解と相関式、円すいの理論解、フィンなし胴体の摩擦の見積もり、サンプル機体のメッシュ収束、Euler の CFD と Barrowman 法との相互比較で確かめた。
 項目には V1〜V8 の番号を付ける。V1〜V4、V6 は検証（基準解、相関式、理論解、収束との比較）、V7 と V8 の Euler との比較は相互比較である。比べる相手はどれも計算、相関式、理論であり、実測との比較（妥当性確認）は含まない。
 計算には SU2 8.3.0、gmsh 4.15.2、Open MPI 5.0.11 を使い、Intel Core i7-12700（20 スレッド、メモリ 30 GB、ほかの計算と共用）で行った。
-計算はすべて、辺ごとの Van Albada の制限関数と SI 単位（``limiter = "van_albada_edge"``、``nondimensional = false`` と書いたときの設定）で行った。既定の節点ごとの Venkatakrishnan の制限関数と無次元の定式化の組み合わせでは、この節の項目は確かめていない。
+RANS の計算（V1〜V4、V6、V8 と、V7 の RANS 側）はすべて、辺ごとの Van Albada の制限関数と SI 単位（``limiter = "van_albada_edge"``、``nondimensional = false`` と書いたときの設定）で行った。V7 の Euler の計算は、Euler が常に使う Venkatakrishnan の制限関数と SI 単位である。
+既定の節点ごとの Venkatakrishnan の制限関数と無次元の定式化の組み合わせでは、この節の RANS の項目を確かめていない。
 
 
 .. _tbl-rans-gates:

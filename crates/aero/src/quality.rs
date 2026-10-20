@@ -418,6 +418,24 @@ pub struct MachMeshProvenance {
     pub mesh_hash: String,
     pub cells: u64,
     pub nodes: u64,
+    /// The fin-tip edge refinement of this mesh, when the configuration asks for it (`None` otherwise and in older records).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tip_refinement: Option<TipRefinementProvenance>,
+}
+
+/// Whether a RANS mesh has the fin-tip edge refinement.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TipRefinementProvenance {
+    /// `applied`, `fallback` (asked for; the mesh without it is used) or `not_applicable` (the shape has no fin tip face to
+    /// refine, or the surface is not a CAD B-rep).
+    pub status: String,
+    /// Why it was not applied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Edge size of the tip curves in the mesh \[m\] (`None`: the mesh has no refinement).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
 }
 
 /// Mesh of a CFD table.

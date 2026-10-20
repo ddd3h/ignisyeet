@@ -2535,6 +2535,52 @@ IY-C143
 関連
     :ref:`sec-cfd-int-discretization`
 
+.. _IY-C144:
+
+IY-C144
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C144]: aero.cfd.tip_refinement = true needs model = "rans": the Euler mesh has no prism layer and refines the fins with fin_size (leave the key out or write false)
+
+意味
+    ``model = "euler"`` で ``tip_refinement = true`` を指定した。フィンの翼端の縁の細分化は、RANS のプリズム層のメッシュのためのものである。Euler のメッシュはフィンの面を ``fin_size`` で細かくする。
+
+主な原因
+    RANS の設定を Euler に切り替えたときに、``tip_refinement`` を消し忘れた。
+
+対処
+    ``tip_refinement`` を消すか ``false`` にする。
+
+関連
+    :ref:`sec-cfd-tip-edges`
+
+.. _IY-C145:
+
+IY-C145
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C145]: aero.cfd.tip_refinement = true needs surface = "step": the fin tip faces are found among the faces of a CAD B-rep (leave the key out or write false)
+
+意味
+    ``surface = "step"`` 以外の壁面で ``tip_refinement = true`` を指定した。フィンの翼端の面は CAD のモデルの面から見つけるので、作り直した形状（``surface = "cad"``）では細かくできない。
+
+主な原因
+    CAD のモデルの設定を、作り直した形状の設定に切り替えたときに、``tip_refinement`` を消し忘れた。
+
+対処
+    ``tip_refinement`` を消すか ``false`` にする。翼端の縁を細かくするときは、CAD のモデルを ``step_file`` で指定して ``surface = "step"`` にする。
+
+関連
+    :ref:`sec-cfd-tip-edges`
+
 .. _IY-C500:
 
 IY-C500

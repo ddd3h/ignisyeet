@@ -529,6 +529,59 @@ fn one_mesh_per_mach_number_is_judged_on_the_mesh_of_its_mach_number() {
     assert_eq!(o.status.code(), Some(0), "{}", text(&o).0);
 }
 
+/// Sets the fin-tip refinement record of the mesh of M 2 of a level, in the report (`mach_meshes`) and, when `in_file`, in
+/// `mesh-M2/mesh_stats.json`; `None` removes it (a level of an older version).
+fn set_tip_status(dir: &Path, status: Option<&str>, in_file: bool) {
+    let set = |stats: &mut Value| match status {
+        Some(s) => stats["tip_refinement"] = json!({"status": s, "tip_faces": 4}),
+        None => {
+            stats.as_object_mut().unwrap().remove("tip_refinement");
+        }
+    };
+    edit_json(&dir.join("cfd_report.json"), |r| set(&mut r["mach_meshes"][0]["stats"]));
+    if in_file {
+        edit_json(&dir.join("cfd").join("mesh-M2").join("mesh_stats.json"), set);
+    }
+}
+
+#[test]
+fn levels_with_and_without_the_fin_tip_refinement_are_refused_as_different_problems() {
+    let td = TempDir::new("gci_tips");
+    let dirs = family(&td, |_, s| s.per_mach = true);
+    let paths: Vec<&Path> = dirs.iter().map(|d| d.as_path()).collect();
+    // Refined on every level: one problem (the record of the report and of the mesh directory).
+    for d in &dirs {
+        set_tip_status(d, Some("applied"), true);
+    }
+    let o = run_with(&paths, &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o).0);
+    // The fallback on every level: one problem too.
+    for d in &dirs {
+        set_tip_status(d, Some("fallback"), false);
+        set_tip_status(d, None, true);
+    }
+    let o = run_with(&paths, &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o).0);
+    // Refined on two levels, the fallback on the middle one: refused (G2), with the warning naming the Mach number.
+    set_tip_status(&dirs[0], Some("applied"), true);
+    set_tip_status(&dirs[2], Some("applied"), true);
+    let o = run_with(&paths, &[]);
+    let (out, err) = text(&o);
+    assert_eq!(o.status.code(), Some(3), "{out}\n{err}");
+    assert!(out.contains("not computed: G2 same_problem (different_problem)"), "{out}");
+    assert!(format!("{out}{err}").contains("[IY-F547]") && format!("{out}{err}").contains("M 2:"), "{out}\n{err}");
+    // A level of an older version (no record) is a mesh without the refinement: refused against refined levels ...
+    set_tip_status(&dirs[1], None, false);
+    let o = run_with(&paths, &[]);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o).0);
+    // ... and when no level has the record, the levels agree.
+    for d in &dirs {
+        set_tip_status(d, None, true);
+    }
+    let o = run_with(&paths, &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o).0);
+}
+
 #[test]
 fn a_mesh_of_one_mach_number_that_is_not_similar_fails_g3_for_that_mach_number() {
     let td = TempDir::new("gci_permach_bad");

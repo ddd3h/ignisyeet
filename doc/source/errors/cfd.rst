@@ -2387,6 +2387,32 @@ IY-F515
 関連
     :ref:`sec-cfd-size-factor`
 
+.. _IY-F516:
+
+IY-F516
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F516]: aero.cfd: RANS mesh of M = <Mach>: the fin-tip edge refinement (<size> mm on <n> tip face(s)) is not used, the mesh is made without it: <reason>; the normal force of the fins then has the larger discretisation error of the coarser tip edges
+
+意味
+    RANS の CAD のモデルのメッシュで、フィンの翼端の面の縁を細かくしたメッシュが使えなかったので、その Mach 数では細かくしないメッシュで解く。計算は止まらない。
+    ``<reason>`` は理由で、細かくしたメッシュが品質の条件を満たさない（層の上面の大きさの比の 99 % 値、比が 10 を超える面の割合、翼端の近くの四面体の SICN の最小値のどれか）、gmsh がすべての試行で異常終了した、メモリが足りなかった、ほかの理由でメッシュができなかった、のどれかである。
+    その Mach 数のフィンの法線力には、翼端の縁の要素の大きさによる離散化の誤差が、細かくしたメッシュより大きく残る（:ref:`sec-lim-cfd`）。
+    同じ形状と設定では同じ結果になるので、やり直しても同じ Mach 数で同じ警告が出る。
+
+主な原因
+    翼端の面の縁の要素が層の上面の四面体に比べて小さすぎ、層の上面で大きさが急に変わった。または gmsh の四面体の生成が、細かくした縁のまわりで異常終了した。
+
+対処
+    警告が出た Mach 数の法線力は、細かくしたメッシュより翼端の解像度の誤差が大きいものとして扱う。係数表の ``provenance`` と ``cfd_report.json`` の Mach 数ごとのメッシュの記録に、どの Mach 数で細かくしなかったかが残る。``wall_size`` を少し変えると、gmsh の結果が変わってメッシュができることがある。``size_factor`` の段の列で一部の段だけに出たときは、``cfd-gci`` はその Mach 数の段の組を同じ問題とみなさない（:ref:`IY-F547 <IY-F547>`。段の列での対処もそこにある）。
+
+関連
+    :ref:`sec-cfd-tip-edges`
+
 .. _IY-F520:
 
 IY-F520
@@ -2853,3 +2879,26 @@ IY-F546
 
 関連
     :ref:`sec-cfd-gci-ls`
+
+.. _IY-F547:
+
+IY-F547
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F547]: the fin-tip edges of the meshes are refined on some levels and not on others (M <Mach>: <level> refined, <level> not refined, ...): the levels are different meshes, not one mesh refined by size_factor
+
+意味
+    ``cfd-gci`` で、ある Mach 数のメッシュのフィンの翼端の縁（:ref:`sec-cfd-tip-edges`）が、細かくした段と細かくしなかった段に分かれている。翼端の縁を細かくできないメッシュは細かくしないメッシュに代わるので、同じ設定の段でも Mach 数ごとに分かれることがある。段の差に ``size_factor`` 以外の違いが混ざるので、その Mach 数の量では同じ問題の条件（G2）を満たさないものとし、その 3 段の格子収束指標は求めない（終了ステータスは :ref:`IY-O048 <IY-O048>` の 3）。ほかの Mach 数の量は、その Mach 数のメッシュの翼端の縁で判断する。細かくしなかったメッシュと、記録のない出力先（前の版で作った段）は、細かくしていないものとして比べる。すべての段に記録がないときは一致とみなし、ほかの条件で判断する。
+
+主な原因
+    一部の段でだけ、翼端を細かくしたメッシュが品質の条件を満たさなかったか、gmsh が異常終了した（:ref:`IY-F516 <IY-F516>` がその段の計算で出ている）。
+
+対処
+    すべての段の ``wall_size`` を同じ値に少し変えて作り直すか、細かくしなかった段の ``size_factor`` を少し変えて作り直すと、gmsh の結果が変わってメッシュができることがある。``wall_size`` は段の設定のハッシュ（G2）に入るので、一部の段だけ変えると段の差に ``size_factor`` 以外の違いが混ざる。そろわないときは、すべての段を ``tip_refinement = false`` で作り直して比べる。
+
+関連
+    :ref:`sec-cfd-gci`、:ref:`sec-cfd-tip-edges`

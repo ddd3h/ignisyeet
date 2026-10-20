@@ -387,6 +387,30 @@ pub struct QualityCounts {
     pub bl_top_faces_above_100: usize,
 }
 
+/// Smallest SICN of the tetrahedra of the SU2 mesh `su2` whose centroid lies in one of `boxes`
+/// (`[xmin, ymin, zmin, xmax, ymax, zmax]`), and how many tetrahedra lie there (`f64::INFINITY` and 0 when none do).
+pub fn tet_sicn_min_in(su2: &Path, boxes: &[[f64; 6]]) -> Result<(f64, usize)> {
+    let m = read_su2(su2)?;
+    let w_inv = ideal_tet_inverse();
+    let (mut min, mut count) = (f64::INFINITY, 0usize);
+    let mut at = 0usize;
+    for &kind in &m.kind {
+        let k = nodes_per_cell(kind).unwrap_or(0);
+        let ids = &m.corner[at..at + k];
+        at += k;
+        if kind != TET {
+            continue;
+        }
+        let p = [m.nodes[ids[0] as usize], m.nodes[ids[1] as usize], m.nodes[ids[2] as usize], m.nodes[ids[3] as usize]];
+        let c = [0, 1, 2].map(|i| (p[0][i] + p[1][i] + p[2][i] + p[3][i]) / 4.0);
+        if boxes.iter().any(|b| (0..3).all(|i| c[i] >= b[i] && c[i] <= b[i + 3])) {
+            count += 1;
+            min = min.min(tet_sicn(&p, &w_inv));
+        }
+    }
+    Ok((min, count))
+}
+
 /// Cell sizes by distance from the wall and the quality counts of the SU2 mesh `su2` of a body of length `length` \[m\];
 /// `layer`: the thickness of the prism layer (`None` without one).
 pub fn analyse(su2: &Path, length: f64, layer: Option<f64>) -> Result<(Vec<SizeBand>, QualityCounts)> {

@@ -37,6 +37,7 @@ pub mod table;
 #[cfg(test)]
 #[path = "../../../testutil/tmp.rs"]
 mod test_tmp;
+pub mod tip_edges;
 pub mod tools;
 
 pub use config::{
@@ -587,6 +588,12 @@ fn ensure_mesh_any(
                 if m.mach.is_some() && machs.len() > 1 {
                     eprintln!("{}", mesh::mach_mesh_note(mach, i, machs.len(), &m.stats, m.cached));
                 }
+                let mut m = m;
+                if cfd.tip_refinement_enabled() {
+                    m.stats.tip_refinement = Some(tip_edges::TipRecord::not_applicable(
+                        "the rebuilt geometry (surface = \"cad\") is meshed without it: the fin tip faces are found among the faces of a CAD B-rep (surface = \"step\")",
+                    ));
+                }
                 meshes.push(m);
             }
             Ok((meshes, cfd.clone()))
@@ -729,7 +736,17 @@ fn cfd_provenance(
             nodes: Some(stats.nodes as u64),
             per_mach: mach_meshes
                 .iter()
-                .map(|m| aero::quality::MachMeshProvenance { mach: m.mach, mesh_hash: m.mesh_hash.clone(), cells: m.cells as u64, nodes: m.nodes as u64 })
+                .map(|m| aero::quality::MachMeshProvenance {
+                    mach: m.mach,
+                    mesh_hash: m.mesh_hash.clone(),
+                    cells: m.cells as u64,
+                    nodes: m.nodes as u64,
+                    tip_refinement: m.stats.tip_refinement.as_ref().map(|t| aero::quality::TipRefinementProvenance {
+                        status: t.status.as_str().to_string(),
+                        reason: t.reason.clone(),
+                        size: t.size,
+                    }),
+                })
                 .collect(),
         },
         cases: quality::case_counts(results.iter().map(|r| (r.result.is_none(), quality::convergence_of(r.convergence().status)))),
@@ -1098,6 +1115,23 @@ mod tests {
         );
         let json = serde_json::to_value(&p).unwrap();
         assert_eq!(json["mesh"]["per_mach"][2], serde_json::json!({"mach": 3.147, "mesh_hash": "c3", "cells": 1_349_315, "nodes": 562_900}));
+        // The fin-tip edge refinement of each mesh, when the configuration asks for it: applied with its size, or the fallback
+        // and its reason; a mesh without a record has no field.
+        let tip = |status: tip_edges::TipStatus, reason: Option<&str>, size: Option<f64>| tip_edges::TipRecord {
+            status,
+            reason: reason.map(String::from),
+            size,
+            requested_size: Some(0.00014),
+            ..Default::default()
+        };
+        let mut with_tips = meshes.clone();
+        with_tips[0].stats.tip_refinement = Some(tip(tip_edges::TipStatus::Applied, None, Some(0.00014)));
+        with_tips[1].stats.tip_refinement = Some(tip(tip_edges::TipStatus::Fallback, Some("gmsh crashed in all 4 attempts"), None));
+        let p = cfd_provenance(&opt, &report, &mesh::MeshStats::default(), &with_tips, &[]);
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(json["mesh"]["per_mach"][0]["tip_refinement"], serde_json::json!({"status": "applied", "size": 0.00014}));
+        assert_eq!(json["mesh"]["per_mach"][1]["tip_refinement"], serde_json::json!({"status": "fallback", "reason": "gmsh crashed in all 4 attempts"}));
+        assert!(json["mesh"]["per_mach"][2].get("tip_refinement").is_none());
         // Euler: the record has no per-Mach list at all.
         let euler = cfd_provenance(&CfdOptions { wall_size: 0.002, ..Default::default() }, &report, &stats, &[], &[]);
         assert!(serde_json::to_value(&euler).unwrap()["mesh"].get("per_mach").is_none());

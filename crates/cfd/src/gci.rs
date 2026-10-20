@@ -434,6 +434,11 @@ pub struct ProblemFingerprint {
     pub solver_settings: Option<BTreeMap<String, String>>,
     /// The descriptors of the table (alpha mode, domain, symmetry, reference dimensions, ...).
     pub descriptors: Option<String>,
+    /// Per Mach number of a mesh per Mach number (the key is the Mach number as written), whether the mesh has the fin-tip edge
+    /// refinement (`applied`: true). A fallback, `not_applicable` and a mesh without the record (an older version) are
+    /// meshes without it (false). Empty for a level with one mesh.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tip_refined: BTreeMap<String, bool>,
 }
 
 /// The mesh of one Mach number (a RANS run builds one mesh per Mach number).
@@ -551,8 +556,9 @@ fn gate_levels(r_nom: [f64; 2], r_meas: Option<[f64; 2]>, c: &GciCriteria) -> Ga
     GateResult::pass(Gate::G1, text).with_warnings(w)
 }
 
-/// G2 for the levels of a triplet (or of the whole series).
-pub fn gate_same_problem(levels: &[&LevelInfo]) -> GateResult {
+/// G2 for the levels of a triplet (or of the whole series), judged for a quantity of the Mach number `mach` (`None`: the
+/// single mesh of the levels): the fin-tip refinement is compared on the mesh of that Mach number only.
+pub fn gate_same_problem(levels: &[&LevelInfo], mach: Option<f64>) -> GateResult {
     let first = levels[0];
     let mut fails: Vec<String> = Vec::new();
     // the case set
@@ -585,6 +591,31 @@ pub fn gate_same_problem(levels: &[&LevelInfo]) -> GateResult {
     };
     // far field
     let far_state = compare_all(levels, |l| l.problem.far_field.as_ref(), "the far field (radius, centre, shape)", &mut fails);
+    // The fin-tip edges of the mesh of the quantity's Mach number: refined on every level or on none. The refinement falls back
+    // per mesh, so the levels of one configuration can differ; a level without the record counts as not refined, so levels that
+    // all lack it agree and only the other checks decide. Another Mach number of the levels does not enter.
+    let mut tip_warnings = Vec::new();
+    let of_mach = |k: &String| mach.is_none_or(|m| k.parse::<f64>().is_ok_and(|v| (v - m).abs() < 1e-6));
+    let tip_machs: BTreeSet<&String> = levels.iter().flat_map(|l| l.problem.tip_refined.keys()).filter(|k| of_mach(k)).collect();
+    let tip_diff: Vec<String> = tip_machs
+        .into_iter()
+        .filter_map(|m| {
+            let states: Vec<bool> = levels.iter().map(|l| l.problem.tip_refined.get(m).copied().unwrap_or(false)).collect();
+            states.iter().any(|s| *s != states[0]).then(|| {
+                let each = levels.iter().zip(&states).map(|(l, s)| format!("{} {}", l.label, if *s { "refined" } else { "not refined" }));
+                format!("M {m}: {}", each.collect::<Vec<_>>().join(", "))
+            })
+        })
+        .collect();
+    if !tip_diff.is_empty() {
+        let w = format!(
+            "[IY-F547] the fin-tip edges of the meshes are refined on some levels and not on others ({}): the levels are different meshes, not \
+             one mesh refined by size_factor",
+            tip_diff.join("; ")
+        );
+        fails.push(w.clone());
+        tip_warnings.push(w);
+    }
     // Solver settings and table descriptors replace the hash where none is recorded. With a hash that agrees they are not compared:
     // the configuration is the same, and what the SU2 configuration of a case holds beyond it (a retry with conservative CFL
     // limits, a case that left no configuration) is a property of how that case ran, which G4 judges.
@@ -597,7 +628,7 @@ pub fn gate_same_problem(levels: &[&LevelInfo]) -> GateResult {
         (Verdict::NotTested, Verdict::NotTested)
     };
     if !fails.is_empty() {
-        return GateResult::fail(Gate::G2, "different_problem", format!("not the same problem: {}", fails.join("; ")));
+        return GateResult::fail(Gate::G2, "different_problem", format!("not the same problem: {}", fails.join("; "))).with_warnings(tip_warnings);
     }
     let basis = if hash_state == Verdict::Pass {
         Some("the configuration hash without size_factor agrees")
@@ -1288,7 +1319,7 @@ fn mesh_assessment(sorted: &[LevelInfo], mach: Option<f64>, c: &GciCriteria) -> 
         let r_nom = [ratios.nominal[k], ratios.nominal[k + 1]];
         let r_meas = ratios.measured.as_ref().map(|m| [m[k], m[k + 1]]);
         let g1 = gate_levels(r_nom, r_meas, c);
-        let g2 = gate_same_problem(&three);
+        let g2 = gate_same_problem(&three, mach);
         let g3 = gate_similarity(three, mach, r_nom, r_meas, c);
         families.push(TripletFamily {
             mach,
@@ -2027,7 +2058,7 @@ fn assess_least_squares(
         GateResult::pass(Gate::G1, format!("{n} levels with distinct size_factor; every refinement ratio is at least {}", c.ratio_min))
     };
     let refs: Vec<&LevelInfo> = sorted.iter().collect();
-    let g2 = if refs.is_empty() { GateResult::not_tested(Gate::G2, "no_levels", "no level") } else { gate_same_problem(&refs) };
+    let g2 = if refs.is_empty() { GateResult::not_tested(Gate::G2, "no_levels", "no level") } else { gate_same_problem(&refs, m.mach) };
     let g3_of = |f: &TripletFamily| f.gates[2].clone();
     let g3 = if let Some(f) = m.families.iter().find(|f| f.gates[2].verdict == Verdict::Fail) {
         let g = g3_of(f);
@@ -2116,6 +2147,7 @@ mod tests {
                 far_field: Some([("mesh".to_string(), "r=3".to_string())].into_iter().collect()),
                 solver_settings: Some([("m2.000_a02.00".to_string(), "d1".to_string())].into_iter().collect()),
                 descriptors: Some("pitch".into()),
+                tip_refined: BTreeMap::new(),
             },
         }
     }
@@ -2596,6 +2628,52 @@ mod tests {
         levels.iter_mut().for_each(|l| l.problem.family_hash = None);
         levels[2].problem.solver_settings.as_mut().unwrap().insert("m2.000_a02.00".into(), "d2".into());
         only_gate_fails(&assess_study(levels, q, &GciCriteria::default()), Gate::G2, "different_problem");
+    }
+
+    #[test]
+    fn levels_with_and_without_the_fin_tip_refinement_are_different_problems() {
+        let tips = |states: &[(&str, bool)]| states.iter().map(|(m, s)| (m.to_string(), *s)).collect::<BTreeMap<String, bool>>();
+        let with = |pattern: [&[(&str, bool)]; 3]| {
+            let (mut levels, q) = good_study(3);
+            for (l, p) in levels.iter_mut().zip(pattern) {
+                l.problem.tip_refined = tips(p);
+            }
+            assess_study(levels, q, &GciCriteria::default())
+        };
+        // Refined on every level, or the fallback on every level: one problem each.
+        let all_applied = with([&[("2", true)], &[("2", true)], &[("2", true)]]);
+        assert!(first_row(&all_applied).triplet.gate(Gate::G2).passed() && first_row(&all_applied).triplet.computed);
+        let all_fallback = with([&[("2", false)], &[("2", false)], &[("2", false)]]);
+        assert!(first_row(&all_fallback).triplet.gate(Gate::G2).passed() && first_row(&all_fallback).triplet.computed);
+        // Refined on two levels and fallen back on one: refused, with the code and the Mach number and levels named.
+        let mixed = with([&[("2", true)], &[("2", false)], &[("2", true)]]);
+        only_gate_fails(&mixed, Gate::G2, "different_problem");
+        let g2 = first_row(&mixed).triplet.gate(Gate::G2).clone();
+        assert!(g2.detail.contains("[IY-F547]") && g2.detail.contains("M 2: L1 refined, L2 not refined, L3 refined"), "{g2:?}");
+        assert!(g2.warnings.len() == 1 && g2.warnings[0].starts_with("[IY-F547] "), "{g2:?}");
+        // A level of an older version has no record: not refined. Against refined levels it is refused; when no level has the
+        // record (all older, or Euler) they agree and the other checks decide as before.
+        let old_and_new = with([&[("2", true)], &[], &[("2", true)]]);
+        only_gate_fails(&old_and_new, Gate::G2, "different_problem");
+        let old_and_fallback = with([&[("2", false)], &[], &[("2", false)]]);
+        assert!(first_row(&old_and_fallback).triplet.gate(Gate::G2).passed());
+        let all_old = with([&[], &[], &[]]);
+        assert!(first_row(&all_old).triplet.gate(Gate::G2).passed() && first_row(&all_old).triplet.computed);
+        // A mismatch at one Mach number refuses the triplets of that Mach number only: with one mesh per Mach number, the
+        // quantity at M 2 (refined on every level) is computed, the one at M 3 (fallen back on the middle level) is refused.
+        let (_, q) = good_study(3);
+        let mut levels = per_mach_levels(&[2.0, 3.0]);
+        for (l, p) in levels.iter_mut().zip([&[("2", true), ("3", true)], &[("2", true), ("3", false)], &[("2", true), ("3", true)]]) {
+            l.problem.tip_refined = tips(p);
+        }
+        let two = assess_study(levels, vec![q[0].clone(), at_mach(q[0].clone(), 3.0)], &GciCriteria::default());
+        let (m2, m3) = (&two.rows[0], &two.rows[1]);
+        assert_eq!((m2.key.mach, m3.key.mach), (2.0, 3.0));
+        assert!(m2.triplet.gate(Gate::G2).passed() && m2.triplet.computed, "{}", m2.triplet.status());
+        let g2 = m3.triplet.gate(Gate::G2).clone();
+        assert!(!g2.passed() && g2.detail.contains("M 3: L1 refined, L2 not refined, L3 refined") && !g2.detail.contains("M 2:"), "{g2:?}");
+        // The least-squares estimate of each quantity follows the same rule.
+        assert_eq!(two.least_squares.iter().map(|l| l.gates[1].passed()).collect::<Vec<_>>(), [true, false]);
     }
 
     #[test]

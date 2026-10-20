@@ -1143,7 +1143,7 @@ fn aero_options(cfg: &Config) -> Result<AeroOptions> {
 
 /// Version of the aerodynamic model and of the table layout. Bump it whenever a change of the code
 /// alters the coefficients computed from the same inputs, so that older cached tables are rebuilt.
-const MODEL_VERSION: u32 = 15;
+const MODEL_VERSION: u32 = 16;
 
 /// The part of the aero settings that determines the table: unused method blocks and the
 /// resource/path-only CFD fields do not change the coefficients and are left out.
@@ -1176,6 +1176,12 @@ fn aero_inputs(cfg: &Config) -> Result<serde_json::Value> {
             c.remove("nondimensional");
             if cfg.aero.cfd.is_nondimensional() {
                 c.insert("rans_nondimensional".into(), true.into());
+            }
+            // The fin-tip edge refinement of the RANS meshes of the CAD B-rep: a field when it is on (unset or `true`); `false`,
+            // Euler and the other surfaces add nothing and keep their keys.
+            c.remove("tip_refinement");
+            if cfg.aero.cfd.refines_tip_edges() {
+                c.insert("rans_tip_refinement".into(), true.into());
             }
         }
     }
@@ -1266,6 +1272,7 @@ fn run_hash(cfg: &Config, kind: RunKind) -> String {
         if let Some(c) = o.get_mut("aero").and_then(|a| a.get_mut("cfd")).and_then(|c| c.as_object_mut()) {
             c.remove("limiter");
             c.remove("nondimensional");
+            c.remove("tip_refinement");
         }
         match kind {
             RunKind::Flight => {
@@ -1295,6 +1302,9 @@ fn run_hash(cfg: &Config, kind: RunKind) -> String {
     }
     if cfg.aero.cfd.is_nondimensional() && cfg.aero.method == config::AeroMethod::Cfd {
         fnv1a(&mut h, b"rans_nondimensional");
+    }
+    if cfg.aero.cfd.refines_tip_edges() && cfg.aero.method == config::AeroMethod::Cfd {
+        fnv1a(&mut h, b"rans_tip_refinement");
     }
     let mut files = vec![cfg.resolve(cfg.rocket.geometry_file()), cfg.resolve(&cfg.motor.eng)];
     if cfg.aero.method == config::AeroMethod::Cfd && cfg.aero.cfd.surface == cfd::SurfaceKind::Step {
@@ -1832,6 +1842,9 @@ fn cfd_check(cfg: &Config, config_path: &Path, mesh: bool) -> Result<()> {
                     q.bl_top_faces, q.bl_top_ratio_p99_9, q.bl_top_faces_above_10, q.bl_top_faces_above_100
                 );
             }
+        }
+        if let Some(t) = &s.tip_refinement {
+            println!("  {}", t.summary());
         }
         for w in cfd::mesh::quality_warnings(s) {
             println!("  {}", ui::warning_line(&w));
@@ -3815,6 +3828,52 @@ mod tests {
                 assert!(all[i].0 != all[j].0 && all[i].2 != all[j].2, "{i} {j}");
             }
         }
+    }
+
+    #[test]
+    fn the_fin_tip_refinement_is_in_the_cache_key_of_rans_tables_of_the_cad_b_rep_only() {
+        let text = include_str!("../../../examples/sample.toml");
+        let step = "surface = \"step\"\nstep_file = \"sample_rocket.step\"";
+        let cfd_text = |method: &str, model: &str, extra: &str| {
+            let t = text.replace("method = \"barrowman\"", &format!("method = \"{method}\""));
+            format!("{t}\n[aero.cfd]\nmodel = \"{model}\"\nmachs = [1.8, 2.4]\nalphas_deg = [0, 4]\n{extra}\n")
+        };
+        let cfg = |method: &str, model: &str, extra: &str| load_sample(&cfd_text(method, model, extra));
+        let keys = |c: &Config| (source_hash(c).unwrap(), family_hash(c).unwrap(), run_hash(c, RunKind::Flight));
+        let inputs = |c: &Config| aero_inputs(c).unwrap().get("cfd").cloned().unwrap();
+        let stamp = |c: &Config| inputs(c).get("rans_tip_refinement").cloned();
+        // RANS on the CAD B-rep: unset and `true` are one setting with one field; `false` adds nothing.
+        let unset = cfg("cfd", "rans", step);
+        let on = cfg("cfd", "rans", &format!("{step}\ntip_refinement = true"));
+        let off = cfg("cfd", "rans", &format!("{step}\ntip_refinement = false"));
+        assert!(unset.aero.cfd.refines_tip_edges() && on.aero.cfd.refines_tip_edges() && !off.aero.cfd.refines_tip_edges());
+        assert_eq!(keys(&unset), keys(&on));
+        assert_eq!(stamp(&unset), Some(serde_json::json!(true)));
+        assert_eq!(stamp(&off), None);
+        for c in [&unset, &on, &off] {
+            assert!(inputs(c).get("tip_refinement").is_none(), "the raw key is never hashed");
+        }
+        // `false` is the key of a configuration without the key and without the stamp: today's key, but for MODEL_VERSION.
+        let mut without = inputs(&unset);
+        without.as_object_mut().unwrap().remove("rans_tip_refinement");
+        assert_eq!(without, inputs(&off));
+        let (u, f) = (keys(&unset), keys(&off));
+        assert!(u.0 != f.0 && u.1 != f.1 && u.2 != f.2);
+        // The rebuilt geometry and Euler: no stamp whatever the key says (an explicit `true` is refused there).
+        for c in [cfg("cfd", "rans", ""), cfg("cfd", "rans", "tip_refinement = false"), cfg("cfd", "euler", ""), cfg("cfd", "euler", "tip_refinement = false")]
+        {
+            assert!(stamp(&c).is_none() && !c.aero.cfd.refines_tip_edges());
+        }
+        assert_eq!(keys(&cfg("cfd", "rans", "")), keys(&cfg("cfd", "rans", "tip_refinement = false")));
+        assert_eq!(keys(&cfg("cfd", "euler", "")), keys(&cfg("cfd", "euler", "tip_refinement = false")));
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        for (model, extra, code) in [("euler", "tip_refinement = true", "[IY-C144]"), ("rans", "tip_refinement = true", "[IY-C145]")] {
+            let e = Config::from_value(toml::from_str(&cfd_text("cfd", model, extra)).unwrap(), Some(&examples)).unwrap_err().to_string();
+            assert!(e.contains(code), "{e}");
+        }
+        // Barrowman and panel tables do not see the CFD block.
+        let (plain, keyed) = (cfg("barrowman", "rans", step), cfg("barrowman", "rans", &format!("{step}\ntip_refinement = false")));
+        assert_eq!(keys(&plain), keys(&keyed));
     }
 
     #[test]

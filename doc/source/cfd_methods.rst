@@ -556,13 +556,14 @@ CFD が与える値は、法線力 :math:`C_N`、圧力中心 :math:`x_{cp}`、�
 検証では、円すいの表面圧力が Taylor–Maccoll の解 :cite:`taylormaccoll` に近づくこと、``alpha_mode = "mirror"`` で :math:`\alpha=0` の見かけの非対称性が消えること、メッシュを細かくすると :math:`C_N` が収束することを確かめた（:ref:`sec-vaero-cfd`）。
 RANS は、平板の摩擦が NASA TMR の SA の解や van Driest II と 1.2 % 以内で一致し、サンプル機体の係数はメッシュに対して単調に収束する（:ref:`page-vv-rans-verification`。辺ごとの制限関数と SI 単位での確認で、既定の組み合わせでは確かめていない）。
 手法どうしの相互比較では、亜音速の :math:`C_{N\alpha}` は部品積み上げ法よりパネル法と CFD が近く、RANS は Euler の CFD と :math:`C_N` で 3.6〜5.1 % で一致する（:ref:`sec-vaero-compare`）。
-実測との比較は、Basic Finner の超音速（Mach 1.08–4.30）の射場試験だけである。Euler の :math:`C_{N\alpha}` は実測より 3〜11 % 小さく、:math:`x_{cp}` は 0.2 口径以内で合う（:ref:`page-vv-validation-basic-finner`）。
+実測との比較は、Basic Finner の超音速（Mach 1.08–4.30）の射場試験だけである。Euler の :math:`C_{N\alpha}` は実測より 3〜11 % 小さく、:math:`x_{cp}` は 0.2 口径以内で合う。
+既定の設定の RANS の :math:`C_{N\alpha}` は、収束したケースだけから求めた有効な 5 点で 2.9〜7.3 % 小さく（8 つの Mach 数のすべてで小さい）、:math:`x_{cp}` は 1.4 % 以内である。比べる 32 点のうち 13 点は、収束していないケースを含むので無効である（:ref:`page-vv-validation-basic-finner`）。
 
 RANS で確かめていない、または基準を満たさない条件は次のとおりである（検証の項目と結果は :numref:`tbl-rans-gates`）。
 
 * 亜音速の :math:`\alpha=0` の非対称：底面の後ろの剥離した流れの非対称な解で、:math:`M=0.8` の :math:`C_N(0)` が残る。``alpha_mode = "mirror"`` が :math:`\pm\alpha` の組合せで取り除く。
-* 低い亜音速：:math:`M=0.3` の :math:`\alpha=0,-4^\circ,-8^\circ` は残差が周期的に振動し、収束しない。サンプル機体の係数表で収束と判定されたのは 20 ケースのうち 15 ケースで、基準の 90 % に届かない（辺ごとの制限関数と SI 単位での計測で、既定の組み合わせでは測っていない。:ref:`sec-cfd-rans`）。
-* 底面の流れ、CAD のモデルの解、壁関数の ``yplus``：確かめていない。CAD のモデルはメッシュの検査までを確かめた。
+* 迎角 0 の収束：サンプル機体の係数表（既定の設定）で収束と判定されたのは 20 ケースのうち 17 ケースで、基準の 90 % に届かない。:math:`M=0.3`、0.8、2 の :math:`\alpha=0` は残差の低下が止まった（停滞。:ref:`sec-cfd-rans-table`）。Basic Finner でも 4 つの Mach 数の :math:`\alpha=0` が停滞した。
+* 底面の流れ、壁関数の ``yplus``：確かめていない。CAD のモデルの解は、Basic Finner の実測との比較だけで、検証（基準解やメッシュの収束との比較）はしていない。
 
 検証の全体は :ref:`page-vv-cfd-verification` にある。
 

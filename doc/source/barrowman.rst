@@ -707,7 +707,7 @@ Reynolds 数を全長 :math:`L` 基準で :math:`Re=VL/\nu` とする。
 
 式の実装は解析解と手計算で確かめてあり（:ref:`sec-vaero-barrowman`）、ロール減衰は CFD の回転座標系の計算と同じ桁になる（:ref:`sec-vaero-barrowman-su2`）。
 サンプル機体の :math:`C_{N\alpha}` は、Euler の CFD より亜音速で 26〜29 %、Mach 2 で 15 % 小さい（:ref:`sec-aero-accuracy-cross`）。
-実測との比較は Basic Finner の Mach 1.08 から 4.30 だけで、:math:`C_{N\alpha}` は 20〜35 %、:math:`C_{X0}` は 19〜33 % 小さく、圧力中心は 2.4 % 以内で合う。:math:`C_{X0}` の差は、後縁の面の幅 2.4 mm で後縁の項を求めた値によるもので、:ref:`sec-validation-results` の表は後縁の項に厚さの中央値 1.35 mm を使い、23〜38 % である。
+実測との比較は Basic Finner の Mach 1.08 から 4.30 だけで、:math:`C_{N\alpha}` は 20〜35 %、:math:`C_{X0}` は 19〜33 % 小さく、圧力中心は 2.4 % 以内で合う。:math:`C_{X0}` の差は、後縁の面の幅 2.4 mm で後縁の項を求めた値による（:ref:`sec-validation-results`）。
 亜音速の実測との比較はなく、差の大きさを形の違う機体にそのまま当てはめることはできない（:ref:`sec-validation-limits`）。
 
 選び方

@@ -719,7 +719,7 @@ Mach 数が :math:`M_{lo}=\min(` ``transonic[0]``\ :math:`,\ ` 最後の亜音�
 解析解のある基本形状で、表面圧力や衝撃波角、法線力傾斜が解析解と一致すること、メッシュを細かくしても法線力がほとんど変わらないこと、遷音速の補間をまたいだ跳びがないことを確かめてある（:ref:`sec-vaero-panel`）。
 サンプル機体の :math:`C_{N\alpha}` は、Euler の CFD に対して :math:`M=0.3` で :math:`-9.2` %、:math:`M=0.8` で :math:`-2.5` %、:math:`M=2` で :math:`-1.4` %、:math:`M=1.2` で :math:`+18.5` % である（:ref:`sec-aero-accuracy-cross`）。
 実測との比較は Basic Finner の Mach 1.08 から 4.30 だけで、:math:`C_{N\alpha}` は :math:`-18` から :math:`-34` % の差、:math:`C_{X0}` は :math:`-21` から :math:`-30` %、:math:`x_{cp}` は 3.6 % 以内で合う（:ref:`sec-validation-results`）。
-:math:`C_{X0}` の差は、後縁の面の幅 2.4 mm で後縁の項を求めた値によるもので、:ref:`sec-validation-results` の表は後縁の項に厚さの中央値 1.35 mm を使い、:math:`-25` から :math:`-34` % である。
+:math:`C_{X0}` の差は、後縁の面の幅 2.4 mm で後縁の項を求めた値による。
 亜音速の実測との比較はなく、差の大きさを形の違う機体にそのまま当てはめることはできない（:ref:`sec-validation-limits`）。
 
 メッシュの細かさの影響

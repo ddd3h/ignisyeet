@@ -1,0 +1,17 @@
+# CFD base force CFx(base) of the Basic Finner at angle of attack 0 against the model base of the table (rans_base = "model").
+# RANS (Spalart-Allmaras), half domain, STEP wall, wall_size 1.5 mm, yplus 1, the fin-tip edges at wall_size, Roe with the Venkatakrishnan
+# limiter, non-dimensional formulation, 24 ranks. cfd_base: the mesh without the near-wake box; cfd_base_wake: the mesh with the box of
+# aero.cfd.wake_refinement (2.5 d behind the base plane, radius 1.5 d), whose target size is the median size of the tetrahedra of the mesh
+# without the box behind the base (x 0 to 2 d, r <= 0.75 d) divided by 1.5. status: the classification of the case; a stalled value is the
+# average over the two last windows of 200 rows, 0.3 to 1.1 % above the steady value.
+# model_base: the base drag of the component build-up and of the flush fin trailing edges, 0.25 / M x 1.40753 (base area plus
+# the trailing-edge faces over the reference area, from the extracted geometry).
+mach,model_base,cfd_base,status,cfd_base_wake,status_wake
+1.077,0.32672,0.80022,converged,0.70309,converged
+1.293,0.27214,0.62831,converged,0.54115,converged
+1.832,0.19208,0.38797,converged,0.34339,converged
+2.375,0.14816,0.26200,converged,0.23520,converged
+2.718,0.12946,0.20948,converged,0.19275,stalled
+3.147,0.11182,0.16294,converged,0.15245,stalled
+3.734,0.09424,0.11986,stalled,0.11441,stalled
+4.3,0.08183,0.09312,stalled,0.08964,stalled

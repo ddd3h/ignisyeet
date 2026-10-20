@@ -1709,6 +1709,31 @@ def cfd_fin_size_cost(f, data):
     f.save(fig, "cfd_fin_size_cost")
 
 
+def cfd_base_crosscheck(f, data):
+    """CFD base force of the Basic Finner without and with the near-wake box against the model base (doc/data/cfd/base_crosscheck.csv)."""
+    d = pd.read_csv(data / "base_crosscheck.csv", comment="#").sort_values("mach")
+    fig, axs = plt.subplots(1, 2, figsize=(9.0, 3.6))
+    axs[0].plot(d.mach, d.model_base, "-", color=INK2, linewidth=1.6, label="モデルの底面抗力（既定）")
+    series = (("cfd_base", "status", SERIES[0], "o", "CFD の底面の力（近い後流を細かくしない）"), ("cfd_base_wake", "status_wake", SERIES[1], "s", "CFD の底面の力（近い後流を細かくする）"))
+    for col, st, c, mk, lab in series:
+        axs[0].plot(d.mach, d[col], "-", color=c, linewidth=1.0)
+        rel = 100.0 * (d[col] / d.model_base - 1.0)
+        axs[1].plot(d.mach, rel, "-", color=c, linewidth=1.0)
+        for ok, fill in ((d[st] == "converged", c), (d[st] != "converged", "white")):
+            axs[0].plot(d.mach[ok], d[col][ok], mk, color=c, mfc=fill, mew=1.5, markersize=6, label=lab if fill == c else None)
+            axs[1].plot(d.mach[ok], rel[ok], mk, color=c, mfc=fill, mew=1.5, markersize=6)
+    axs[0].plot([], [], "o", color=INK2, mfc="white", mew=1.5, label="白抜き：stalled のケース")
+    axs[0].set_ylabel("底面の軸力係数 $C_{A,\\mathrm{base}}$")
+    axs[1].set_ylabel("モデルの底面抗力との差 [%]")
+    axs[1].axhline(0, color=INK2, linewidth=0.8)
+    for ax in axs:
+        ax.set_xlabel("Mach 数 $M$")
+    axs[0].set_ylim(bottom=0)
+    axs[0].legend(loc="upper right", fontsize=8)
+    fig.tight_layout()
+    f.save(fig, "cfd_base_crosscheck")
+
+
 def integrator_cost_accuracy(f, data):
     """Right-hand-side evaluations against the landing-point difference [m] for rk4 / rk45 / dop853."""
     d = pd.read_csv(data / "sim" / "integrator_cost_accuracy.csv", comment="#")
@@ -2121,6 +2146,8 @@ def main():
     if (root / "panel" / "mesh_cost.csv").exists():
         panel_mesh_cost(f, root)
     cfd_fin_size_cost(f, data)
+    if (data / "base_crosscheck.csv").exists():
+        cfd_base_crosscheck(f, data)
     integrator_cost_accuracy(f, root)
     mc_sample_convergence(f, root)
     if (root / "testing" / "test_counts.csv").exists():

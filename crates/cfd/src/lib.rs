@@ -13,6 +13,7 @@
 //! Frames and sign conventions are documented in [`su2cfg`] and [`forces`].
 
 pub mod asymmetry;
+pub mod base_check;
 pub mod cad_input;
 pub mod case;
 pub mod config;
@@ -213,6 +214,10 @@ pub struct CfdReport {
     /// Barrowman friction and base values. Empty for Euler.
     #[serde(default)]
     pub axial_breakdown: Vec<forces::AxialReportEntry>,
+    /// RANS: the source and label of the base drag of the table and, per Mach number, the CFD base force against the model
+    /// base with the gates of a single run ([`base_check`]); the same record is in the provenance of the table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_crosscheck: Option<aero::quality::BaseProvenance>,
     /// The CFD axial coefficient and every empirical increment of the table nodes (for `aero_drag_cfd.csv`, see
     /// [`forces::AxialRow`]); not part of `cfd_report.json`.
     #[serde(skip)]
@@ -757,7 +762,32 @@ fn cfd_provenance(
                 .collect(),
         },
         cases: quality::case_counts(results.iter().map(|r| (r.result.is_none(), quality::convergence_of(r.convergence().status)))),
+        base: None,
     }
+}
+
+/// The record of the base drag of a RANS table ([`base_check`]): the label for `base_from_cfd` (the table takes the base from
+/// CFD), and per solved Mach number the CFD base force of the case at angle of attack 0 against the model base (the base drag
+/// of the component build-up and the base drag of flush fin trailing edges, the faces the base marker holds) with the gates.
+fn base_record(
+    results: &[runner::CaseOutcome],
+    meshes: &[MachMesh],
+    model: &aero::AeroModel,
+    geom: &Geometry,
+    work: &Path,
+    base_from_cfd: bool,
+    fin_edges_in_cfd: bool,
+) -> aero::quality::BaseProvenance {
+    let wake_of = |mach: f64| meshes.iter().find(|m| m.mach == mach).and_then(|m| m.stats.wake_refinement.clone());
+    let facts = base_check::facts(results, &wake_of, work, geom.length, geom.base_radius, geom.boattail.is_some());
+    let per_mach = facts
+        .iter()
+        .map(|f| {
+            let model_base = model.cd0(f.mach, false).base + forces::fin_te_base_increment(model, f.mach, fin_edges_in_cfd);
+            base_check::crosscheck(f, model_base, base_check::cfd_base_at(results, f.mach))
+        })
+        .collect();
+    base_check::provenance(base_from_cfd, per_mach)
 }
 
 /// Builds the aerodynamic table with SU2: surface, mesh, case runner, table fill.
@@ -929,6 +959,11 @@ pub fn build_table_with_progress(
         report.step = serde_json::to_value(info).ok();
     }
     if cfd.model == FlowModel::Rans {
+        let base = base_record(&results, &report.mach_meshes, &model, geom, &work, base_from_cfd, cfd.surface_is_user_shape());
+        if cfd.base_from_cfd() {
+            report.warnings.extend(base_check::cfd_base_warning(&base));
+        }
+        report.base_crosscheck = Some(base);
         report.axial_breakdown = axial_breakdown(&results, &model, cfd.surface_is_user_shape());
         if report.axial_breakdown.iter().any(|e| e.cfd_wall_ca.is_some()) && markers_missing {
             report.warnings.push("[IY-F505] RANS: some cases have no per-marker CFx columns; the table takes the base from CFD for all of them".into());
@@ -1030,11 +1065,9 @@ pub fn build_table_with_progress(
     };
     tab.meta.quality = Some(records.0);
     tab.meta.computed_hull = Some(records.1);
-    tab.meta.provenance = Some(aero::quality::Provenance {
-        method: "cfd".into(),
-        cfd: Some(cfd_provenance(cfd, &tools, &mesh.stats, &report.mach_meshes, &results)),
-        ..Default::default()
-    });
+    let mut prov = cfd_provenance(cfd, &tools, &mesh.stats, &report.mach_meshes, &results);
+    prov.base = report.base_crosscheck.clone();
+    tab.meta.provenance = Some(aero::quality::Provenance { method: "cfd".into(), cfd: Some(prov), ..Default::default() });
     report.warnings.extend(asymmetry::warnings(
         &report.zero_angle,
         geom.fins.as_ref().map(|f| (cfd.level_wall_size(), f.thickness)),
@@ -1151,6 +1184,94 @@ mod tests {
         // Euler: the record has no per-Mach list at all.
         let euler = cfd_provenance(&CfdOptions { wall_size: 0.002, ..Default::default() }, &report, &stats, &[], &[]);
         assert!(serde_json::to_value(&euler).unwrap()["mesh"].get("per_mach").is_none());
+    }
+
+    #[test]
+    fn a_rans_table_records_the_cfd_base_against_the_model_base_with_or_without_the_wake_box() {
+        let geom = extract(&SampleRocket::default().mesh(), &ExtractOptions::default()).unwrap();
+        let model = aero::AeroModel::new(geom.clone(), AeroOptions::default());
+        let work = test_tmp::TempDir::new("base_record");
+        let result = |mach: f64, alpha: f64, status: convergence::Status, base: Option<f64>| {
+            let mut r: case::CaseResult = serde_json::from_value(serde_json::json!({
+                "input_hash": "h", "mach": mach, "alpha_deg": alpha, "coeffs": {"cn": 0.1, "ca": 0.3, "mom": 0.1},
+                "iterations": 500, "converged": status == convergence::Status::Converged, "residual_first": -1.0, "residual_last": -8.0,
+                "wall_seconds": 1.0, "reference_peak": {"rho": -1.0, "nu": -4.0}, "stalled": status == convergence::Status::Stalled,
+                "limit_cycle": status == convergence::Status::Stalled
+            }))
+            .unwrap();
+            r.convergence = convergence::Classification { status, ..Default::default() };
+            r.axial = base.map(|b| case::AxialRecord { wall_cfx: Some(0.2), base_cfx: Some(b), base_in_cfx: false, markers_missing: false });
+            r
+        };
+        let outcome = |spec: case::CaseSpec, r: Option<case::CaseResult>| runner::CaseOutcome {
+            spec,
+            result: r,
+            error: None,
+            cached: false,
+            warm: false,
+            assessment: Default::default(),
+        };
+        let results = vec![
+            outcome(case::CaseSpec::new(2.0, 0.0), Some(result(2.0, 0.0, convergence::Status::Converged, Some(0.1)))),
+            outcome(case::CaseSpec::new(2.0, 4.0), Some(result(2.0, 4.0, convergence::Status::Stalled, Some(0.1)))),
+            outcome(case::CaseSpec::new(3.0, 0.0), Some(result(3.0, 0.0, convergence::Status::Stalled, None))),
+            outcome(case::CaseSpec::roll(3.0, 0.01), Some(result(3.0, 0.0, convergence::Status::Converged, Some(0.5)))),
+        ];
+        // The surface file of the case at M 2: a half disk of the base radius at the base plane with Cp = -0.18.
+        let (l, rb) = (geom.length, geom.base_radius);
+        let n = 16;
+        let mut pts = vec![[l, 0.0, 0.0]];
+        pts.extend((0..n).map(|k| {
+            let t = std::f64::consts::PI * k as f64 / (n - 1) as f64;
+            [l, rb * t.sin(), rb * t.cos()]
+        }));
+        let mut vtk = format!("# vtk DataFile Version 3.0\nvtk output\nASCII\nDATASET UNSTRUCTURED_GRID\nPOINTS {} double\n", pts.len());
+        vtk += &pts.iter().map(|p| format!("{} {} {}", p[0], p[1], p[2])).collect::<Vec<_>>().join("\n");
+        vtk += &format!("\nCELLS {} {}\n", n - 1, 4 * (n - 1));
+        vtk += &(1..n).map(|k| format!("3 0 {k} {}", k + 1)).collect::<Vec<_>>().join("\n");
+        vtk += &format!(
+            "\nCELL_TYPES {}\n{}\nPOINT_DATA {}\nSCALARS Pressure_Coefficient double 1\nLOOKUP_TABLE default\n",
+            n - 1,
+            "5\n".repeat(n - 1),
+            pts.len()
+        );
+        vtk += &"-0.18 ".repeat(pts.len());
+        let dir = case::CaseSpec::new(2.0, 0.0).dir(&work);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("surface_flow.vtk"), vtk).unwrap();
+        let mm = |mach: f64, wake: Option<wake_box::WakeRecord>| MachMesh {
+            mach,
+            mesh_hash: String::new(),
+            nodes: 0,
+            cells: 0,
+            cached: false,
+            stats: mesh::MeshStats { wake_refinement: wake, ..Default::default() },
+        };
+        let b = wake_box::WakeBox { x0: l, x1: l + 0.1, radius: 0.1, cap: 0.004, grow: 0.2, h_ref: 0.006 };
+        // Without the option (no record of the box): the model base with the CFD base as the cross-check value.
+        let plain = [mm(2.0, None), mm(3.0, None)];
+        let r = base_record(&results, &plain, &model, &geom, &work, false, false);
+        assert_eq!((r.source.as_str(), r.label.as_str()), ("model", aero::quality::BASE_LABEL_MODEL));
+        assert_eq!(r.per_mach.iter().map(|m| m.mach).collect::<Vec<_>>(), [2.0, 3.0], "the roll case is no Mach number of its own");
+        let m2 = &r.per_mach[0];
+        let want = model.cd0(2.0, false).base;
+        assert!((m2.model_base.unwrap() - want).abs() < 1e-12 && m2.cfd_base == Some(0.1));
+        assert!((m2.relative_difference.unwrap() - (0.1 / want - 1.0)).abs() < 1e-12);
+        assert!((m2.disk_cp.unwrap() - 0.18).abs() < 1e-12 && m2.wake_refinement == "not_requested");
+        let v = |m: &aero::quality::BaseCrossCheck| m.gates.iter().map(|g| format!("{} {}", g.name, g.verdict)).collect::<Vec<_>>();
+        // The case at 4 deg is stalled, but only angle of attack 0 counts; the disk |Cp| 0.18 lies in the band at M 2.
+        assert_eq!(v(m2)[..3], ["converged pass", "wake_refined fail", "love_band pass"]);
+        let m3 = &r.per_mach[1];
+        assert!(m3.cfd_base.is_none() && m3.relative_difference.is_none());
+        assert_eq!(v(m3)[..3], ["converged fail", "wake_refined fail", "love_band not_evaluated"]);
+        // With the box on the mesh of M 2 and the CFD base as the base drag of the table.
+        let boxed = [mm(2.0, Some(wake_box::WakeRecord::applied(&b))), mm(3.0, Some(wake_box::WakeRecord::not_applicable("x")))];
+        let r = base_record(&results, &boxed, &model, &geom, &work, true, false);
+        assert_eq!((r.source.as_str(), r.label.as_str()), ("cfd", aero::quality::BASE_LABEL_CFD));
+        assert_eq!((r.per_mach[0].wake_refinement.as_str(), r.per_mach[1].wake_refinement.as_str()), ("applied", "not_applicable"));
+        assert_eq!(v(&r.per_mach[0])[1], "wake_refined pass");
+        let w = base_check::cfd_base_warning(&r).unwrap();
+        assert!(w.contains("M 3: converged fails, wake_refined fails, love_band not evaluated") && !w.contains("M 2:"), "{w}");
     }
 
     #[test]

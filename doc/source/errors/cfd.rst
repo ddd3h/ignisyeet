@@ -2903,6 +2903,29 @@ IY-F547
 関連
     :ref:`sec-cfd-gci`、:ref:`sec-cfd-tip-edges`
 
+.. _IY-F548:
+
+IY-F548
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F548]: the base drag of the table is the CFD base force (rans_base = "cfd"), "CFD base: unqualified cross-check": a single run does not evaluate the grid and closure sensitivity of the base force (grid_sensitivity and closure_sensitivity are not evaluated at any Mach number); M <Mach>: <gate> fails, <gate> not evaluated, ...; the model base (rans_base = "model", the default) is the base drag the flight model is built on
+
+意味
+    ``rans_base = "cfd"`` で RANS の係数表を作った。表の底面抗力は RANS が底面に積分した力で、「照合の値（未検定）」を表すラベルが付く（:ref:`sec-cfd-base-check`）。1 回の計算では、近い後流のメッシュとの関係（``grid_sensitivity``）も乱流モデルとの関係（``closure_sensitivity``）も確かめられないので、どの Mach 数でもこの二つは確かめていない。メッセージは、それに加えて、1 回の計算で確かめる条件（迎角 0 のケースの収束、近い後流の細分化、公表された底面圧力の帯）を満たさない、または確かめられない Mach 数を挙げる。係数表の記録と ``cfd_report.json`` の ``base_crosscheck`` に、Mach 数ごとの条件と、モデルの底面抗力との差がある。
+
+主な原因
+    CFD の底面の力を係数表の底面抗力に選んだ。
+
+対処
+    照合として見るだけなら ``rans_base`` を消し（既定の ``"model"``\ ）、CFD の底面の力は記録の照合の値で見る。CFD の底面の力で表を作るときは、``wake_refinement = true`` で近い後流を細かくし、迎角 0 のケースを収束させる。それでもラベルは変わらない。
+
+関連
+    :ref:`sec-cfd-base-check`、:ref:`sec-cfd-wake-box`、:ref:`IY-O553 <IY-O553>`
+
 .. _IY-F549:
 
 IY-F549

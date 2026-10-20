@@ -2041,6 +2041,29 @@ IY-O552
 関連
     :ref:`IY-F528`、:ref:`sec-aero-quality`
 
+.. _IY-O553:
+
+IY-O553
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O553]: the base drag of the aerodynamic table is the CFD base force (rans_base = "cfd"), "CFD base: unqualified cross-check": its grid and closure sensitivity are not evaluated by the run that made the table, and the flight rests on it; the model base (rans_base = "model", the default) and the CFD base force per Mach number are in the base record of cfd_report.json and of the table's provenance
+
+意味
+    飛行（分散計算では全ての実行）が使った空力表の底面抗力が、RANS が底面に積分した力（``rans_base = "cfd"``）である。この底面抗力には「照合の値（未検定）」を表すラベルが付き（:ref:`sec-cfd-base-check`）、1 回の計算では、近い後流のメッシュとの関係も乱流モデルとの関係も確かめていない。表の記録（``provenance`` の ``base``）がそう示すとき、また記録のない表では、その表を作る設定が ``rans_base = "cfd"`` のときに出る。終了コードは変わらない。``summary.json``、``dispersion_meta.json``、``dispersion_summary.json`` の ``aero_quality`` の ``base`` にもラベルが残る。
+
+主な原因
+    ``rans_base = "cfd"`` で作った空力表で飛行を計算した。
+
+対処
+    結果を照合として扱う。モデルの底面抗力で飛行を計算するときは、``rans_base`` を消すか ``"model"`` にして表を作り直す（CFD のケースは再利用される）。
+
+関連
+    :ref:`IY-F548 <IY-F548>`、:ref:`sec-cfd-base-check`、:ref:`sec-aero-quality`
+
 .. _IY-O560:
 
 IY-O560

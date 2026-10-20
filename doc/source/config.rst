@@ -766,7 +766,7 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 
        ``aero.cfd.rans_base``
           文字列、``"model"``
-     - RANS の底面抗力の出どころ。``"model"`` は部品積み上げ法の底面抗力、``"cfd"`` は RANS が平らな底面に積分した力。RANS だけで ``"cfd"`` を指定できる（:ref:`sec-cfd-post`）。
+     - RANS の底面抗力の出どころ。``"model"`` は部品積み上げ法の底面抗力、``"cfd"`` は RANS が平らな底面に積分した力。RANS だけで ``"cfd"`` を指定できる。``"cfd"`` の底面抗力は「照合の値（未検定）」のラベルが付き、表を作るときに :ref:`IY-F548 <IY-F548>` を出す。どちらでも、CFD の底面の力はモデルの底面抗力と並べて記録する（:ref:`sec-cfd-post`、:ref:`sec-cfd-base-check`）。
    * - .. _cfg-aero-cfd-iterations:
 
        ``aero.cfd.iterations``

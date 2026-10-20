@@ -1193,6 +1193,12 @@ fn aero_inputs(cfg: &Config) -> Result<serde_json::Value> {
     Ok(v)
 }
 
+/// The configuration builds its aerodynamic table with CFD and takes the base drag from the CFD base force (`rans_base =
+/// "cfd"`), and reads no external table: the label of a table that has no record of its base ([`aero_quality::base_finding`]).
+fn configured_cfd_base(cfg: &Config) -> bool {
+    cfg.aero.table.is_none() && cfg.aero.method == config::AeroMethod::Cfd && cfg.aero.cfd.base_from_cfd()
+}
+
 fn source_hash(cfg: &Config) -> Result<String> {
     source_hash_of(cfg, false)
 }
@@ -1675,6 +1681,11 @@ fn cfd_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std::t
     print_warnings(&cfd::convergence::not_converged_warning(&report.convergence).into_iter().collect::<Vec<_>>());
     // IY-F530: the count of the cases that ran past their stop decision (the first of its lines in the report)
     print_warnings(&report.warnings.iter().find(|w| w.starts_with("[IY-F530]")).cloned().into_iter().collect::<Vec<_>>());
+    // RANS: the label of the base drag and the CFD base force against the model base; IY-F548 for the CFD base.
+    if let Some(b) = &report.base_crosscheck {
+        u.info_line("Base drag", &cfd::base_check::summary(b));
+        print_warnings(&report.warnings.iter().filter(|w| w.starts_with("[IY-F548]")).cloned().collect::<Vec<_>>());
+    }
     show_table(&table, Some(start.elapsed()), sub);
     Ok(table)
 }
@@ -2146,6 +2157,7 @@ fn run_sim(cfg: &Config, descent: Option<Descent>) -> Result<Option<String>> {
     warnings.extend(range_warnings(&range, &p.table));
     let found = aero_quality::findings(&quality, &p.table);
     warnings.extend(found.warnings);
+    warnings.extend(aero_quality::base_finding(&p.table, configured_cfd_base(cfg)));
     let angle = range_reason(&range, &p.table).or(found.not_usable);
     let mut json = summary_json(cfg, s, &warnings)?;
     json["aero_table_range"] = aero_range_json(&range);
@@ -2673,6 +2685,7 @@ fn run_dispersion(cfg: &Config) -> Result<Option<String>> {
     warnings.extend(range_warnings(&range, &p.table));
     let found = aero_quality::findings(&quality, &p.table);
     warnings.extend(found.warnings);
+    warnings.extend(aero_quality::base_finding(&p.table, configured_cfd_base(cfg)));
     let angle = range_reason(&range, &p.table).or(found.not_usable);
     let instab = instability(cases.iter().zip(&results).zip(&errors).map(|((c, s), e)| (c.descent, e.is_none().then_some(s))));
     warnings.extend(instability_warnings(&instab, "wind-grid cases"));
@@ -2873,6 +2886,7 @@ fn run_monte_carlo(
     warnings.extend(range_warnings(&range, &p.table));
     let found = aero_quality::findings(&quality, &p.table);
     warnings.extend(found.warnings);
+    warnings.extend(aero_quality::base_finding(&p.table, configured_cfd_base(cfg)));
     let angle = range_reason(&range, &p.table).or(found.not_usable);
     let path = out_path(cfg, "dispersion_mc.csv")?;
     write_monte_carlo_csv(&path, &r.rows)?;
@@ -3872,6 +3886,9 @@ mod tests {
         assert!(e.contains("[IY-C146]"), "{e}");
         assert_eq!(keys(&cfg("cfd", "euler", "")), keys(&cfg("cfd", "euler", "wake_refinement = false")));
         assert_eq!(keys(&cfg("barrowman", "rans", "")), keys(&cfg("barrowman", "rans", "wake_refinement = true")));
+        // The label of a table without a record follows the configuration that builds it.
+        assert!(!configured_cfd_base(&on) && configured_cfd_base(&cfg("cfd", "rans", "rans_base = \"cfd\"")));
+        assert!(!configured_cfd_base(&cfg("barrowman", "rans", "rans_base = \"cfd\"")));
     }
 
     #[test]

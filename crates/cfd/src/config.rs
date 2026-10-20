@@ -475,6 +475,13 @@ pub struct CfdOptions {
     /// B-rep through [`CfdOptions::refines_tip_edges`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tip_refinement: Option<bool>,
+    /// RANS: refine the near wake behind the base plane (a box 2.5 reference diameters long and 1.5 in radius, with the cell
+    /// size capped there, see [`crate::wake_box`]). The CFD base force depends on the cells of the near wake; the option makes
+    /// the base force of the table a better cross-check, it does not make it the base of the table (`rans_base` decides that).
+    /// `false` (the default, not written): the meshes without the key. `true` with Euler: an error. Part of the cache key of a
+    /// RANS table when it is on ([`CfdOptions::refines_wake`]).
+    #[serde(skip_serializing_if = "is_default")]
+    pub wake_refinement: bool,
     /// Installation prefix of the CFD tools (`<prefix>/bin/SU2_CFD`, `mpirun`, `python` with gmsh).
     /// Empty: use the `IGNISYEET_CFD_PREFIX` environment variable, else look in `PATH`.
     /// A leading `~` is expanded.
@@ -535,6 +542,7 @@ impl Default for CfdOptions {
             limiter: None,
             nondimensional: None,
             tip_refinement: None,
+            wake_refinement: false,
             prefix: String::new(),
             su2: crate::tools::DEFAULT_SU2.into(),
             mpi: "mpirun".into(),
@@ -711,6 +719,12 @@ impl CfdOptions {
     /// and `true` are the same setting; `false`, Euler and the other surfaces are meshed as without the key.
     pub fn refines_tip_edges(&self) -> bool {
         self.surface == SurfaceKind::Step && self.tip_refinement_enabled()
+    }
+
+    /// Whether the RANS meshes are asked to have the near-wake box (`wake_refinement = true` with RANS): the one place that
+    /// decides the stamp of the table cache key. Whether a mesh gets it depends on the shape ([`crate::wake_box::applicability`]).
+    pub fn refines_wake(&self) -> bool {
+        self.model == FlowModel::Rans && self.wake_refinement
     }
 
     /// RANS with `rans_base = "cfd"`: the base drag is the force integrated on the base cap.
@@ -893,6 +907,12 @@ impl CfdOptions {
                      B-rep (leave the key out or write false)"
                 );
             }
+        }
+        if self.wake_refinement && self.model == FlowModel::Euler {
+            bail!(
+                "[IY-C146] aero.cfd.wake_refinement = true needs model = \"rans\": the Euler cases do not integrate the base, whose wake the option \
+                 refines (leave the key out or write false)"
+            );
         }
         if self.rans_base == RansBase::Cfd && self.model != FlowModel::Rans {
             bail!("[IY-C124] aero.cfd.rans_base = \"cfd\" needs model = \"rans\" (the inviscid base pressure is not used)");
@@ -1488,6 +1508,31 @@ mod tests {
         // `false` is accepted everywhere.
         CfdOptions { tip_refinement: Some(false), ..Default::default() }.validate().unwrap();
         step(CfdOptions { tip_refinement: Some(false), base_treatment: Some(BaseTreatment::Flat), ..Default::default() }).validate().unwrap();
+    }
+
+    #[test]
+    fn wake_refinement_key_parses_validates_and_is_written_only_when_true() {
+        let parse = |t: &str| serde_json::from_str::<CfdOptions>(t).unwrap();
+        // Unset and `false` are one setting: off, not written (the serialised options, and with them the cache keys, of the
+        // configurations without the key are unchanged).
+        let unset = parse(r#"{"model":"rans"}"#);
+        let off = parse(r#"{"model":"rans","wake_refinement":false}"#);
+        assert!(!unset.wake_refinement && !unset.refines_wake() && !off.refines_wake());
+        assert_eq!(serde_json::to_string(&unset).unwrap(), serde_json::to_string(&off).unwrap());
+        assert!(!serde_json::to_string(&off).unwrap().contains("wake_refinement"));
+        // `true` with RANS: on and written, on both RANS surfaces.
+        let on = parse(r#"{"model":"rans","wake_refinement":true}"#);
+        assert!(on.refines_wake() && serde_json::to_string(&on).unwrap().contains("\"wake_refinement\":true"));
+        on.validate().unwrap();
+        let step = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), wake_refinement: true, ..CfdOptions::rans() };
+        step.validate().unwrap();
+        assert!(step.refines_wake());
+        assert!(serde_json::from_str::<CfdOptions>(r#"{"wake_refinement":"yes"}"#).is_err());
+        // `true` with Euler: an error; `false` is accepted.
+        let e = CfdOptions { wake_refinement: true, ..Default::default() }.validate().unwrap_err().to_string();
+        assert!(e.starts_with("[IY-C146] ") && e.contains("model = \"rans\""), "{e}");
+        CfdOptions { wake_refinement: false, ..Default::default() }.validate().unwrap();
+        assert!(!CfdOptions { wake_refinement: true, ..Default::default() }.refines_wake());
     }
 
     #[test]

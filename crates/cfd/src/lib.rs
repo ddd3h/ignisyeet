@@ -39,6 +39,7 @@ pub mod table;
 mod test_tmp;
 pub mod tip_edges;
 pub mod tools;
+pub mod wake_box;
 
 pub use config::{
     y_symmetric_layout, z_symmetric_layout, AlphaMode, BaseTreatment, CfdOptions, FinSize, FlowModel, Limiter, Scheme, ShapeSymmetry, StepUnit, StlRemesh,
@@ -746,6 +747,12 @@ fn cfd_provenance(
                         reason: t.reason.clone(),
                         size: t.size,
                     }),
+                    wake_refinement: m.stats.wake_refinement.as_ref().map(|w| aero::quality::WakeRefinementProvenance {
+                        status: w.status.as_str().to_string(),
+                        reason: w.reason.clone(),
+                        cap: w.cap,
+                        h_ref: w.h_ref,
+                    }),
                 })
                 .collect(),
         },
@@ -1132,6 +1139,15 @@ mod tests {
         assert_eq!(json["mesh"]["per_mach"][0]["tip_refinement"], serde_json::json!({"status": "applied", "size": 0.00014}));
         assert_eq!(json["mesh"]["per_mach"][1]["tip_refinement"], serde_json::json!({"status": "fallback", "reason": "gmsh crashed in all 4 attempts"}));
         assert!(json["mesh"]["per_mach"][2].get("tip_refinement").is_none());
+        // The near-wake box of each mesh, when the configuration asks for it; no field otherwise.
+        let mut with_wake = meshes.clone();
+        let b = wake_box::WakeBox { x0: 0.3, x1: 0.375, radius: 0.045, cap: 0.001421, grow: 0.2, h_ref: 0.002132 };
+        with_wake[0].stats.wake_refinement = Some(wake_box::WakeRecord::applied(&b));
+        with_wake[1].stats.wake_refinement = Some(wake_box::WakeRecord::not_applicable("no base plane"));
+        let json = serde_json::to_value(cfd_provenance(&opt, &report, &mesh::MeshStats::default(), &with_wake, &[])).unwrap();
+        assert_eq!(json["mesh"]["per_mach"][0]["wake_refinement"], serde_json::json!({"status": "applied", "cap": 0.001421, "h_ref": 0.002132}));
+        assert_eq!(json["mesh"]["per_mach"][1]["wake_refinement"], serde_json::json!({"status": "not_applicable", "reason": "no base plane"}));
+        assert!(json["mesh"]["per_mach"][2].get("wake_refinement").is_none() && json.get("base").is_none());
         // Euler: the record has no per-Mach list at all.
         let euler = cfd_provenance(&CfdOptions { wall_size: 0.002, ..Default::default() }, &report, &stats, &[], &[]);
         assert!(serde_json::to_value(&euler).unwrap()["mesh"].get("per_mach").is_none());

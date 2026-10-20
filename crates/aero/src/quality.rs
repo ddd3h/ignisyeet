@@ -421,6 +421,25 @@ pub struct MachMeshProvenance {
     /// The fin-tip edge refinement of this mesh, when the configuration asks for it (`None` otherwise and in older records).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tip_refinement: Option<TipRefinementProvenance>,
+    /// The near-wake refinement of this mesh, when the configuration asks for it (`None` otherwise and in older records).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake_refinement: Option<WakeRefinementProvenance>,
+}
+
+/// Whether a RANS mesh has the near-wake box (`aero.cfd.wake_refinement`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WakeRefinementProvenance {
+    /// `applied` or `not_applicable` (the shape has no base plane the box can start at).
+    pub status: String,
+    /// Why it was not applied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Largest cell size in the box \[m\] and the size of the mesh without the box near the base \[m\].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cap: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub h_ref: Option<f64>,
 }
 
 /// Whether a RANS mesh has the fin-tip edge refinement.

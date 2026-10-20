@@ -439,6 +439,10 @@ pub struct ProblemFingerprint {
     /// meshes without it (false). Empty for a level with one mesh.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tip_refined: BTreeMap<String, bool>,
+    /// Per Mach number of a mesh per Mach number, whether the mesh has the near-wake box (`applied`: true; `not_applicable` and
+    /// a mesh without the record are meshes without it). Empty for a level with one mesh.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub wake_refined: BTreeMap<String, bool>,
 }
 
 /// The mesh of one Mach number (a RANS run builds one mesh per Mach number).
@@ -612,6 +616,27 @@ pub fn gate_same_problem(levels: &[&LevelInfo], mach: Option<f64>) -> GateResult
             "[IY-F547] the fin-tip edges of the meshes are refined on some levels and not on others ({}): the levels are different meshes, not \
              one mesh refined by size_factor",
             tip_diff.join("; ")
+        );
+        fails.push(w.clone());
+        tip_warnings.push(w);
+    }
+    // The near wake of the mesh of the quantity's Mach number: the box on every level or on none (the same rule as the tips).
+    let wake_machs: BTreeSet<&String> = levels.iter().flat_map(|l| l.problem.wake_refined.keys()).filter(|k| of_mach(k)).collect();
+    let wake_diff: Vec<String> = wake_machs
+        .into_iter()
+        .filter_map(|m| {
+            let states: Vec<bool> = levels.iter().map(|l| l.problem.wake_refined.get(m).copied().unwrap_or(false)).collect();
+            states.iter().any(|s| *s != states[0]).then(|| {
+                let each = levels.iter().zip(&states).map(|(l, s)| format!("{} {}", l.label, if *s { "wake refined" } else { "wake not refined" }));
+                format!("M {m}: {}", each.collect::<Vec<_>>().join(", "))
+            })
+        })
+        .collect();
+    if !wake_diff.is_empty() {
+        let w = format!(
+            "[IY-F549] the near wake of the meshes is refined on some levels and not on others ({}): the levels are different meshes, not one mesh \
+             refined by size_factor",
+            wake_diff.join("; ")
         );
         fails.push(w.clone());
         tip_warnings.push(w);
@@ -2148,6 +2173,7 @@ mod tests {
                 solver_settings: Some([("m2.000_a02.00".to_string(), "d1".to_string())].into_iter().collect()),
                 descriptors: Some("pitch".into()),
                 tip_refined: BTreeMap::new(),
+                wake_refined: BTreeMap::new(),
             },
         }
     }
@@ -2674,6 +2700,41 @@ mod tests {
         assert!(!g2.passed() && g2.detail.contains("M 3: L1 refined, L2 not refined, L3 refined") && !g2.detail.contains("M 2:"), "{g2:?}");
         // The least-squares estimate of each quantity follows the same rule.
         assert_eq!(two.least_squares.iter().map(|l| l.gates[1].passed()).collect::<Vec<_>>(), [true, false]);
+    }
+
+    #[test]
+    fn levels_with_and_without_the_near_wake_box_are_different_problems() {
+        let wake = |states: &[(&str, bool)]| states.iter().map(|(m, s)| (m.to_string(), *s)).collect::<BTreeMap<String, bool>>();
+        let with = |pattern: [&[(&str, bool)]; 3]| {
+            let (mut levels, q) = good_study(3);
+            for (l, p) in levels.iter_mut().zip(pattern) {
+                l.problem.wake_refined = wake(p);
+            }
+            assess_study(levels, q, &GciCriteria::default())
+        };
+        // The box on every level, or on none: one problem each.
+        let all = with([&[("2", true)], &[("2", true)], &[("2", true)]]);
+        assert!(first_row(&all).triplet.gate(Gate::G2).passed() && first_row(&all).triplet.computed);
+        let none = with([&[("2", false)], &[("2", false)], &[("2", false)]]);
+        assert!(first_row(&none).triplet.gate(Gate::G2).passed());
+        // The box on two levels: refused (G2), naming the Mach number and the levels.
+        let mixed = with([&[("2", true)], &[("2", false)], &[("2", true)]]);
+        only_gate_fails(&mixed, Gate::G2, "different_problem");
+        let g2 = first_row(&mixed).triplet.gate(Gate::G2).clone();
+        assert!(g2.detail.contains("[IY-F549]") && g2.detail.contains("M 2: L1 wake refined, L2 wake not refined, L3 wake refined"), "{g2:?}");
+        assert!(g2.warnings.len() == 1 && g2.warnings[0].starts_with("[IY-F549] "), "{g2:?}");
+        // A level without the record is a mesh without the box; no record anywhere agrees.
+        only_gate_fails(&with([&[("2", true)], &[], &[("2", true)]]), Gate::G2, "different_problem");
+        let old = with([&[], &[], &[]]);
+        assert!(first_row(&old).triplet.gate(Gate::G2).passed() && first_row(&old).triplet.computed);
+        // A mismatch at one Mach number refuses that Mach number only.
+        let (_, q) = good_study(3);
+        let mut levels = per_mach_levels(&[2.0, 3.0]);
+        for (l, p) in levels.iter_mut().zip([&[("2", true), ("3", true)], &[("2", true), ("3", false)], &[("2", true), ("3", true)]]) {
+            l.problem.wake_refined = wake(p);
+        }
+        let two = assess_study(levels, vec![q[0].clone(), at_mach(q[0].clone(), 3.0)], &GciCriteria::default());
+        assert!(two.rows[0].triplet.gate(Gate::G2).passed() && !two.rows[1].triplet.gate(Gate::G2).passed());
     }
 
     #[test]

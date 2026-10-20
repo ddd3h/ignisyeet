@@ -822,6 +822,11 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
        ``aero.cfd.tip_refinement``
           真偽値、なし（RANS は細かくする、Euler は細かくしない）
      - RANS で CAD のモデル（``surface = "step"``）の壁面を解くとき、フィンの翼端の面の縁を細かくする。書かなければ RANS で細かくし、Euler では細かくしない。縁の要素の大きさは ``wall_size`` の 0.14/1.5 倍で、できたメッシュが品質の条件を満たさないときは細かくしないメッシュを使う。``false`` は細かくしない。``true`` は Euler と ``surface = "step"`` 以外ではエラーである。書かないときと ``true`` の係数表は同じで、``false`` の係数表とは別に保存される（:ref:`sec-cfd-tip-edges`）。
+   * - .. _cfg-aero-cfd-wake_refinement:
+
+       ``aero.cfd.wake_refinement``
+          真偽値、``false``
+     - RANS のメッシュで、底面の後ろの近い後流を細かくする。底面の平面から基準直径の 2.5 倍後ろまで、軸から基準直径の 1.5 倍の範囲で、セルの大きさに上限を置く。上限は、細かくしないメッシュの底面の後ろのセルの大きさの 1/1.5 である。底面の平面がない形状では細かくしない。``true`` は Euler ではエラーである。``true`` の係数表は ``false`` の係数表とは別に保存される。底面抗力の出どころは ``rans_base`` で決まり、このキーでは変わらない（:ref:`sec-cfd-wake-box`、:ref:`sec-cfd-base-check`）。
    * - .. _cfg-aero-cfd-prefix:
 
        ``aero.cfd.prefix``

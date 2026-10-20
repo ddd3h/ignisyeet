@@ -87,6 +87,7 @@ use crate::mesh::{self, run_python, BlParams, MeshResult, MeshStats};
 use crate::symmetry::{self, PlaneCheck, SymmetryDecision};
 use crate::tip_edges;
 use crate::tools;
+use crate::wake_box;
 use aero::atmosphere::Atmosphere;
 use anyhow::{bail, Context, Result};
 use geom::stl::Triangle;
@@ -683,6 +684,9 @@ pub struct StepParams {
     /// curves; `None` = the mesh of the wall size alone (and `mesh_step.py` as it is).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tip_refine: Option<crate::tip_edges::TipRefine>,
+    /// Near-wake box of the RANS mesh ([`crate::wake_box`]); `None` = the mesh without it (and `bl_layer.py` as it is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<crate::wake_box::WakeBox>,
     pub out_su2: String,
     pub stats_json: String,
     pub threads: usize,
@@ -720,7 +724,9 @@ pub fn prepare_hash(p: &StepParams, file_bytes: &[u8]) -> String {
 
 /// Mesh hash: the file bytes, every parameter (paths, mode and thread count excluded) and the scripts. With the fin-tip edge
 /// refinement (`tip_refine`) the script is the extended `mesh_step.py`, and `tip_edges.py` and the quality rule with the
-/// attempts ([`tip_edges::rule_key`]) enter as well; without it the hash is that of the unrefined mesh.
+/// attempts ([`tip_edges::rule_key`]) enter as well; without it the hash is that of the unrefined mesh. With the near-wake
+/// box (`wake`) `bl_layer.py` is the extended one and `wake_box.py` enters last; without it the hash is that of the mesh
+/// without the box.
 pub fn step_mesh_hash(p: &StepParams, file_bytes: &[u8]) -> String {
     let mut q = p.clone();
     for s in [&mut q.mode, &mut q.step_file, &mut q.prepared_brep, &mut q.tess_stl, &mut q.report_json, &mut q.out_su2, &mut q.stats_json] {
@@ -728,13 +734,26 @@ pub fn step_mesh_hash(p: &StepParams, file_bytes: &[u8]) -> String {
     }
     q.threads = 0;
     let json = serde_json::to_string(&q).unwrap_or_default();
+    let bl_layer = wake_box::bl_layer_script(q.wake.as_ref());
+    let (script, rule) = if q.tip_refine.is_some() { (tip_edges::mesh_script(SCRIPT), tip_edges::rule_key()) } else { (String::new(), String::new()) };
+    let mut parts: Vec<&[u8]> = Vec::with_capacity(8);
     if q.tip_refine.is_some() {
-        let (script, rule) = (tip_edges::mesh_script(SCRIPT), tip_edges::rule_key());
-        let parts: [&[u8]; 7] =
-            [file_bytes, json.as_bytes(), script.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes(), tip_edges::SCRIPT.as_bytes(), rule.as_bytes()];
-        return hash_parts(&parts);
+        parts.extend([
+            file_bytes,
+            json.as_bytes(),
+            script.as_bytes(),
+            bl_layer.as_bytes(),
+            mesh::WRITER.as_bytes(),
+            tip_edges::SCRIPT.as_bytes(),
+            rule.as_bytes(),
+        ]);
+    } else {
+        parts.extend([file_bytes, json.as_bytes(), SCRIPT.as_bytes(), bl_layer.as_bytes(), mesh::WRITER.as_bytes()]);
     }
-    hash_parts(&[file_bytes, json.as_bytes(), SCRIPT.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes()])
+    if q.wake.is_some() {
+        parts.push(wake_box::SCRIPT.as_bytes());
+    }
+    hash_parts(&parts)
 }
 
 /// One face of the B-rep (`step_report.json`).
@@ -908,6 +927,7 @@ fn base_params(opt: &CfdOptions, geom: &Geometry, dir: &Path, threads: usize, un
         bl: None,
         fin_refine: fin_refine(opt, geom),
         tip_refine: None,
+        wake: None,
         out_su2: p("mesh.su2"),
         stats_json: p("mesh_stats.json"),
         threads: threads.max(1),
@@ -989,13 +1009,18 @@ pub fn step_bl(ropt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, mach: f64) 
 }
 
 /// The parameters of the mesh mode for the Mach number `mach`: `params` (the options, the shape and the domain) with the
-/// output below `mdir` and, for RANS, the prism layer of `mach` ([`step_bl`]). The hash of the result ([`step_mesh_hash`]) is
-/// a function of the options, the shape and `mach` only: the other Mach numbers of the run do not enter.
-fn mach_params(params: &StepParams, mdir: &Path, ropt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, mach: f64) -> StepParams {
+/// output below `mdir` and, for RANS, the prism layer of `mach` ([`step_bl`]) and, when `wake` (the options ask for the
+/// near-wake box and the shape has a base plane for it), the box of that layer ([`wake_box::request`]). The hash of the result
+/// ([`step_mesh_hash`]) is a function of the options, the shape and `mach` only: the other Mach numbers of the run do not
+/// enter.
+fn mach_params(params: &StepParams, mdir: &Path, ropt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, mach: f64, wake: bool) -> StepParams {
+    let bl = (ropt.model == FlowModel::Rans).then(|| step_bl(ropt, geom, atm, mach));
+    let wake = bl.as_ref().filter(|_| wake).map(|b| wake_box::request(geom, b, params.wall_size, params.growth));
     StepParams {
         out_su2: mdir.join("mesh.su2").display().to_string(),
         stats_json: mdir.join("mesh_stats.json").display().to_string(),
-        bl: (ropt.model == FlowModel::Rans).then(|| step_bl(ropt, geom, atm, mach)),
+        bl,
+        wake,
         ..params.clone()
     }
 }
@@ -1063,6 +1088,12 @@ pub fn ensure_mesh_step(
     if let Some(tip_edges::Selection::NoTipFace(why)) = &tips {
         eprintln!("note: aero.cfd: the fin-tip edge refinement is not applied: {why}");
     }
+    // The near-wake box: asked for, and a base plane of the shape to start it at (the same for every Mach number).
+    let coverage = wake_box::base_coverage(&report.faces, geom.length, geom.base_radius, params.base_tol);
+    let wake_applies = opt.refines_wake() && wake_box::applicability(geom, Some(coverage)) == wake_box::Applicability::Applicable;
+    if let Some(w) = mesh::wake_record(opt, geom, Some(coverage), None).filter(|_| !wake_applies) {
+        eprintln!("note: aero.cfd: the near-wake refinement is not applied: {}", w.reason.as_deref().unwrap_or(""));
+    }
     'meshes: loop {
         // `apply` takes the quarter mesh (z_mirror_mesh) from the decision.
         let ropt = symmetry::apply(&symmetry_options(opt), &decision);
@@ -1080,7 +1111,7 @@ pub fn ensure_mesh_step(
         for (i, &mach) in machs.iter().enumerate() {
             let mdir = mesh::mesh_dir(opt, workdir, mach);
             std::fs::create_dir_all(&mdir).with_context(|| format!("cannot create {}", mdir.display()))?;
-            let p = mach_params(&params, &mdir, &ropt, geom, atm, mach);
+            let p = mach_params(&params, &mdir, &ropt, geom, atm, mach, wake_applies);
             let result = match &tips {
                 Some(tip_edges::Selection::Faces(f)) => run_tip_mesh(opt, &mdir, &p, &tip_edges::request(f.clone(), opt.level_wall_size()), &bytes),
                 _ => run_mesh(opt, &mdir, &p, &bytes),
@@ -1102,6 +1133,13 @@ pub fn ensure_mesh_step(
                         }
                         Some(t) if t.applied() => eprintln!("note: aero.cfd: RANS mesh of M = {mach}: {}", t.summary()),
                         _ => {}
+                    }
+                    stats.wake_refinement = mesh::wake_record(opt, geom, Some(coverage), p.wake.as_ref());
+                    if let Some(w) = stats.wake_refinement.as_ref() {
+                        wake_box::record_in_stats_file(Path::new(&p.stats_json), w);
+                        if w.is_applied() {
+                            eprintln!("note: aero.cfd: RANS mesh of M = {mach}: {}", w.summary());
+                        }
                     }
                     if opt.model == FlowModel::Rans && machs.len() > 1 {
                         eprintln!("{}", mesh::mach_mesh_note(mach, i, machs.len(), &stats, was_cached));
@@ -1190,7 +1228,7 @@ fn run_mesh(opt: &CfdOptions, dir: &Path, params: &StepParams, bytes: &[u8]) -> 
     let (py, prefix) = python(opt)?;
     std::fs::write(dir.join("mesh_step.py"), SCRIPT)?;
     std::fs::write(dir.join("su2_writer.py"), mesh::WRITER)?;
-    std::fs::write(dir.join("bl_layer.py"), mesh::BL_LAYER)?;
+    wake_box::write_scripts(dir, params.wake.as_ref())?;
     let _ = std::fs::remove_file(dir.join("params_retry.json"));
     std::fs::write(dir.join("params.json"), serde_json::to_string_pretty(params)?)?;
     let what = "gmsh meshing of the CAD surface";
@@ -1285,7 +1323,7 @@ fn run_tip_mesh(opt: &CfdOptions, dir: &Path, base: &StepParams, req: &tip_edges
     let (py, prefix) = (tools.gmsh.path.clone().context("no python with gmsh")?, tools.prefix.clone());
     std::fs::write(tdir.join("mesh_step.py"), tip_edges::mesh_script(SCRIPT))?;
     std::fs::write(tdir.join("su2_writer.py"), mesh::WRITER)?;
-    std::fs::write(tdir.join("bl_layer.py"), mesh::BL_LAYER)?;
+    wake_box::write_scripts(&tdir, base.wake.as_ref())?;
     std::fs::write(tdir.join("tip_edges.py"), tip_edges::SCRIPT)?;
     let path = |n: &str| tdir.join(n).display().to_string();
     let attempt_params = |a: &tip_edges::Attempt| StepParams {
@@ -1659,7 +1697,7 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
             p.mode = "mesh".into();
             p.min_size = min_size(0.001, o.wall_size);
             p.meshed = "half".into();
-            mach_params(&p, Path::new(mdir), o, &g, &atm, m)
+            mach_params(&p, Path::new(mdir), o, &g, &atm, m, false)
         };
         let (alone, three) = (rans(&[1.832]), rans(&[1.832, 2.375, 3.147]));
         let a = mesh_mode(&alone, "/w/mesh-M1.832", 1.832);
@@ -1822,6 +1860,47 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
         }
         assert!(keys >= 5, "{keys}");
         assert_eq!(j["tip_refine"]["size"], serde_json::json!(0.00014));
+    }
+
+    #[test]
+    fn the_wake_box_extends_the_parameters_the_script_and_the_hash_only_when_asked_for() {
+        let g = sample_geom();
+        let atm = aero::atmosphere::AtmosphereModel::default().at(0.0);
+        let o = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), ..CfdOptions::rans() };
+        let mut base = base_params(&o, &g, Path::new("/w/mesh"), 4, 1.0, "none");
+        base.mode = "mesh".into();
+        base.meshed = "half".into();
+        let plain = mach_params(&base, Path::new("/w/mesh-M2"), &o, &g, &atm, 2.0, false);
+        let boxed = mach_params(&base, Path::new("/w/mesh-M2"), &o, &g, &atm, 2.0, true);
+        // Without the box: no key, and the hash is that of the scripts as they are (the formula of the mesh without the key).
+        assert!(plain.wake.is_none() && !serde_json::to_string(&plain).unwrap().contains("\"wake\""));
+        let mut q = plain.clone();
+        for s in [&mut q.mode, &mut q.step_file, &mut q.prepared_brep, &mut q.tess_stl, &mut q.report_json, &mut q.out_su2, &mut q.stats_json] {
+            s.clear();
+        }
+        q.threads = 0;
+        let today = hash_parts(&[b"x", serde_json::to_string(&q).unwrap().as_bytes(), SCRIPT.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes()]);
+        assert_eq!(step_mesh_hash(&plain, b"x"), today);
+        // With the box: the box of the layer of the Mach number, its own hash; the rest of the parameters is the same.
+        let w = boxed.wake.as_ref().unwrap();
+        assert_eq!(w, &wake_box::request(&g, boxed.bl.as_ref().unwrap(), boxed.wall_size, boxed.growth));
+        assert!((w.x0 - g.length).abs() < 1e-9 && (w.radius - 3.0 * g.ref_radius).abs() < 1e-9);
+        assert_ne!(step_mesh_hash(&boxed, b"x"), today);
+        assert_eq!(StepParams { wake: None, ..boxed.clone() }.bl, plain.bl);
+        assert_eq!(step_mesh_hash(&StepParams { wake: None, ..boxed.clone() }, b"x"), today);
+        assert_eq!(prepare_hash(&plain, b"x"), prepare_hash(&boxed, b"x"));
+        // Another cap is another mesh; with the fin-tip refinement as well, the hash differs from both alone.
+        let finer = StepParams { wake: Some(wake_box::WakeBox { cap: 0.5 * w.cap, ..w.clone() }), ..boxed.clone() };
+        assert_ne!(step_mesh_hash(&finer, b"x"), step_mesh_hash(&boxed, b"x"));
+        let face = tip_edges::TipFace { tag: 5, normal: [0.0, 1.0, 0.0], point: [1.4, 0.15, 0.0], bbox: [1.3, 0.15, -0.002, 1.5, 0.15, 0.002], width: 2e-3 };
+        let req = tip_edges::request(vec![face], o.level_wall_size());
+        let tips = StepParams { tip_refine: Some(req.clone()), ..plain.clone() };
+        let both = StepParams { tip_refine: Some(req), ..boxed.clone() };
+        let hs = [today.clone(), step_mesh_hash(&boxed, b"x"), step_mesh_hash(&tips, b"x"), step_mesh_hash(&both, b"x")];
+        assert_eq!(hs.iter().collect::<std::collections::BTreeSet<_>>().len(), 4, "{hs:?}");
+        // Euler: never a box.
+        let euler = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), base_treatment: Some(BaseTreatment::Flat), ..Default::default() };
+        assert!(mach_params(&base, Path::new("/w/mesh"), &euler, &g, &atm, 2.0, true).wake.is_none());
     }
 
     #[test]

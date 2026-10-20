@@ -2581,6 +2581,29 @@ IY-C145
 関連
     :ref:`sec-cfd-tip-edges`
 
+.. _IY-C146:
+
+IY-C146
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C146]: aero.cfd.wake_refinement = true needs model = "rans": the Euler cases do not integrate the base, whose wake the option refines (leave the key out or write false)
+
+意味
+    ``model = "euler"`` で ``wake_refinement = true`` を指定した。近い後流の細分化は、RANS が底面に積分する力のためのものである。Euler では底面の力を積分せず、底面抗力は部品積み上げ法の項で補う。
+
+主な原因
+    RANS の設定を Euler の設定に切り替えたときに、``wake_refinement`` を消し忘れた。
+
+対処
+    ``wake_refinement`` を消すか ``false`` にする。CFD の底面の力を照合したいときは ``model = "rans"`` にする。
+
+関連
+    :ref:`sec-cfd-wake-box`
+
 .. _IY-C500:
 
 IY-C500

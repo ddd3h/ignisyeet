@@ -2902,3 +2902,26 @@ IY-F547
 
 関連
     :ref:`sec-cfd-gci`、:ref:`sec-cfd-tip-edges`
+
+.. _IY-F549:
+
+IY-F549
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F549]: the near wake of the meshes is refined on some levels and not on others (M <Mach>: <level> wake refined, <level> wake not refined, ...): the levels are different meshes, not one mesh refined by size_factor
+
+意味
+    ``cfd-gci`` で、ある Mach 数のメッシュの近い後流（:ref:`sec-cfd-wake-box`）が、細かくした段と細かくしなかった段に分かれている。段の差に ``size_factor`` 以外の違いが混ざるので、その Mach 数の量では同じ問題の条件（G2）を満たさないものとし、その 3 段の格子収束指標は求めない（終了ステータスは :ref:`IY-O048 <IY-O048>` の 3）。底面の平面がないために細かくしなかったメッシュと、記録のない出力先（前の版で作った段）は、細かくしていないものとして比べる。すべての段に記録がないときは一致とみなし、ほかの条件で判断する。
+
+主な原因
+    段によって ``wake_refinement`` の設定が違う。
+
+対処
+    すべての段を同じ ``wake_refinement`` で作り直す。
+
+関連
+    :ref:`sec-cfd-gci`、:ref:`sec-cfd-wake-box`

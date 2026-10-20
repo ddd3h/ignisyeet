@@ -1,5 +1,5 @@
 # CFD costs quoted from the committed CFD records (nothing here was measured for this chapter; SU2 was not run). The source column names the file below doc/data/, the machine column the computer of the record.
-# euler: Intel Core i7-12700 shared with other SU2 jobs (load average about 12-15), SU2 8.3.0, Open MPI 5.0.11, gmsh 4.15.2. rans: one node with 2 x AMD EPYC 7742 (128 cores) of which the job held 16, SU2 8.3.0, the RANS defaults of IgnisYeet 0.5.0 (examples/sample_rans.toml).
+# euler: Intel Core i7-12700 shared with other SU2 jobs (load average about 12-15), SU2 8.3.0, Open MPI 5.0.11, gmsh 4.15.2. rans: one node with 2 x AMD EPYC 7742 (128 cores) of which the job held 16, SU2 8.3.0, the RANS defaults (examples/sample_rans.toml; IgnisYeet commit 1c7a048, defaults and numerics as in 0.5.0).
 item,model,wall_s,cases,cells,nodes,ranks_per_case,parallel_cases,source,machine
 euler_matrix_16_cases,euler,9149,16,1415504,302867,4,1,cfd/run_summary.json,i7-12700
 euler_case_median,euler,522.7,1,1415504,302867,4,1,cfd/sample_euler_cases.csv,i7-12700

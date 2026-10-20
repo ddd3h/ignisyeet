@@ -8,7 +8,7 @@
  "threshold": 0.9,
  "pass": false,
  "run_wall_h": 2.213138888888889,
- "machine": "one node with 2 x AMD EPYC 7742 (128 cores, 125 GB), PBS job of 16 cores, 8 ranks per case, 2 cases at a time, SU2 8.3.0 (conda-forge), Open MPI; IgnisYeet commit 1c7a048 (the defaults of 0.5.0), 2026-10-20",
+ "machine": "one node with 2 x AMD EPYC 7742 (128 cores, 125 GB), PBS job of 16 cores, 8 ranks per case, 2 cases at a time, SU2 8.3.0 (conda-forge), Open MPI; IgnisYeet commit 1c7a048 (its tables record version 0.4.0; defaults and numerics as in 0.5.0), 2026-10-20",
  "settings": {
   "scheme": "roe",
   "limiter": "venkatakrishnan",
@@ -184,6 +184,6 @@
    "ca_off_diff_percent": -0.8367483258150843
   }
  ],
- "note": "examples/sample_rans.toml (model rans, wall_size 5 mm by the RANS default, machs [0.3, 0.8, 1.2, 2.0], alphas [0, 4, 8] (+ -4, -8 solved), the defaults of 0.5.0: scheme roe, limiter venkatakrishnan, nondimensional true), IgnisYeet commit 1c7a048, SU2 8.3.0, 8 ranks x 2 cases on one 2 x AMD EPYC 7742 node, 2026-10-20. Euler: 2 mm, sample_euler_vs_models.csv (fin_size auto, coefficient-trend acceptance; ignisyeet commit b6a9bf5, 4 ranks, Intel Core i7-12700).",
+ "note": "examples/sample_rans.toml (model rans, wall_size 5 mm by the RANS default, machs [0.3, 0.8, 1.2, 2.0], alphas [0, 4, 8] (+ -4, -8 solved), the RANS defaults: scheme roe, limiter venkatakrishnan, nondimensional true), IgnisYeet commit 1c7a048 (its tables record version 0.4.0; defaults and numerics as in 0.5.0), SU2 8.3.0, 8 ranks x 2 cases on one 2 x AMD EPYC 7742 node, 2026-10-20. Euler: 2 mm, sample_euler_vs_models.csv (fin_size auto, coefficient-trend acceptance; ignisyeet commit b6a9bf5, 4 ranks, Intel Core i7-12700).",
  "provenance": "rans_table.csv"
 }

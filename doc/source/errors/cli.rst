@@ -2050,13 +2050,14 @@ IY-O553
 
 メッセージ::
 
-    warning[IY-O553]: the base drag of the aerodynamic table is the CFD base force (rans_base = "cfd"), "CFD base: unqualified cross-check": its grid and closure sensitivity are not evaluated by the run that made the table, and the flight rests on it; the model base (rans_base = "model", the default) and the CFD base force per Mach number are in the base record of cfd_report.json and of the table's provenance
+    warning[IY-O553]: the base drag of the aerodynamic table is the CFD base force (<cause>), "CFD base: unqualified cross-check": its grid and closure sensitivity are not evaluated by the run that made the table, and the flight rests on it; the model base and the CFD base force per Mach number are in the base record of cfd_report.json and of the table's provenance
 
 意味
-    飛行（分散計算では全ての実行）が使った空力表の底面抗力が、RANS が底面に積分した力（``rans_base = "cfd"``）である。この底面抗力には検定されていない相互比較の値のラベル（``CFD base: unqualified cross-check``）が付き（:ref:`sec-cfd-base-check`）、1 回の計算では、近い後流のメッシュとの関係も乱流モデルとの関係も確かめていない。表の記録（``provenance`` の ``base``）がそう示すとき、また記録のない表では、その表を作る設定が ``rans_base = "cfd"`` のときに出る。終了コードは変わらない。``summary.json``、``dispersion_meta.json``、``dispersion_summary.json`` の ``aero_quality`` の ``base`` にもラベルが残る。
+    飛行（分散計算では全ての実行）が使った空力表の底面抗力が、RANS が底面に積分した力である。``<cause>`` はその理由で、表の記録の ``cause``\ （``rans_base = "cfd"``、または履歴に部品ごとの ``CFx`` の列がなかったこと。:ref:`IY-F505`）である。この底面抗力には適格性を確認していない相互比較の値のラベル（``CFD base: unqualified cross-check``）が付き（:ref:`sec-cfd-base-check`）、1 回の計算では、近い後流のメッシュとの関係も乱流モデルとの関係も確かめていない。表の記録（``provenance`` の ``base``）がそう示すとき、また記録のない表では、その表を作る設定が ``rans_base = "cfd"`` のとき（理由は ``rans_base = "cfd"``）に出る。
+    記録のない表を外部の表（``aero.method = "table"``）として読んだときは、底面抗力が CFD の値であることを見分けられないので、この警告は出ない。終了コードは変わらない。``summary.json``、``dispersion_meta.json``、``dispersion_summary.json`` の ``aero_quality`` の ``base`` にもラベルが残る。
 
 主な原因
-    ``rans_base = "cfd"`` で作った空力表で飛行を計算した。
+    ``rans_base = "cfd"`` で作った空力表、または履歴に部品ごとの ``CFx`` の列がなかった RANS の空力表で飛行を計算した。
 
 対処
     結果を相互比較の値として扱う。モデルの底面抗力で飛行を計算するときは、``rans_base`` を消すか ``"model"`` にして表を作り直す（CFD のケースは再利用される）。

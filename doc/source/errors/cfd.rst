@@ -2912,16 +2912,16 @@ IY-F548
 
 メッセージ::
 
-    warning[IY-F548]: the base drag of the table is the CFD base force (rans_base = "cfd"), "CFD base: unqualified cross-check": a single run does not evaluate the grid and closure sensitivity of the base force (grid_sensitivity and closure_sensitivity are not evaluated at any Mach number); M <Mach>: <gate> fails, <gate> not evaluated, ...; the model base (rans_base = "model", the default) is the base drag the flight model is built on
+    warning[IY-F548]: the base drag of the table is the CFD base force (<cause>), "CFD base: unqualified cross-check": a single run does not evaluate the grid and closure sensitivity of the base force (grid_sensitivity and closure_sensitivity are not evaluated at any Mach number); M <Mach>: <gate> fails, <gate> not evaluated, ...; the model base (rans_base = "model", the default) is the base drag the flight model is built on
 
 意味
-    ``rans_base = "cfd"`` で RANS の係数表を作った。表の底面抗力は RANS が底面に積分した力で、検定されていない相互比較の値のラベル（``CFD base: unqualified cross-check``）が付く（:ref:`sec-cfd-base-check`）。1 回の計算では、近い後流のメッシュとの関係（``grid_sensitivity``）も乱流モデルとの関係（``closure_sensitivity``）も確かめられないので、どの Mach 数でもこの二つは確かめていない。メッセージは、それに加えて、1 回の計算で確かめる条件（迎角 0 のケースの収束、近い後流の細分化、公表された底面圧力の帯）を満たさない、または確かめられない Mach 数を挙げる。係数表の記録と ``cfd_report.json`` の ``base_crosscheck`` に、Mach 数ごとの条件と、モデルの底面抗力との差がある。
+    RANS の係数表の底面抗力が、RANS が底面に積分した力である。``<cause>`` はその理由で、``rans_base = "cfd"`` か、履歴に部品ごとの ``CFx`` の列がなく、軸力が底面を含む全体の力になったこと（:ref:`IY-F505`。設定が ``"model"`` でも底面は CFD の値になる）である。表の底面抗力は RANS が底面に積分した力で、適格性を確認していない相互比較の値のラベル（``CFD base: unqualified cross-check``）が付く（:ref:`sec-cfd-base-check`）。1 回の計算では、近い後流のメッシュとの関係（``grid_sensitivity``）も乱流モデルとの関係（``closure_sensitivity``）も確かめられないので、どの Mach 数でもこの二つは確かめていない。メッセージは、それに加えて、1 回の計算で確かめる条件（迎角 0 のケースの収束、近い後流の細分化、公表された底面圧力の帯）を満たさない、または確かめられない Mach 数を挙げる。係数表の記録と ``cfd_report.json`` の ``base_crosscheck`` に、Mach 数ごとの条件と、モデルの底面抗力との差がある。
 
 主な原因
-    CFD の底面の力を係数表の底面抗力に選んだ。
+    CFD の底面の力を係数表の底面抗力に選んだ。または、SU2 の履歴に部品ごとの ``CFx`` の列がなかった。
 
 対処
-    相互比較の値として見るだけなら ``rans_base`` を消し（既定の ``"model"``\ ）、CFD の底面の力は記録の相互比較の値で見る。CFD の底面の力で表を作るときは、``wake_refinement = true`` で近い後流を細かくし、迎角 0 のケースを収束させる。それでもラベルは変わらない。
+    列がないときは :ref:`IY-F505` の対処で列を出して作り直す。相互比較の値として見るだけなら ``rans_base`` を消し（既定の ``"model"``\ ）、CFD の底面の力は記録の相互比較の値で見る。CFD の底面の力で表を作るときは、``wake_refinement = true`` で近い後流を細かくし、迎角 0 のケースを収束させる。それでもラベルは変わらない。
 
 関連
     :ref:`sec-cfd-base-check`、:ref:`sec-cfd-wake-box`、:ref:`IY-O553 <IY-O553>`

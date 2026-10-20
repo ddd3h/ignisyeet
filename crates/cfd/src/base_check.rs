@@ -476,6 +476,57 @@ mod tests {
         MachFacts { mach, cases: vec![converged("m2.375_a00.00")], wake: WakeState::Applied, disk_cp: Ok(0.148), boattail: false }
     }
 
+    #[test]
+    fn the_state_of_a_case_is_what_cfd_cases_csv_writes_for_it() {
+        use crate::case::{CaseResult, CaseSpec};
+        use crate::convergence::Classification;
+        // Converged, accepted without converging, limit cycle, stalled, failed: one case each at angle of attack 0.
+        let result = |converged: bool, limit_cycle: bool, stalled: bool, class: Status| {
+            let mut r: CaseResult = serde_json::from_value(serde_json::json!({
+                "input_hash": "h", "mach": 2.0, "alpha_deg": 0.0, "coeffs": {"cn": 0.0, "ca": 0.3, "mom": 0.0}, "iterations": 400,
+                "converged": converged, "residual_first": -1.0, "residual_last": -8.0, "wall_seconds": 1.0,
+                "reference_peak": {"rho": -1.0, "nu": -4.0}, "limit_cycle": limit_cycle, "stalled": stalled
+            }))
+            .unwrap();
+            r.convergence = Classification { status: class, ..Default::default() };
+            r
+        };
+        let outcome = |beta: f64, r: Option<CaseResult>| CaseOutcome {
+            spec: CaseSpec { mach: 2.0, alpha_deg: 0.0, beta_deg: beta, roll_hat: 0.0 },
+            result: r,
+            error: None,
+            cached: false,
+            warm: false,
+            assessment: Classification { status: Status::Diverged, ..Default::default() },
+        };
+        let cases = vec![
+            outcome(0.0, Some(result(true, false, false, Status::Converged))),
+            outcome(2.0, Some(result(false, false, false, Status::Unfinished))),
+            outcome(4.0, Some(result(false, true, false, Status::LimitCycle))),
+            outcome(6.0, Some(result(false, true, true, Status::Stalled))),
+            outcome(8.0, None),
+        ];
+        let dir = crate::test_tmp::TempDir::new("base_check_csv");
+        let csv = dir.join("cfd_cases.csv");
+        crate::runner::write_cases_csv(&csv, &cases, &[], crate::AlphaMode::Single).unwrap();
+        let text = std::fs::read_to_string(&csv).unwrap();
+        let mut lines = text.lines();
+        let head: Vec<&str> = lines.next().unwrap().split(',').collect();
+        let col = |name: &str| head.iter().position(|h| *h == name).unwrap();
+        let rows: Vec<Vec<String>> = lines.map(|l| l.split(',').map(str::to_string).collect()).collect();
+        assert_eq!(rows.len(), cases.len());
+        let mut statuses = Vec::new();
+        for (o, row) in cases.iter().zip(&rows) {
+            let s = CaseState::of(o);
+            assert_eq!(
+                (s.status, s.verdict, s.class.name()),
+                (row[col("status")].as_str(), row[col("rans_verdict")].as_str(), row[col("convergence")].as_str())
+            );
+            statuses.push(s.status);
+        }
+        assert_eq!(statuses, ["converged", "accepted", "unconverged", "unconverged", "failed"]);
+    }
+
     fn verdicts(f: &MachFacts) -> Vec<String> {
         gates(f).0.iter().map(|g| format!("{} {}", g.name, g.verdict)).collect()
     }

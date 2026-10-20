@@ -638,12 +638,21 @@ mod tests {
             cause: None,
             per_mach: vec![BaseCrossCheck { mach: 2.0, model_base: Some(0.1), cfd_base: Some(0.12), gates: vec![gate], ..Default::default() }],
         };
-        let set = CfdProvenance { base: Some(base), ..p };
+        let set = CfdProvenance { base: Some(base.clone()), ..p.clone() };
         let json = serde_json::to_value(&set).unwrap();
         assert!(json["base"]["per_mach"][0].get("love_band_extrapolated").is_none() && json["base"]["per_mach"][0].get("disk_cp").is_none());
+        assert!(json["base"].get("cause").is_none(), "no cause for the model base: {json}");
         let back: CfdProvenance = serde_json::from_value(json).unwrap();
         assert_eq!(back, set);
         assert!(!back.base.unwrap().is_cfd());
+        // The CFD base with its cause: written and read back.
+        let cfd = BaseProvenance { source: "cfd".into(), label: BASE_LABEL_CFD.into(), cause: Some("rans_base = \"cfd\"".into()), ..base };
+        let set = CfdProvenance { base: Some(cfd), ..p };
+        let json = serde_json::to_value(&set).unwrap();
+        assert_eq!(json["base"]["cause"], "rans_base = \"cfd\"");
+        let back: CfdProvenance = serde_json::from_value(json).unwrap();
+        assert_eq!(back, set);
+        assert!(back.base.unwrap().is_cfd());
     }
 
     #[test]

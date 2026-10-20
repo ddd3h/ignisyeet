@@ -519,6 +519,16 @@ pub(crate) fn table_base_from_cfd(rans_base_cfd: bool, markers_missing: bool) ->
     rans_base_cfd || markers_missing
 }
 
+/// Why the table takes the base term from CFD ([`table_base_from_cfd`]), as the base record names it: `rans_base = "cfd"`
+/// first, else a history without the per-marker columns; `None` when the base is the model's.
+pub(crate) fn base_cause(rans_base_cfd: bool, markers_missing: bool) -> Option<&'static str> {
+    if rans_base_cfd {
+        Some(base_check::CAUSE_CONFIGURED)
+    } else {
+        markers_missing.then_some(base_check::CAUSE_MARKERS_MISSING)
+    }
+}
+
 /// Per-case axial breakdown of the RANS report, from the per-marker values stored with each case.
 fn axial_breakdown(results: &[runner::CaseOutcome], model: &aero::AeroModel, fin_edges_in_cfd: bool) -> Vec<forces::AxialReportEntry> {
     results
@@ -795,9 +805,9 @@ fn marker_model_base(model: &aero::AeroModel, geom: &Geometry, mach: f64, fin_ed
     }
 }
 
-/// The record of the base drag of a RANS table ([`base_check`]): the label for `base_from_cfd` (the table takes the base from
-/// CFD), and per solved Mach number the CFD base force of the case at angle of attack 0 against the model base of the faces
-/// the base marker holds ([`marker_model_base`]) with the gates.
+/// The record of the base drag of a RANS table ([`base_check`]): the label for `cfd_cause` (why the table takes the base from
+/// CFD, [`base_cause`]; `None`: the model base), and per solved Mach number the CFD base force of the case at angle of attack 0
+/// against the model base of the faces the base marker holds ([`marker_model_base`]) with the gates.
 fn base_record(
     results: &[runner::CaseOutcome],
     meshes: &[MachMesh],
@@ -985,7 +995,7 @@ pub fn build_table_with_progress(
         report.step = serde_json::to_value(info).ok();
     }
     if cfd.model == FlowModel::Rans {
-        let cause = if cfd.base_from_cfd() { Some(base_check::CAUSE_CONFIGURED) } else { markers_missing.then_some(base_check::CAUSE_MARKERS_MISSING) };
+        let cause = base_cause(cfd.base_from_cfd(), markers_missing);
         let base = base_record(&results, &report.mach_meshes, &model, geom, &work, cause, cfd.surface_is_user_shape());
         // The record decides: the CFD base by `rans_base = "cfd"` or by a history without the per-marker columns (IY-F505).
         report.warnings.extend(base_check::cfd_base_warning(&base));
@@ -1238,6 +1248,35 @@ mod tests {
         geom.fins = Some(geom::FinSet { sweep: f.root_chord - f.tip_chord - 0.01, ..fl.clone() });
         let model = aero::AeroModel::new(geom.clone(), AeroOptions::default());
         assert_eq!(marker_model_base(&model, &geom, 2.0, false), base_only(&geom, 2.0));
+        // A root trailing edge ahead of the base with the tip trailing edge at the base: slanted as well, no term.
+        let l = geom.length;
+        geom.fins = Some(geom::FinSet { x_le_root: l - f.root_chord - 0.05, sweep: f.root_chord + 0.05 - f.tip_chord, ..f.clone() });
+        let model = aero::AeroModel::new(geom.clone(), AeroOptions::default());
+        let g = geom.fins.as_ref().unwrap();
+        assert!((g.x_le_root + g.sweep + g.tip_chord - l).abs() < 1e-12);
+        assert_eq!(marker_model_base(&model, &geom, 2.0, false), base_only(&geom, 2.0));
+        // A root trailing edge within 0.5 % of the base: the rebuilt fin ends at the base plane (as the mesher builds it), so
+        // with the tip at the base the blunted face is in the base marker and the term is there.
+        let x_le = 0.997 * l - f.root_chord;
+        geom.fins = Some(geom::FinSet { x_le_root: x_le, sweep: l - f.tip_chord - x_le, ..f.clone() });
+        let model = aero::AeroModel::new(geom.clone(), AeroOptions::default());
+        let g = geom.fins.as_ref().unwrap();
+        let want = aero::model::base_cd(2.0) * g.count as f64 * g.span * forces::rebuilt_lens_edge_fraction() * g.thickness / geom.ref_area;
+        assert!((marker_model_base(&model, &geom, 2.0, false) - base_only(&geom, 2.0) - want).abs() < 1e-15);
+    }
+
+    #[test]
+    fn the_cause_of_a_cfd_base_is_the_configuration_first_then_the_missing_marker_columns() {
+        for (cfd, missing) in [(false, false), (true, false), (false, true), (true, true)] {
+            let cause = base_cause(cfd, missing);
+            assert_eq!(cause.is_some(), table_base_from_cfd(cfd, missing), "{cfd} {missing}");
+            let want = match (cfd, missing) {
+                (true, _) => Some(base_check::CAUSE_CONFIGURED),
+                (false, true) => Some(base_check::CAUSE_MARKERS_MISSING),
+                (false, false) => None,
+            };
+            assert_eq!(cause, want, "{cfd} {missing}");
+        }
     }
 
     #[test]

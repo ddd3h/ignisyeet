@@ -872,7 +872,7 @@ V7 の :math:`M=2`、:math:`\alpha=4^\circ` の値は、:math:`\alpha=-4^\circ` 
 平板（V1、V2）
 ~~~~~~~~~~~~~~
 
-NASA Turbulence Modeling Resource（TMR）の 2 次元の平板（2DZP）の格子 69×49、137×97、273×193 を、CFD モードと同じ設定（SA-neg、Roe、1 次精度の起動の段、MUSCL と Van Albada の制限関数）で解いた。
+NASA Turbulence Modeling Resource（TMR）の 2 次元の平板（2DZP）の格子 69×49、137×97、273×193 を、CFD モードで ``limiter = "van_albada_edge"``、``nondimensional = false`` と書いたときと同じ設定（SA-neg、Roe、1 次精度の起動の段、MUSCL と Van Albada の制限関数、SI 単位）で解いた。
 単位長さあたりの Reynolds 数 :math:`5\times10^6`、温度 300 K、断熱壁で、:math:`M=0.2` と :math:`M=2` を解き、残差を 8 桁下げた（:math:`M=2` の 137×97 だけは 20000 反復の上限で 5.8 桁）。
 :math:`x=0.97` の摩擦係数 :math:`c_f` を、:math:`M=0.2` では TMR の CFL3D と FUN3D の SA の解（545×385 の平均、:math:`2.7055\times10^{-3}`）と、:math:`M=2` では van Driest II の相関式（Kármán–Schoenherr の式、回復係数 0.89）と比べた。
 
@@ -949,7 +949,7 @@ NASA Turbulence Modeling Resource（TMR）の 2 次元の平板（2DZP）の格�
 メッシュ収束（V6）
 ~~~~~~~~~~~~~~~~~~
 
-サンプル機体（``examples/sample_cfd.toml`` に ``model = "rans"``、半モデル）を ``wall_size`` 8、4.8、3 mm の 3 段で、:math:`M=0.8,2`、:math:`\alpha=0,\pm4^\circ` について解いた。
+サンプル機体（``examples/sample_cfd.toml`` に ``model = "rans"``、``limiter = "van_albada_edge"``、``nondimensional = false``、半モデル）を ``wall_size`` 8、4.8、3 mm の 3 段で、:math:`M=0.8,2`、:math:`\alpha=0,\pm4^\circ` について解いた。
 節点数は 34.8 万、78.7 万、184 万で、代表格子幅 :math:`N_{node}^{-1/3}` の比は 1.31 と 1.33 である。:math:`\alpha=4^\circ` の :math:`C_N`、壁面の軸力 :math:`C_{Fx}(\mathrm{wall})`、:math:`x_{cp}` は ``alpha_mode = "mirror"`` で :math:`\pm4^\circ` を組み合わせた値で、3 段から収束の次数、Richardson の外挿値、GCI（安全係数 1.25）を求めた :cite:`roache`。
 
 
@@ -1007,7 +1007,7 @@ RANS の :math:`C_N` は Euler より 5.0 % と 3.3 % 大きく、圧力中心�
 サンプル機体の係数表（V8）
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``examples/sample_cfd.toml`` に ``model = "rans"`` を指定し、RANS の既定（``wall_size`` 5 mm、73.5 万節点）のまま、:math:`M=0.3,0.8,1.2,2` と :math:`\alpha=0,\pm4^\circ,\pm8^\circ` の 20 ケースを解いた（4 ランク、2 ケースずつ同時）。計算時間は :ref:`sec-cost-cfd` にある。
+``examples/sample_cfd.toml`` に ``model = "rans"``、``limiter = "van_albada_edge"``、``nondimensional = false`` を指定し、ほかは RANS の既定（``wall_size`` 5 mm、73.5 万節点）のまま、:math:`M=0.3,0.8,1.2,2` と :math:`\alpha=0,\pm4^\circ,\pm8^\circ` の 20 ケースを解いた（4 ランク、2 ケースずつ同時）。計算時間は :ref:`sec-cost-cfd` にある。
 収束と判定されたケースは 15（75 %）で、基準の 90 % に届かない。残りの 5 ケースは係数の窓の平均を受け入れた状態（``unconverged``）で、失敗したケースはない。
 :math:`M=0.3` の :math:`\alpha=0,-4^\circ,-8^\circ` と :math:`M=0.8` の :math:`\alpha=0` は残差と係数が周期的に振動し（リミットサイクル）、:math:`M=2` の :math:`\alpha=0` は残差の低下が止まった。同じ Mach 数の :math:`+4^\circ` と :math:`+8^\circ` は収束している。振動の原因は調べていない。
 :math:`M=0.3` の表の値は、振動するケースの平均を含む。

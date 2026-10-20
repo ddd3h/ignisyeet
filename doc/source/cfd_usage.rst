@@ -754,6 +754,8 @@ CFD の実行の要約である。項目は次のとおりである。
      - RANS のとき、Mach 数ごとのメッシュ（Mach 数の昇順）。Euler では入らない。``mach``、メッシュの識別子 ``mesh_hash``、``nodes``、``cells``、前の実行のメッシュを使ったか ``cached``、そのメッシュの統計 ``stats``\ （``mesh_stats`` と同じ内容。最初の層の高さ ``bl_first_height`` [m]、層の数 ``bl_layers``、品質、壁からの距離の帯ごとのセル数と大きさを含む）
    * - ``alpha_mode``
      - ``mirror``、``offset``、``single``
+   * - ``scheme`` / ``limiter`` / ``nondimensional``
+     - 実際に使った対流フラックス（``roe``、``hllc``、``jst``）、2 次精度の制限関数（``venkatakrishnan``、``van_albada_edge``。``jst`` では入らない）、無次元の定式化で解いたか（``true``、SI 単位は ``false``）。設定にキーを書かなかったときも、実際に使った値が入る
    * - ``asymmetry``
      - 軸対称表で、測定した :math:`\alpha=0` の非対称性（Mach 数ごとの ``cn0`` と ``mom0``）
    * - ``ranks_per_case`` / ``parallel_cases`` / ``bytes_per_case``

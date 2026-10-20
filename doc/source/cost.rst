@@ -46,7 +46,7 @@
    落下分散、モンテカルロ、``rk45``¦``dispersion``、1000 サンプル × 2¦6.0¦6.0〜6.1¦23¦16 MB¦測定
    HTML のレポート¦``report``¦0.11¦0.11〜0.13¦0.10¦22 MB¦測定
    CFD、Euler¦16 ケース、142 万セル、4 ランク × 1 ケース¦9149（2.5 時間）¦―¦―¦約 3.3 GB¦引用
-   CFD、RANS¦20 ケース、73.5 万節点、8 ランク × 2 ケース（別の計算機）¦7967（2.2 時間）¦―¦―¦約 9.1 GB（見積もり）¦引用
+   CFD、RANS¦20 ケース、Mach 数ごとに 61 万〜74 万節点、8 ランク × 2 ケース（別の計算機）¦7967（2.2 時間）¦―¦―¦約 9.1 GB（見積もり）¦引用
 
 CFD の行は保存した計測の引用で、Euler は Intel Core i7-12700 の 4 ランク、RANS は既定の設定で AMD EPYC 7742 の 1 ノードの 8 ランクで解いた記録である（:numref:`tbl-cost-cfd-records`）。
 CFD のメモリは、Euler が 4 ランクの合計の最大（142 万セル）、RANS が ``aero`` の 1 ケースの見積もり（:eq:`eq-cfd-mem-rans`、8 ランク）である（:ref:`sec-cost-cfd-memory`）。
@@ -208,7 +208,7 @@ CFD の時間は、ケース数 :math:`N_c`、1 ケースの時間、同時に�
 
 .. _tbl-cost-cfd-records:
 
-.. csv-table:: CFD の実行記録（保存した計測の引用。Euler は Intel Core i7-12700、ほかの SU2 の仕事と共用、負荷平均は 12〜15、Open MPI 5.0.11、gmsh 4.15.2。RANS は既定の設定で、AMD EPYC 7742 の 1 ノードの 16 コア。どちらも SU2 8.3.0）
+.. csv-table:: CFD の実行記録（保存した計測の引用。Euler は Intel Core i7-12700、ほかの SU2 の仕事と共用、負荷平均は 12〜15、Open MPI 5.0.11、gmsh 4.15.2。RANS は既定の設定で、AMD EPYC 7742 の 1 ノードの 16 コア。同じノードの別の 48 コアで、ほかの RANS の計算が同時に動いていた。どちらも SU2 8.3.0）
    :delim: ¦
    :header-rows: 1
    :widths: 30 24 24 22
@@ -218,13 +218,13 @@ CFD の時間は、ケース数 :math:`N_c`、1 ケースの時間、同時に�
    ケースの行列¦16 ケース（4 Mach × 4 迎角）¦20 ケース（4 Mach × 5 迎角）¦``run_summary.json``、``rans_table_run.json``
    ランク数 × 同時ケース数¦4 × 1¦8 × 2¦同上
    全体の時間¦9149 s（2.5 時間）¦7967 s（2.2 時間）¦同上
-   メッシュの生成¦25 s¦19〜20 s（Mach 数ごと）¦``run_summary.json``、``rans_table_run.json``
+   メッシュの生成¦25 s¦18.5〜20.0 s（Mach 数ごと）¦``run_summary.json``、``rans_table_run.json``
    1 ケースの時間（最小、中央値、最大）¦372、523、904 s¦568、629、1334 s¦``sample_euler_cases.csv``、``rans_table_cases.csv``
    1 反復の時間（最小、中央値、最大）¦1.8、3.0、3.7 s¦1.2、1.5、2.7 s¦同上
    反復の数（最小、中央値、最大）¦152、152、352¦401、406.5、1105¦同上
 
-この表の RANS は既定の設定の記録で、Euler とは計算機もランク数も違う。二つの列の時間の比を、手法の重さの比としては読まない。計算機によらない反復の数は、中央値で Euler の 152 に対して RANS は 406.5 である。
-RANS の 5 mm の 1 ケースは、この計算機の 8 ランク（2 ケースを同時）で、暖機起動で約 9〜13 分、一様流から始めると 13〜22 分であった。
+この表の RANS は既定の設定の記録で、Euler とは計算機もランク数も違う。二つの列の時間の比を、手法の重さの比としては読まない。反復の数の中央値は、Euler の 152 に対して RANS は 406.5 である（反復の数は計算機の速さにはよらないが、ランク数による領域の分け方で変わりうる）。
+RANS の 5 mm の 1 ケースは、この計算機の 8 ランク（2 ケースを同時）で、暖機起動で約 9〜13 分、一様流から始めると 13〜22 分であった。同じノードでは、別の 48 コアでほかの RANS の計算が同時に動いていたので、時間はその負荷を含む。
 RANS の 20 ケースのうち、一様流から始めた 5 ケース（各 Mach 数の :math:`\alpha=0` と、暖機起動に失敗して一様流から解き直した :math:`M=1.2` の :math:`-8^\circ`）の平均は 1011 s で、暖機起動の 15 ケースの平均（632 s）の約 1.6 倍である。
 
 サンプル機体の 16 ケースを 1 ケースずつ解いた 9149 s は、メッシュの生成（25 s）とケースの時間の合計（9118 s）で説明できる。
@@ -239,7 +239,7 @@ RANS の 20 ケースのうち、一様流から始めた 5 ケース（各 Mach
 RANS はメッシュを Mach 数ごとに作る（:ref:`sec-cfd-prism-per-mach`）ので、メッシュの生成は Mach 数の個数に比例して延びる。
 近い後流の箱（``wake_refinement = true``。:ref:`sec-cfd-wake-box`）を置くと、Basic Finner の RANS のメッシュのセル数は 31〜34 % 増え（翼端の縁を細かくしたメッシュに置くと、それに対して 20〜21 %）、節点数は 12〜14 % 増える（:numref:`tbl-cfd-wake-box`）。1 ケースのメモリは節点数に比例して増え、メッシュの作成時間は 7〜11 s 延びる。
 メッシュは最初のケースを解く前に 1 つずつ順に作られ、その間はほかのコアが遊ぶ。
-``examples/sample_rans.toml``\ （4 Mach 数、``wall_size`` 5 mm）では、Intel Core i7-12700 でメッシュ 1 つが約 26 s（gmsh は 11〜13 s で、残りは品質とセルの大きさの集計）、4 つで約 100 s であった。:numref:`tbl-cost-cfd-records` の RANS の実行では 1 つが 19〜20 s で、4 つ合わせても全体（2.2 時間）の 1 % 未満である。
+``examples/sample_rans.toml``\ （4 Mach 数、``wall_size`` 5 mm）では、Intel Core i7-12700 でメッシュ 1 つが約 26 s（gmsh は 11〜13 s で、残りは品質とセルの大きさの集計）、4 つで約 100 s であった。:numref:`tbl-cost-cfd-records` の RANS の実行では 1 つが 18.5〜20.0 s で、4 つ合わせても全体（2.2 時間）の 1 % 未満である。
 この章で ``cfd-check --mesh`` を 1 回ずつ測ると、``sample_cfd.toml``\ （Euler、141.6 万セル）のメッシュ生成は 37 s（CPU 時間 42 s）、``sample_step.toml``\ （STEP の表面）は 147 s（CPU 時間 153 s）であった（負荷平均 16〜18）。負荷平均 43〜54 のときの測定では、それぞれ 118 s と 355 s で、負荷で 2〜3 倍に延びた。
 ``wall_size`` を 2 mm から 5 mm に粗くするとセル数は約 6 割になる（フィンの面は同じ 1 mm）。
 
@@ -672,7 +672,7 @@ KML の出力は ``output.kml`` で切れる。
 * 同じ入力の表が出力先にあるか、``--aero-table`` で渡せるなら、読み込みだけで約 0.05 s である（:ref:`sec-cost-reuse`）。
 * 部品積み上げ法は、格子点の数に比例し、1 点あたり約 9〜12 :math:`\mu\mathrm{s}` である（:ref:`sec-cost-table`）。
 * パネル法は、:numref:`tbl-cost-panel` から :math:`n` に近い行を読む。測定の範囲では、CPU 時間は :math:`n` の約 1.6 乗で増え、大きい :math:`n` ほど 3 乗に近づく。メモリは :math:`8n^2+64n` バイトである。
-* CFD は :math:`N_c\,t_{\mathrm{case}}/N_{\mathrm{par}}` である。:math:`t_{\mathrm{case}}` は :numref:`tbl-cost-cfd-records` の中央値（Euler 約 520 s、RANS 約 1340 s）から取り、メモリは式 :eq:`eq-cfd-mem` と :eq:`eq-cfd-mem-rans` で求める（:ref:`sec-cost-cfd`）。
+* CFD は :math:`N_c\,t_{\mathrm{case}}/N_{\mathrm{par}}` である。:math:`t_{\mathrm{case}}` は :numref:`tbl-cost-cfd-records` の中央値（Euler は Intel Core i7-12700 の 4 ランクで約 520 s、RANS は AMD EPYC 7742 の 8 ランクで 2 ケースずつ同時に約 630 s）から取り、メモリは式 :eq:`eq-cfd-mem` と :eq:`eq-cfd-mem-rans` で求める（:ref:`sec-cost-cfd`）。
 
 落下分散の時間 :math:`t_{\mathrm{dispersion}}` は、式 :eq:`eq-cost-dispersion` による。
 :math:`t_f` は、機械とその時の負荷で 2〜3 倍動くので、**手元で短い試しを実行して測る** のが確実である。

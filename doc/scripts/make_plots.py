@@ -1124,23 +1124,39 @@ def rans_table_figure(f, data):
     t = pd.read_csv(data / "rans_table.csv", comment="#")
     a4 = t[t.alpha_deg == 4].sort_values("mach")
     a0 = t[t.alpha_deg == 0].sort_values("mach")
+    # a RANS point rests on the cases at +alpha and -alpha; it is drawn open when one of them is not converged
+    cs = pd.read_csv(data / "rans_table_cases.csv", comment="#") if (data / "rans_table_cases.csv").exists() else None
+
+    def settled(m, a):
+        if cs is None:
+            return True
+        c = cs[np.isclose(cs.mach, m) & np.isclose(cs.alpha_deg.abs(), a)]
+        return bool((c.status == "converged").all())
+
     fig, axs = plt.subplots(1, 3, figsize=(9.6, 3.4))
     sty_e = dict(color=SERIES[0], marker="o", markersize=6, linewidth=1.2)
-    sty_r = dict(color=SERIES[1], marker="s", markersize=6, linewidth=1.2)
     axs[0].plot(a4.mach, a4.euler_cn, label="Euler（2 mm）", **sty_e)
-    axs[0].plot(a4.mach, a4.rans_cn, label="RANS（5 mm）", **sty_r)
     axs[1].plot(a4.mach, a4.euler_xcp_m, **sty_e)
-    axs[1].plot(a4.mach, a4.rans_xcp_m, **sty_r)
     axs[2].plot(a0.mach, a0.euler_ca_off, **sty_e)
-    axs[2].plot(a0.mach, a0.rans_ca_off, **sty_r)
+    for ax, d, col, a in ((axs[0], a4, "rans_cn", 4), (axs[1], a4, "rans_xcp_m", 4), (axs[2], a0, "rans_ca_off", 0)):
+        ax.plot(d.mach, d[col], color=SERIES[1], linewidth=1.2, label="RANS（5 mm）" if ax is axs[0] else None)
+        ok = np.array([settled(m, a) for m in d.mach])
+        ax.plot(d.mach[ok], d[col][ok], "s", color=SERIES[1], markersize=6)
+        ax.plot(d.mach[~ok], d[col][~ok], "s", color=SERIES[1], markersize=6, markerfacecolor="white", markeredgewidth=1.4,
+                label="RANS（停滞したケースの値）" if not ok.all() else None)
+    from matplotlib.lines import Line2D
+    rans_handle = Line2D([], [], color=SERIES[1], marker="s", markersize=6, linewidth=1.2, label="RANS（5 mm）")
     axs[0].set_ylabel("$C_N$（$\\alpha=4^\\circ$）")
     axs[1].set_ylabel("$x_{cp}$（$\\alpha=4^\\circ$）[m]")
     axs[2].set_ylabel("軸力係数 $C_A$（$\\alpha=0$、燃焼後）")
     for ax in axs:
         ax.set_xlabel("Mach 数 $M$")
         ax.set_xlim(0, 2.2)
-    h0, l0 = axs[0].get_legend_handles_labels()
-    fig.legend(h0, l0, loc="lower center", ncol=2, bbox_to_anchor=(0.5, 0.0))
+    handles = [axs[0].get_legend_handles_labels()[0][0], rans_handle]
+    for ax in axs:
+        handles += [h for h, lab in zip(*ax.get_legend_handles_labels()) if lab.startswith("RANS（停滞")][:1]
+    handles = handles[:3]
+    fig.legend(handles, [h.get_label() for h in handles], loc="lower center", ncol=3, bbox_to_anchor=(0.5, 0.0))
     fig.tight_layout(rect=(0, 0.08, 1, 1))
     f.save(fig, "rans_vs_euler")
 

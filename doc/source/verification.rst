@@ -832,7 +832,7 @@ RANS の検証
 項目には V1〜V8 の番号を付ける。V1〜V4、V6 は検証（基準解、相関式、理論解、収束との比較）、V7 と V8 の Euler との比較は相互比較である。比べる相手はどれも計算、相関式、理論であり、実測との比較（妥当性確認）は含まない。
 計算には SU2 8.3.0、gmsh 4.15.2、Open MPI 5.0.11 を使い、V8 を除いて Intel Core i7-12700（20 スレッド、メモリ 30 GB、ほかの計算と共用）で行った。
 V1〜V4、V6 と V7 の RANS 側は、辺ごとの Van Albada の制限関数と SI 単位（``limiter = "van_albada_edge"``、``nondimensional = false`` と書いたときの設定）で行った。V7 の Euler の計算は、Euler が常に使う Venkatakrishnan の制限関数と SI 単位である。
-V8 は既定の設定（節点ごとの Venkatakrishnan の制限関数と無次元の定式化）で、AMD EPYC 7742 の 1 ノードで解いた。既定の設定では、V1〜V7 の項目を確かめていない。
+V8 は既定の設定（節点ごとの Venkatakrishnan の制限関数と無次元の定式化）で、AMD EPYC 7742 の 1 ノードで解いた。既定の設定では、V1〜V4、V6、V7 の項目を確かめていない（V5 は実施していない）。
 
 
 .. _tbl-rans-gates:
@@ -1009,7 +1009,7 @@ RANS の :math:`C_N` は Euler より 5.0 % と 3.3 % 大きく、圧力中心�
 サンプル機体の係数表（V8）
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``examples/sample_rans.toml`` を既定の設定のまま（``wall_size`` 5 mm、Mach 数ごとのメッシュは 61 万〜74 万節点、節点ごとの Venkatakrishnan の制限関数、無次元の定式化）解き、:math:`M=0.3,0.8,1.2,2` と :math:`\alpha=0,\pm4^\circ,\pm8^\circ` の 20 ケースを得た（8 ランク、2 ケースずつ同時、AMD EPYC 7742 の 1 ノードで 2.2 時間）。計算時間は :ref:`sec-cost-cfd` にある。
+``examples/sample_rans.toml`` を既定の設定のまま（``wall_size`` 5 mm、Mach 数ごとのメッシュは 61 万〜74 万節点、節点ごとの Venkatakrishnan の制限関数、無次元の定式化）解き、:math:`M=0.3,0.8,1.2,2` と :math:`\alpha=0,\pm4^\circ,\pm8^\circ` の 20 ケースを得た（8 ランク、2 ケースずつ同時、AMD EPYC 7742 の 1 ノードの 16 コアで 2.2 時間。同じノードの別のコアで、ほかの RANS の計算が同時に動いていた）。計算時間は :ref:`sec-cost-cfd` にある。
 収束と判定されたケースは 17（85 %）で、基準の 90 % に届かない。残りの 3 ケースは :math:`M=0.3`、0.8、2 の :math:`\alpha=0` で、収束の分類で見た密度の残差の下がりが 2.76〜2.82 桁で止まり（3 桁が必要）、係数の窓の平均を受け入れた（``unconverged``、``rans_verdict`` は ``stalled``）。失敗したケースはない。
 停滞した 3 ケースはどれも一様流から始めたケースで、同じ Mach 数の :math:`\pm4^\circ` と :math:`\pm8^\circ` はすべて収束している。:math:`M=1.2` では、一様流から始めた :math:`\alpha=0` も収束した。停滞の原因は調べていない。
 :math:`\alpha=0` の値は、停滞したケースの窓の平均を含む。
@@ -1057,7 +1057,7 @@ RANS と Euler の係数表の比較を :numref:`fig-rans-vs-euler` に示す。
 .. figure:: /_generated/plots/rans_vs_euler.*
    :width: 100%
 
-   RANS の係数表（5 mm、既定の設定）と Euler の CFD の表（2 mm）。左は :math:`C_N`、中は圧力中心（どちらも :math:`\alpha=4^\circ`）、右は燃焼後の軸力（:math:`\alpha=0`。RANS は粗さとフィンの縁の増分を含む係数表の値）。二つのモデルの点がどれだけ離れているかを見る。
+   RANS の係数表（5 mm、既定の設定）と Euler の CFD の表（2 mm）。左は :math:`C_N`、中は圧力中心（どちらも :math:`\alpha=4^\circ`）、右は燃焼後の軸力（:math:`\alpha=0`。RANS は粗さとフィンの縁の増分を含む係数表の値）。RANS の白抜きの四角は、停滞したケースの窓の平均の値（:math:`M=0.3`、0.8、2 の :math:`\alpha=0`）である。二つのモデルの点がどれだけ離れているかを見る。
 
 .. _sec-cfd-rans-base:
 

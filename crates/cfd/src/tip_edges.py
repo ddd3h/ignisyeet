@@ -9,9 +9,10 @@
 #   * their boundary curves get the size `size` (Distance + Threshold field, `sampling` points per curve), growing by
 #     `growth` per unit of distance up to the far-field size: the grading of the wall size field of mesh_step.py; the
 #     background size is the minimum of it and the field of mesh_step.py;
-#   * the smallest size of the mesh is lowered to just below `size`, and a size callback lifts every size outside the
-#     bounding boxes of the tip faces (widened by the distance over which the tip field is below min_size) back to
-#     min_size, so the curvature refinement and everything else away from the tips are those of the unrefined mesh.
+#   * the smallest size of the mesh is lowered to just below `size`, and a size callback lifts every size back to
+#     min_size outside the bounding boxes of the tip faces (widened by the distance over which the tip field is below
+#     min_size) and on the curves and surfaces whose curvature alone asks for less than min_size (a leading-edge arc), so
+#     the curvature refinement and everything away from the tips are those of the unrefined mesh.
 # restore() removes the field and the callback and restores the smallest size before the prism layer is built.
 # The faces and curves found are written to tip_edges.json next to params.json.
 import json

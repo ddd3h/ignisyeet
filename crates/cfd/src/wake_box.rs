@@ -223,7 +223,7 @@ pub fn base_coverage(faces: &[FaceInfo], length: f64, base_radius: f64, tol: f64
 /// ([`base_coverage`]), `None` for the rebuilt geometry (its base is a flat disk of the base radius).
 pub fn applicability(geom: &Geometry, base_coverage: Option<f64>) -> Applicability {
     let ratio = if geom.ref_radius > 0.0 { geom.base_radius / geom.ref_radius } else { 0.0 };
-    if !(ratio >= MIN_BASE_RADIUS_FRACTION) {
+    if ratio.is_nan() || ratio < MIN_BASE_RADIUS_FRACTION {
         return Applicability::NotApplicable(format!(
             "the base radius is {:.0} % of the reference radius, below {:.0} %: a protruding nozzle or a strong boat-tail, so no base plane of the body \
              starts the near wake",
@@ -232,7 +232,7 @@ pub fn applicability(geom: &Geometry, base_coverage: Option<f64>) -> Applicabili
         ));
     }
     if let Some(c) = base_coverage {
-        if !(c >= MIN_BASE_COVERAGE) {
+        if c.is_nan() || c < MIN_BASE_COVERAGE {
             return Applicability::NotApplicable(format!(
                 "the base faces of the CAD shape cover {:.0} % of the base disk, less than {:.0} %: a cavity or an opening in the base",
                 100.0 * c,
@@ -364,6 +364,7 @@ mod tests {
     /// The zone of the Basic Finner meshes without the box (wall size 1.5 mm, growth 1.2) at the layer of each Mach number
     /// (`top_size`, `base_thickness`, `thickness` of the prism layer), and the median edge-equivalent size of the tetrahedra
     /// of those meshes in the zone (x 0.300 to 0.360 m, r <= 22.5 mm) \[mm\].
+    #[allow(clippy::approx_constant)] // Mach 2.718, not e
     const BASIC_FINNER: [(f64, f64, f64, f64, f64); 8] = [
         (1.077, 1.038552348670337e-3, 3.7492504475530493e-3, 6.227074444019693e-3, 2.286),
         (1.293, 1.0572193391340686e-3, 3.7492504475530493e-3, 6.339719491769515e-3, 2.287),

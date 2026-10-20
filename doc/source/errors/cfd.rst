@@ -2142,16 +2142,16 @@ IY-F505
     warning[IY-F505]: RANS: some cases have no per-marker CFx columns; the table takes the base from CFD for all of them
 
 意味
-    一部のケースに境界ごとの CFx 列がないため、全ケースで底面抗力を CFD から取る。
+    RANS のケースの履歴に、境界ごとの軸力の列（壁面の ``CFx(wall)`` と底面の ``CFx(base)``\ 。``CFx@wall`` の形も読む）がないケースがある。そのケースの軸力は底面を含む全体の力なので、モデルの底面抗力を足すと底面を二重に数える。そこで、すべてのケースで底面抗力を CFD から取る。``rans_base = "model"`` でも表の底面抗力は CFD の底面の力になり、表を作るときに :ref:`IY-F548 <IY-F548>` が出る。
 
 主な原因
-    ケースの SU2 出力列が揃っていない。
+    SU2 が境界ごとの空力係数を履歴に書かなかった。RANS のケースは、壁面と底面の境界ごとの空力係数を履歴に書くように SU2 を設定する。その列を上の名前で書くのは、インストーラが入れる SU2 8.3.0 である。別の版の SU2（``aero.cfd.su2``、``aero.cfd.prefix``、環境変数で指定したもの）では、列の名前や有無が変わることがある。
 
 対処
-    対応は不要である。
+    インストーラの SU2 8.3.0 を使い、列のなかったケースのディレクトリの ``done.json`` を削除して ``ignisyeet aero`` を実行し直す。そのケースだけが解き直され、境界ごとの列が書かれれば、底面抗力は ``rans_base`` の設定どおりになる。列のなかったケースは、``cfd_report.json`` の ``axial_breakdown`` で ``cfd_wall_ca`` が ``null`` の行である。
 
 関連
-    :ref:`sec-cfd-rans-use`
+    :ref:`sec-cfd-rans-use`、:ref:`sec-cfd-base-check`
 
 .. _IY-F506:
 

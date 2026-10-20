@@ -368,13 +368,13 @@ pub fn judge(stats: &MeshStats, tips: (f64, usize), tips_unrefined: Option<f64>)
 pub fn rule_key() -> String {
     format!(
         "p99 <= {RULE_TOP_RATIO_P99}; above 10 <= {RULE_TOP_ABOVE_10_FRACTION}; tip SICN >= {RULE_SICN_FLOOR} or >= unrefined; \
-         zone = bbox + layer + (wall - size) / (growth - 1) + 2 top_size; attempts HXT, HXT x (1 + {SIZE_PERTURBATIONS:?}), Delaunay; \
-         classifier {CLASSIFIER_VERSION}"
+         zone = bbox + layer + (wall - size) / (growth - 1) + 2 top_size; attempts HXT, HXT x (1 + {SIZE_PERTURBATIONS:?}), Delaunay"
     )
 }
 
 /// Version of the classification of the failures of the mesher ([`classify_failure`]) and of the reasons a fallback records:
-/// raise it when either changes, so that a remembered fallback ([`crate::step_mesh`]) is tried again.
+/// raise it when either changes, so that a remembered fallback ([`crate::step_mesh`]) is tried again. It is not part of
+/// [`rule_key`]: it does not change a mesh that is accepted, so an accepted refined mesh keeps its hash.
 pub const CLASSIFIER_VERSION: u32 = 2;
 
 // ---- attempts and fallback ---------------------------------------------------------------------------------------------
@@ -956,7 +956,7 @@ mod tests {
                 && rule_key().contains("0.0165")
                 && rule_key().contains("0.018")
                 && rule_key().contains("Delaunay")
-                && rule_key().contains("classifier 2")
+                && !rule_key().contains("classifier")
         );
     }
 

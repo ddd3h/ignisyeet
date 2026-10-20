@@ -831,6 +831,7 @@ RANS の検証
 ``model = "rans"``\ （SA-neg、プリズム層つきのメッシュ、1 次精度の起動の段と 2 次精度の段）を、平板の摩擦の基準解と相関式、円すいの理論解、フィンなし胴体の摩擦の見積もり、サンプル機体のメッシュ収束、Euler の CFD と Barrowman 法との相互比較で確かめた。
 項目には V1〜V8 の番号を付ける。V1〜V4、V6 は検証（基準解、相関式、理論解、収束との比較）、V7 と V8 の Euler との比較は相互比較である。比べる相手はどれも計算、相関式、理論であり、実測との比較（妥当性確認）は含まない。
 計算には SU2 8.3.0、gmsh 4.15.2、Open MPI 5.0.11 を使い、Intel Core i7-12700（20 スレッド、メモリ 30 GB、ほかの計算と共用）で行った。
+計算はすべて、辺ごとの Van Albada の制限関数と SI 単位（``limiter = "van_albada_edge"``、``nondimensional = false`` と書いたときの設定）で行った。既定の節点ごとの Venkatakrishnan の制限関数と無次元の定式化の組み合わせでは、この節の項目は確かめていない。
 
 
 .. _tbl-rans-gates:
@@ -949,7 +950,7 @@ NASA Turbulence Modeling Resource（TMR）の 2 次元の平板（2DZP）の格�
 メッシュ収束（V6）
 ~~~~~~~~~~~~~~~~~~
 
-サンプル機体（``examples/sample_cfd.toml`` に ``model = "rans"``、``limiter = "van_albada_edge"``、``nondimensional = false``、半モデル）を ``wall_size`` 8、4.8、3 mm の 3 段で、:math:`M=0.8,2`、:math:`\alpha=0,\pm4^\circ` について解いた。
+サンプル機体（``examples/sample_cfd.toml`` に ``model = "rans"``、半モデル）を ``wall_size`` 8、4.8、3 mm の 3 段で、:math:`M=0.8,2`、:math:`\alpha=0,\pm4^\circ` について解いた。
 節点数は 34.8 万、78.7 万、184 万で、代表格子幅 :math:`N_{node}^{-1/3}` の比は 1.31 と 1.33 である。:math:`\alpha=4^\circ` の :math:`C_N`、壁面の軸力 :math:`C_{Fx}(\mathrm{wall})`、:math:`x_{cp}` は ``alpha_mode = "mirror"`` で :math:`\pm4^\circ` を組み合わせた値で、3 段から収束の次数、Richardson の外挿値、GCI（安全係数 1.25）を求めた :cite:`roache`。
 
 
@@ -1007,7 +1008,7 @@ RANS の :math:`C_N` は Euler より 5.0 % と 3.3 % 大きく、圧力中心�
 サンプル機体の係数表（V8）
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``examples/sample_cfd.toml`` に ``model = "rans"``、``limiter = "van_albada_edge"``、``nondimensional = false`` を指定し、ほかは RANS の既定（``wall_size`` 5 mm、73.5 万節点）のまま、:math:`M=0.3,0.8,1.2,2` と :math:`\alpha=0,\pm4^\circ,\pm8^\circ` の 20 ケースを解いた（4 ランク、2 ケースずつ同時）。計算時間は :ref:`sec-cost-cfd` にある。
+``examples/sample_cfd.toml`` に ``model = "rans"`` を指定し、RANS の既定（``wall_size`` 5 mm、73.5 万節点）のまま、:math:`M=0.3,0.8,1.2,2` と :math:`\alpha=0,\pm4^\circ,\pm8^\circ` の 20 ケースを解いた（4 ランク、2 ケースずつ同時）。計算時間は :ref:`sec-cost-cfd` にある。
 収束と判定されたケースは 15（75 %）で、基準の 90 % に届かない。残りの 5 ケースは係数の窓の平均を受け入れた状態（``unconverged``）で、失敗したケースはない。
 :math:`M=0.3` の :math:`\alpha=0,-4^\circ,-8^\circ` と :math:`M=0.8` の :math:`\alpha=0` は残差と係数が周期的に振動し（リミットサイクル）、:math:`M=2` の :math:`\alpha=0` は残差の低下が止まった。同じ Mach 数の :math:`+4^\circ` と :math:`+8^\circ` は収束している。振動の原因は調べていない。
 :math:`M=0.3` の表の値は、振動するケースの平均を含む。

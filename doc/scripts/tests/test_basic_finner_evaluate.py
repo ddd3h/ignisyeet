@@ -8,13 +8,17 @@ Run from the repository root:
 
 import csv
 import hashlib
+import io
 import json
 import math
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -811,3 +815,784 @@ def test_a_value_on_a_case_that_is_not_converged_is_invalid_and_not_counted(tmp_
     text = ev.readable(P, rows, [])
     summary = next(line for line in text.splitlines() if "compared points within" in line)
     assert summary.startswith("0 of 0 compared points within") and "3 further points are invalid" in summary and "not counted" in summary
+
+
+# ---- mirror runs: the raw cfd_cases.csv of the product ---------------------------------------------------------------
+
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "basic_finner_mirror"
+NO_OPTIONS = SimpleNamespace(report=None, table=None, sidecar=None, base_treatment=None)
+# The scored rows of Mach 2.375 and 3.734 of a RANS mirror run (frozen setting, product default alpha_mode mirror): the fixture holds the
+# raw cases of those two Mach numbers as the product wrote them (cfd_cases_raw.csv), the same plus the odd / even rows (cfd_cases_combined.csv),
+# and the parts of cfd_report.json and aero_table.json that the scoring reads. At 3.734 the alpha = 0 and 4 deg cases are not converged.
+PINNED = [
+    '2.375,1,CNa,1/rad,9.5767392,10.52,-8.9664,2,printed,no,below_data_resolution_for_1pct,"odd cubic through alpha = 1, 2, 4 deg"',
+    '2.375,1,Cma,1/rad,-17.769321,-18.904,6.0023,0,printed_zero,no,,"odd cubic through alpha = 1, 2, 4 deg"',
+    '2.375,1,xcp,cal from the nose tip,7.3554667,7.2969582,0.8018,0.4925,propagated,yes,,"odd cubic through alpha = 1, 2, 4 deg"',
+    '2.375,1,CX0,-,0.38805795,0.484,-19.8227,,none,no,no_pe,"wall (CFD) + model base, fin trailing-edge base, roughness and fin-edge terms; '
+    'no extra_cd in the report (0 for the Basic Finner)"',
+    '2.375,1,CX0_cfd,-,0.23990181,,,,,,,"part of CX0, not compared"',
+    '2.375,1,CX0_empirical,-,0.14815614,,,,,,,"part of CX0, not compared"',
+    '3.734,3.178,CNa,1/rad,7.7220533,8.32,-7.1869,1,printed,invalid,not_converged,'
+    '"odd cubic through alpha = 1, 2, 4 deg; unconverged, stalled, unfinished at alpha 4"',
+    '3.734,3.178,Cma,1/rad,-8.8772205,-9.8109109,9.5169,0,printed_zero,invalid,not_converged,'
+    '"odd cubic through alpha = 1, 2, 4 deg; unconverged, stalled, unfinished at alpha 4"',
+    '3.734,3.178,xcp,cal from the nose tip,6.6495933,6.679196,-0.4432,0.1765,propagated,invalid,not_converged,'
+    '"odd cubic through alpha = 1, 2, 4 deg; unconverged, stalled, unfinished at alpha 4"',
+    '3.734,3.178,CX0,-,0.28599377,0.309,-7.4454,0,printed_zero,invalid,not_converged,"wall (CFD) + model base, fin trailing-edge base, roughness and '
+    'fin-edge terms; no extra_cd in the report (0 for the Basic Finner); unconverged, stalled at alpha 0"',
+    '3.734,3.178,CX0_cfd,-,0.19175949,,,,,,not_converged,"part of CX0, not compared"',
+    '3.734,3.178,CX0_empirical,-,0.094234286,,,,,,not_converged,"part of CX0, not compared"',
+]
+
+
+def fixture_run(tmp_path, form):
+    """The fixture of one form ('raw' or 'combined') as a run directory; returns its cfd_cases.csv."""
+    d = tmp_path / form
+    d.mkdir()
+    shutil.copy(FIXTURE / f"cfd_cases_{form}.csv", d / "cfd_cases.csv")
+    for name in ("cfd_report.json", "aero_table.json"):
+        shutil.copy(FIXTURE / name, d / name)
+    return d / "cfd_cases.csv"
+
+
+def primary_lines(path):
+    """The data lines of a written evaluation CSV without its comment lines and column header, cut to the protocol columns."""
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\n")
+    w.writerows(r[: len(ev.COLUMNS)] for r in list(csv.reader(line for line in open(path) if not line.startswith("#")))[1:])
+    return out.getvalue().splitlines()
+
+
+@pytest.mark.parametrize("form", ["raw", "combined"])
+def test_the_scored_rows_of_a_mirror_run_come_out_string_for_string_from_either_form(tmp_path, form):
+    src = ev.open_source(fixture_run(tmp_path, form), P, NO_OPTIONS)
+    ev.write_csv(tmp_path / "o.csv", "# t", ev.evaluate_groups(P, src, [2.375, 3.734]))
+    assert primary_lines(tmp_path / "o.csv") == PINNED
+
+
+def taken(src, machs=(2.375, 3.734)):
+    """The input path taken for each angle at each Mach number, after the Mach numbers were evaluated."""
+    ev.evaluate_groups(P, src, list(machs))
+    return {m: {k: sorted(v) for k, v in src.paths[m].items()} for m in machs}
+
+
+def test_the_input_form_is_decided_per_mach_from_the_path_taken_and_named(tmp_path):
+    raw = ev.open_source(fixture_run(tmp_path, "raw"), P, NO_OPTIONS)
+    comb = ev.open_source(fixture_run(tmp_path, "combined"), P, NO_OPTIONS)
+    assert raw.paths == {} and not any("input form read" in n for n in raw.header_notes())          # nothing is read before the data is asked for
+    assert taken(raw) == {m: {"mirror_raw": [1.0, 2.0, 4.0]} for m in (2.375, 3.734)}
+    assert taken(comb) == {m: {"combined": [1.0, 2.0, 4.0]} for m in (2.375, 3.734)}
+    assert any("input form read at Mach 2.375, 3.734: the raw cases of both signs of the angle" in n for n in raw.header_notes())
+    assert any("input form read at Mach 2.375, 3.734: the odd / even rows of the run (status combined)" in n for n in comb.header_notes())
+    assert not any("raw cases of both signs" in n for n in comb.header_notes())
+    # the file summary is a count: 14 raw cases at 7 angles per Mach, 6 combined rows, 6 cases at a negative angle
+    assert any("the file has 20 rows near the group Mach numbers: 6 combined rows and 6 cases at a negative angle" in n for n in comb.header_notes())
+    assert any("the file has 14 rows near the group Mach numbers: 0 combined rows and 6 cases at a negative angle" in n for n in raw.header_notes())
+    # a report that says otherwise is noted, the rows decide
+    report = tmp_path / "raw" / "cfd_report.json"
+    rep = json.load(open(report))
+    rep["alpha_mode"] = "single"
+    report.write_text(json.dumps(rep))
+    again = ev.open_source(tmp_path / "raw" / "cfd_cases.csv", P, NO_OPTIONS)
+    taken(again)
+    assert any("report says alpha_mode single, the rows read are those of a mirror run" in n for n in again.header_notes())
+
+
+def test_a_single_mode_input_with_a_negative_angle_case_is_not_read_as_a_mirror_run(tmp_path):
+    """Single mode with an angle sweep that has a -alpha case: cn and nose_moment hold the values the table uses, the case at -2 deg is not used."""
+    rows = [case_row(mach=2.375, alpha_deg=0, status="converged", cn_raw=0.0, cn=0.0, ca_cfd=0.2, nose_moment_raw=0.0, nose_moment=0.0)]
+    for a in (-2, 2, 4):
+        c = 12.0 * math.radians(a)
+        rows.append(case_row(mach=2.375, alpha_deg=a, status="converged", cn_raw=c, cn=c, ca_cfd=0.2, nose_moment_raw=XREF * c + 30 * math.radians(a) * D,
+                             nose_moment=XREF * c + 30 * math.radians(a) * D))
+    src = ev.CfdCasesSource(write_cases(tmp_path, rows, {"alpha_mode": "single"}), P)
+    got = by_key(ev.evaluate_groups(P, src, [2.375]))
+    assert src.paths == {2.375: {"case_columns": {2.0, 4.0}}}
+    notes = " | ".join(src.header_notes())
+    assert "input form read at Mach 2.375: the cn and nose_moment columns of the cases" in notes and "mirror" not in notes.replace("alpha_mode", "")
+    assert got[(2.375, "CNa")].model == pytest.approx(12.0) and got[(2.375, "Cma")].model == pytest.approx(-30.0)
+
+
+def test_the_form_follows_the_path_when_only_some_mach_numbers_have_combined_rows(tmp_path):
+    d = tmp_path / "mixed"
+    d.mkdir()
+    lines = (FIXTURE / "cfd_cases_combined.csv").read_text().splitlines()
+    (d / "cfd_cases.csv").write_text("\n".join(ln for ln in lines if not (ln.startswith("3.734,") and ",combined," in ln)) + "\n")
+    for name in ("cfd_report.json", "aero_table.json"):
+        shutil.copy(FIXTURE / name, d / name)
+    src = ev.open_source(d / "cfd_cases.csv", P, NO_OPTIONS)
+    assert taken(src) == {2.375: {"combined": [1.0, 2.0, 4.0]}, 3.734: {"mirror_raw": [1.0, 2.0, 4.0]}}
+    notes = src.header_notes()
+    assert any("input form read at Mach 2.375: the odd / even rows" in n for n in notes) and any("input form read at Mach 3.734: the raw cases of both signs" in n for n in notes)
+    ev.write_csv(tmp_path / "o.csv", "# t", ev.evaluate_groups(P, src, [2.375, 3.734]))
+    assert primary_lines(tmp_path / "o.csv") == PINNED                  # both paths give the same scored rows
+    # a report that says alpha_mode mirror for cases at positive angles only is noted
+    one_sided = [case_row(mach=1.293, alpha_deg=a, status="converged", cn=12.0 * math.radians(a), cn_raw=12.0 * math.radians(a), ca_cfd=0.2,
+                          nose_moment=XREF * 12.0 * math.radians(a), nose_moment_raw=XREF * 12.0 * math.radians(a)) for a in (0, 2, 4)]
+    one = ev.CfdCasesSource(write_cases(tmp_path / "say", one_sided, {"alpha_mode": "mirror"}), P)
+    ev.evaluate_groups(P, one, [1.293])
+    assert one.paths == {1.293: {"case_columns": {2.0, 4.0}}}
+    assert any("alpha_mode mirror, but no combined row and no case of both signs" in n for n in one.header_notes())
+
+
+def test_the_header_of_the_output_names_the_form_read(tmp_path, capsys):
+    out = tmp_path / "eval.csv"
+    assert run_cli(fixture_run(tmp_path, "raw"), "--out", out) == 0
+    assert "input form read at Mach 2.375, 3.734: the raw cases of both signs of the angle" in out.read_text().splitlines()[0]
+    assert "input form read at Mach 2.375, 3.734: the raw cases of both signs of the angle" in capsys.readouterr().out
+    assert [ln for ln in primary_lines(out) if ln.startswith(("2.375,", "3.734,"))] == PINNED
+
+
+def test_raw_and_combined_forms_give_identical_angles(tmp_path):
+    raw = ev.open_source(fixture_run(tmp_path, "raw"), P, NO_OPTIONS)
+    comb = ev.open_source(fixture_run(tmp_path, "combined"), P, NO_OPTIONS)
+    for m in (2.375, 3.734):
+        a, b = raw.data(m).angles, comb.data(m).angles
+        assert [(x.alpha_deg, x.cn, x.cm, x.ca, x.flags, x.detail) for x in a] == [(x.alpha_deg, x.cn, x.cm, x.ca, x.flags, x.detail) for x in b]
+        assert [x.alpha_deg for x in a] == [1.0, 2.0, 4.0]
+
+
+def test_the_odd_part_of_the_raw_cases_gives_the_slope_the_product_reports(tmp_path):
+    """cfd_report.json carries cna_pitch, the tangent of the odd cubic through the odd CN at 1 and 2 deg that the product forms itself."""
+    src = ev.open_source(fixture_run(tmp_path, "raw"), P, NO_OPTIONS)
+    rep = json.load(open(tmp_path / "raw" / "cfd_report.json"))
+    assert len(rep["diagnostics"]) == 2
+    for d in rep["diagnostics"]:
+        two = [a for a in src.data(d["mach"]).angles if a.alpha_deg in (1.0, 2.0)]
+        x = np.radians([a.alpha_deg for a in two])
+        tangent = np.linalg.lstsq(np.column_stack([x, x**3]), [a.cn / src.k for a in two], rcond=None)[0][0]
+        assert tangent == pytest.approx(d["cna_pitch"], rel=3e-5)
+
+
+def hand_rows(status=None, drop=()):
+    """Raw mirror rows of Mach 2.375 with a known odd part: CN odd 0.29 and 0.61, nose moment odd 0.0715 and 0.15, CA even 0.23 and 0.25 at 2 and
+    4 deg, on a common offset (CN 0.01, nose moment 0.001) that the odd part removes. `drop` lists the angles whose case failed."""
+    status = status or {}
+    rows = [case_row(mach=2.375, alpha_deg=0, status=status.get(0, "converged"), cn_raw=0.01, ca_cfd=0.2, nose_moment_raw=0.001)]
+    for a, cn, mom, ca_odd, ca_diff in ((2, 0.29, 0.0715, 0.23, 0.01), (4, 0.61, 0.15, 0.25, 0.01)):
+        for sgn in (1, -1):
+            if sgn * a in drop:
+                rows.append(case_row(mach=2.375, alpha_deg=sgn * a, status="failed", iterations=0))
+            else:
+                rows.append(case_row(mach=2.375, alpha_deg=sgn * a, status=status.get(sgn * a, "converged"), cn_raw=sgn * cn + 0.01,
+                                     ca_cfd=ca_odd + sgn * ca_diff, nose_moment_raw=sgn * mom + 0.001))
+    return rows
+
+
+def test_odd_and_even_parts_of_the_raw_cases_by_hand(tmp_path):
+    src = ev.CfdCasesSource(write_cases(tmp_path, hand_rows(), {"alpha_mode": "mirror"}), P)
+    two, four = src.data(2.375).angles
+    # CN odd = (0.30 - (-0.28)) / 2; nose moment odd = (0.0725 - (-0.0705)) / 2 = 0.0715; Cm = -(M - CN 0.165 m) / 0.030 m; xcp = M / CN
+    assert (two.alpha_deg, two.cn, two.ca) == (2.0, pytest.approx(0.29), pytest.approx(0.23))
+    assert two.cm == pytest.approx(-(0.0715 - 0.29 * 0.165) / 0.030, abs=1e-12)
+    assert XREF - two.cm * D / two.cn == pytest.approx(0.0715 / 0.29, abs=1e-12)
+    assert (four.cn, four.ca) == (pytest.approx(0.61), pytest.approx(0.25))
+    assert XREF - four.cm * D / four.cn == pytest.approx(0.15 / 0.61, abs=1e-12)
+    assert two.flags == () and two.detail == ""
+
+
+def test_the_odd_part_is_rounded_to_the_digits_the_product_prints(tmp_path):
+    rows = [case_row(mach=2.375, alpha_deg=0, status="converged", cn_raw=0.0, ca_cfd=0.2, nose_moment_raw=0.0)]
+    rows += [case_row(mach=2.375, alpha_deg=2, status="converged", cn_raw=0.123456789012, ca_cfd=0.2, nose_moment_raw=0.01),
+             case_row(mach=2.375, alpha_deg=-2, status="converged", cn_raw=-0.1, ca_cfd=0.2, nose_moment_raw=-0.01)]
+    angle = ev.CfdCasesSource(write_cases(tmp_path, rows, {"alpha_mode": "mirror"}), P).data(2.375).angles[0]
+    assert angle.cn == 0.111728395          # (0.123456789012 + 0.1) / 2 = 0.111728394506, printed with 9 significant digits
+
+
+def test_a_mirror_point_is_valid_only_if_both_signs_are_converged(tmp_path):
+    for sign in (1, -1):
+        for label, status, verdict in (("accepted", "accepted", ""), ("unconverged", "unconverged", ""), ("stalled", "converged", "stalled")):
+            rows = hand_rows({sign * 2: status})
+            for r in rows:
+                if float(r[1]) == sign * 2:
+                    r[CASE_COLS.index("rans_verdict")] = verdict
+            src = ev.CfdCasesSource(write_cases(tmp_path / f"{sign}{label}", rows, {"alpha_mode": "mirror"}), P)
+            got = by_key(ev.evaluate_groups(P, src, [2.375]))
+            assert "not_converged" in got[(2.375, "CNa")].flags and got[(2.375, "CNa")].within_1pct == "invalid", (sign, label)
+            assert f"at alpha {sign * 2}" in got[(2.375, "CNa")].detail
+    ok = by_key(ev.evaluate_groups(P, ev.CfdCasesSource(write_cases(tmp_path / "ok", hand_rows(), {"alpha_mode": "mirror"}), P), [2.375]))
+    assert "not_converged" not in ok[(2.375, "CNa")].flags and ok[(2.375, "CNa")].within_1pct != "invalid"
+
+
+def test_a_missing_partner_is_replaced_by_the_zero_angle_offset_as_the_product_does(tmp_path):
+    for dropped, kept in ((4, -4), (-4, 4)):
+        src = ev.CfdCasesSource(write_cases(tmp_path / f"d{dropped}", hand_rows(drop=(dropped,)), {"alpha_mode": "mirror"}), P)
+        angle = src.data(2.375).angles[1]
+        # kept +4: CN = 0.61 + 0.01 - 0.01 (the alpha = 0 offset); kept -4: CN = 0.01 - (-0.61 + 0.01); the same for the moment
+        assert angle.alpha_deg == 4.0 and angle.cn == pytest.approx(0.61) and XREF - angle.cm * D / angle.cn == pytest.approx(0.15 / 0.61, abs=1e-12)
+        assert angle.ca == pytest.approx(0.25 + (0.01 if kept == 4 else -0.01))     # the CA of the case that has a value
+        assert "not_converged" in angle.flags and f"failed at alpha {dropped}" in angle.detail
+        assert f"no value at alpha {dropped}; the alpha {kept} case alone is corrected by the alpha = 0 offset" in angle.detail
+    # neither sign has a value: no point
+    both = ev.CfdCasesSource(write_cases(tmp_path / "both", hand_rows(drop=(4, -4)), {"alpha_mode": "mirror"}), P)
+    assert [a.alpha_deg for a in both.data(2.375).angles] == [2.0] and "no value at alpha 4" in " ".join(both.data(2.375).notes)
+
+
+def without_rows(rows, *alphas):
+    """The rows without the cases at the given angles: cases that were never run, not failed ones."""
+    return [r for r in rows if float(r[1]) not in alphas]
+
+
+def test_an_absent_partner_is_a_missing_case_and_the_point_is_not_converged(tmp_path):
+    for absent, kept in ((-4, 4), (4, -4)):
+        src = ev.CfdCasesSource(write_cases(tmp_path / f"a{absent}", without_rows(hand_rows(), absent), {"alpha_mode": "mirror"}), P)
+        angle = src.data(2.375).angles[1]
+        assert angle.alpha_deg == 4.0 and angle.cn == pytest.approx(0.61)                   # the offset of the alpha = 0 case (0.01) is removed
+        assert "not_converged" in angle.flags and f"no case at alpha {absent}" in angle.detail
+        assert f"the alpha {kept} case alone is corrected by the alpha = 0 offset" in angle.detail
+        got = by_key(ev.evaluate_groups(P, src, [2.375]))
+        assert all(got[(2.375, q)].within_1pct == "invalid" and "not_converged" in got[(2.375, q)].flags for q in ("CNa", "Cma", "xcp"))
+        assert f"no case at alpha {absent}" in got[(2.375, "CNa")].detail
+        assert [a.alpha_deg for a in src.data(2.375).angles] == [2.0, 4.0] and src.data(2.375).angles[0].flags == ()       # the 2 deg point is intact
+
+
+def test_without_an_alpha_zero_value_the_lone_case_is_not_claimed_to_be_corrected(tmp_path):
+    no_zero = without_rows(hand_rows(), 0, -4)
+    for label, rows in (("absent", no_zero), ("failed", [case_row(mach=2.375, alpha_deg=0, status="failed", iterations=0)] + no_zero)):
+        src = ev.CfdCasesSource(write_cases(tmp_path / label, rows, {"alpha_mode": "mirror"}), P)
+        angle = next(a for a in src.data(2.375).angles if a.alpha_deg == 4.0)
+        assert angle.cn == pytest.approx(0.62) and angle.ca == pytest.approx(0.26)         # the raw values of the +4 deg case: no offset removed
+        assert "used without an offset correction (no alpha = 0 value)" in angle.detail and "corrected by the alpha = 0 offset" not in angle.detail
+        assert "not_converged" in angle.flags and "no case at alpha -4" in angle.detail
+
+
+def test_a_partner_without_a_row_and_a_partner_that_failed_both_mark_the_point(tmp_path):
+    failed = ev.CfdCasesSource(write_cases(tmp_path / "f", hand_rows(drop=(-4,)), {"alpha_mode": "mirror"}), P).data(2.375).angles[1]
+    absent = ev.CfdCasesSource(write_cases(tmp_path / "a", without_rows(hand_rows(), -4), {"alpha_mode": "mirror"}), P).data(2.375).angles[1]
+    assert "not_converged" in failed.flags and "not_converged" in absent.flags
+    assert "failed at alpha -4" in failed.detail and "no case at alpha -4" in absent.detail and "no case at" not in failed.detail
+    assert (failed.cn, failed.cm, failed.ca) == (absent.cn, absent.cm, absent.ca)
+
+
+# ---- information-only columns ----------------------------------------------------------------------------------------
+
+RULES = ev.load_info_rules()
+FITS = ev.load_single_fits(P, RULES)
+N_INFO = len(ev.INFO_COLUMNS)
+
+
+def info_for(source, machs, proto=P, numerical=None):
+    """(protocol rows, information cells) of a source for the given group Mach numbers."""
+    node_of = ev.match_machs(proto, source)
+    rows = ev.evaluate_groups(proto, source, machs, node_of)
+    return rows, ev.information_pass(proto, RULES, FITS, source, machs, node_of, rows, numerical)
+
+
+def cubic_table(d, machs=DEV, alphas=(2.0, 4.0), a_n=9.5, b_n=-60.0, a_m=-20.0, b_m=100.0):
+    """A table whose CN and Cm (about 5.50 cal) are the exact odd cubics a alpha + b alpha^3 (alpha in rad)."""
+    return write_table(d, machs, alphas, lambda m, x: a_n * x + b_n * x**3, lambda m, x: a_m * x + b_m * x**3, lambda m: 0.4)
+
+
+def test_information_rules_hold_the_decided_values():
+    assert (RULES["amplitude"]["lo_factor"], RULES["amplitude"]["hi_factor"]) == (0.7, 1.4)
+    st = RULES["status"]
+    assert (st["pe_expansion_factor"], st["tolerance_pct"], st["xcp_tolerance_fraction"], st["max_uncertainty_fraction_of_tolerance"]) == (2.9652, 1.0, 0.01, 0.5)
+    assert "pe_to_95_factor" not in st and st["pe_expansion_factor"] == pytest.approx(2 / 0.6745, abs=1e-4)          # 2 sigma of a PE of 0.6745 sigma
+    assert "2 sigma, 95.45 % coverage" in st["pe_meaning"] and "does not define its probable error" in st["pe_meaning"]
+    assert st["printed_zero_pe_pct"] == 0.5 and "a printed 1 enters as 1 %" in st["printed_value_asymmetry"]
+    assert st["values"] == ["pass", "fail", "not_demonstrated"] and st["xcp_propagation"] == "worst_case"
+    assert RULES["single_fits"]["min_fitted_shots"] == 2 and RULES["single_fits"]["group_machs"] == [2.375, 2.718, 3.147, 3.734, 4.3]
+    assert P["version"] == "1.1.0" and not any("info" in k for k in json.load(open(ev.PROTOCOL)))      # the protocol itself is untouched
+
+
+# Table VIII (DREV-TM-9703, PDF p. 44-47), CNa of the 25 single fits: (shot, Mach, CNa, probable error [%], held fixed), read from the page images
+SINGLE_FITS = [
+    ("DA95022010", "1.056", "18.73", "7", "0"), ("DA95022219", "1.058", "18.02", "3", "0"), ("DA95022230", "1.116", "18.50", "", "1"),
+    ("DA95030613", "1.254", "18.81", "5", "0"), ("DA95022009", "1.332", "16.29", "7", "0"), ("DA95030622", "1.377", "16.37", "3", "0"),
+    ("DA95021318", "1.799", "11.29", "7", "0"), ("DA95021529", "1.846", "11.80", "", "1"), ("DA95021308", "1.850", "11.80", "", "1"),
+    ("DA95021328", "2.348", "10.37", "10", "0"), ("DA95020907", "2.364", "10.17", "6", "0"), ("DA95021317", "2.414", "9.92", "3", "0"),
+    ("DA95020927", "2.663", "8.95", "4", "0"), ("DA95020906", "2.741", "8.92", "3", "0"), ("DA95020916", "2.749", "9.00", "", "1"),
+    ("DA95030603", "2.969", "8.00", "", "1"), ("DA95022205", "2.970", "8.72", "3", "0"), ("DA95022215", "3.312", "8.41", "2", "0"),
+    ("DA95022726", "3.338", "8.19", "6", "0"), ("DA95022702", "3.682", "8.13", "1", "0"), ("DA95030121", "3.745", "8.45", "1", "0"),
+    ("DA95022712", "3.775", "7.92", "1", "0"), ("DA95031523", "4.127", "7.65", "2", "0"), ("DA95030101", "4.425", "8.97", "1", "0"),
+    ("DA95030111", "4.473", "7.76", "1", "0"),
+]
+
+
+def test_single_fits_file_holds_the_table_viii_values_row_by_row():
+    rows = read_out(ev.HERE / "single_fits.csv")
+    assert len(rows) == len(SINGLE_FITS) == 25
+    for got, want in zip(rows, SINGLE_FITS):
+        assert (got["shot"], got["mach"], got["cna"], got["probable_error_pct"], got["held_fixed"]) == want, want[0]
+
+
+def test_single_fits_file_is_complete_and_consistent_with_the_protocol():
+    rows = read_out(ev.HERE / "single_fits.csv")
+    assert len(rows) == 25 and len({r["shot"] for r in rows}) == 25
+    assert {r["pdf_page"] for r in rows} == {"44", "45", "46", "47"} and {r["table"] for r in rows} == {"VIII"}
+    assert {int(r["cant_deg"]) for r in rows} == {0, 2, 4}
+    held = sorted(r["shot"] for r in rows if r["held_fixed"] == "1")
+    assert held == sorted(["DA95022230", "DA95021529", "DA95021308", "DA95020916", "DA95030603"])
+    assert all((r["probable_error_pct"] == "") == (r["held_fixed"] == "1") for r in rows)       # a held CNa has no probable error
+    for g in P["groups"]:
+        mine = [r for r in rows if r["group_mach"] and float(r["group_mach"]) == g["mach"]]
+        assert sorted(r["shot"] for r in mine) == sorted(g["shots"])
+        # the group Mach number of Table IX is the mean of the shot Mach numbers (to the rounding of the printed values)
+        assert sum(float(r["mach"]) for r in mine) / len(mine) == pytest.approx(g["mach"], abs=5e-4)
+    assert [r["shot"] for r in rows if not r["group_mach"]] == ["DA95030622", "DA95030101"]
+    # three values the report prints (PDF p. 45): the three fitted CNa of Mach 2.375
+    assert [r["cna"] for r in rows if r["group_mach"] == "2.375"] == ["10.37", "10.17", "9.92"]
+    assert ev.load_single_fits(P, RULES).keys() == set(ALL)
+
+
+def test_a_single_fits_file_with_other_shots_than_the_protocol_is_refused(tmp_path):
+    bad = tmp_path / "single_fits.csv"
+    bad.write_text((ev.HERE / "single_fits.csv").read_text().replace("DA95021328", "DA95029999"))
+    with pytest.raises(ev.Refused):
+        ev.load_single_fits(P, RULES, bad)
+
+
+def test_single_fit_mean_excludes_the_held_fixed_values():
+    fits = {2.375: [{"shot": "a", "mach": 2.3, "cna": 10.0, "held": False}, {"shot": "b", "mach": 2.4, "cna": 12.0, "held": False},
+                    {"shot": "c", "mach": 2.5, "cna": 20.0, "held": True}]}
+    got, why = ev.single_fit_mean(RULES, fits, 2.375)
+    assert (got["mean"], got["n"], got["held"], got["mach"], why) == (11.0, 2, 1, pytest.approx(2.35), "")          # 20.0 is not in the mean
+    fits[2.375][0]["held"] = True                                    # one fitted shot left: no mean
+    got, why = ev.single_fit_mean(RULES, fits, 2.375)
+    assert got is None and "1 fitted single fit(s)" in why
+    assert ev.single_fit_mean(RULES, {}, 2.375)[0] is None
+    # the report's numbers (PDF p. 45, 46): M 2.375 three fitted shots, M 2.718 two fitted and one held, M 3.147 three fitted and one held
+    assert ev.single_fit_mean(RULES, FITS, 2.375)[0]["mean"] == pytest.approx((10.37 + 10.17 + 9.92) / 3)
+    m2718 = ev.single_fit_mean(RULES, FITS, 2.718)[0]
+    assert m2718["mean"] == pytest.approx((8.95 + 8.92) / 2) and (m2718["n"], m2718["held"]) == (2, 1)
+    m3147 = ev.single_fit_mean(RULES, FITS, 3.147)[0]
+    assert m3147["mean"] == pytest.approx((8.72 + 8.41 + 8.19) / 3) and (m3147["n"], m3147["held"]) == (3, 1)
+    got, why = ev.single_fit_mean(RULES, FITS, 1.832)
+    assert got is None and "1 fitted single fit(s)" in why                # one fitted single fit only (11.29)
+    # Mach 1.077 and 1.293 have two fitted single fits each, but no single-fit reference is defined for them: the reason is a physical one
+    for mach in (1.077, 1.293):
+        got, why = ev.single_fit_mean(RULES, FITS, mach)
+        assert got is None and why == "no mean: " + RULES["single_fits"]["not_defined_reasons"][f"{mach:g}"]
+    assert "group Mach number 1.077 is held up by the held-fixed shot at M 1.116" in ev.single_fit_mean(RULES, FITS, 1.077)[1]
+    assert "span M 1.254 to 1.332 with CNa 18.81 and 16.29, a 14 % spread" in ev.single_fit_mean(RULES, FITS, 1.293)[1]
+    # a group that is neither listed nor given a reason gets the plain statement
+    bare = {"single_fits": dict(RULES["single_fits"], not_defined_reasons={"x": "y"})}
+    assert ev.single_fit_mean(bare, FITS, 1.293)[1] == "no mean: no single-fit reference is defined for this group (info_rules.json)"
+    wide = {"single_fits": dict(RULES["single_fits"], group_machs=[1.077])}
+    assert ev.single_fit_mean(wide, FITS, 1.077)[0]["mean"] == pytest.approx((18.73 + 18.02) / 2)    # 18.50 is held: not in the mean
+
+
+def test_a_dev_group_without_a_defined_single_fit_reference_prints_n_a(tmp_path, capsys):
+    out = tmp_path / "eval.csv"
+    assert run_cli(cubic_table(tmp_path / "t"), "--out", out) == 0
+    shown = capsys.readouterr().out
+    cna = {r["mach"]: r for r in csv.DictReader(l for l in open(out) if not l.startswith("#")) if r["coefficient"] == "CNa"}
+    assert cna["1.293"]["info_single_mean"] == "" and "the two fitted single fits span M 1.254 to 1.332" in cna["1.293"]["info_notes"]
+    assert cna["2.375"]["info_single_mean"] != "" and cna["3.734"]["info_single_mean"] != ""
+    assert "Mach 1.293: no mean: the two fitted single fits span M 1.254 to 1.332 with CNa 18.81 and 16.29, a 14 % spread" in shown
+    assert "defined for the groups 2.375, 2.718, 3.147, 3.734, 4.3" in shown and "defined for the groups 2.375, 2.718, 3.147, 3.734, 4.3" in out.read_text()
+
+
+def test_cna_against_the_single_fit_mean_by_hand(tmp_path):
+    t = cubic_table(tmp_path)
+    rows, info = info_for(ev.AeroTableSource(t, P), [2.375])
+    s = info[(2.375, "CNa")].single
+    mean = (10.37 + 10.17 + 9.92) / 3
+    model = 9.5 - 60 * math.radians(1.0) ** 2              # CN / alpha at alpha_eff = 1 deg of the exact cubic
+    assert s["mean"] == pytest.approx(mean) and s["n"] == 3 and s["mach"] == pytest.approx((2.348 + 2.364 + 2.414) / 3)
+    assert s["error_pct"] == pytest.approx(100 * (model - mean) / mean)
+    assert by_key(rows)[(2.375, "CNa")].model == pytest.approx(model, abs=1e-12)
+    assert info[(2.375, "Cma")].single is None and info[(2.375, "xcp")].single is None
+
+
+def test_amplitude_dependence_by_hand(tmp_path):
+    t = cubic_table(tmp_path, machs=[2.375, 3.734])
+    rows, info = info_for(ev.AeroTableSource(t, P), [2.375, 3.734])
+    rad = math.radians
+    for mach, ae in ((2.375, 1.0), (3.734, 3.178)):
+        g = P["_groups"][mach]["measured"]
+        for q, a, b in (("CNa", 9.5, -60.0), ("Cma", -20.0, 100.0)):
+            ref = lambda alpha: g["CNa"]["value"] if q == "CNa" else g["Cma"]["value"] + g["Cma3"]["value"] * math.sin(rad(alpha)) ** 2   # noqa: E731
+            amp = info[(mach, q)].amp
+            expect = {"a0": 0.0, "lo": 0.7 * ae, "hi": 1.4 * ae}
+            for label, alpha in expect.items():
+                if alpha > 4.0:
+                    assert label not in amp and label == "hi" and mach == 3.734          # 1.4 x 3.178 = 4.449 deg is above the largest computed angle
+                    continue
+                value = a + b * rad(alpha) ** 2                                         # the secant of the exact cubic; the tangent at alpha = 0
+                assert amp[label][0] == pytest.approx(value, abs=1e-10)
+                assert amp[label][1] == pytest.approx(100 * (value - ref(alpha)) / abs(ref(alpha)), abs=1e-9)
+            # the primary value is the same cubic at alpha_eff
+            assert by_key(rows)[(mach, q)].model == pytest.approx(a + b * rad(ae) ** 2, abs=1e-10)
+    assert any("not extrapolated" in n for n in info[(3.734, "CNa")].notes) and not info[(2.375, "CNa")].notes
+    # where Cma3 is fitted the tangent is compared with the printed Cma (-9.533), not with Cma + Cma3 sin^2(alpha_eff)
+    assert info[(3.734, "Cma")].amp["a0"][1] == pytest.approx(100 * (-20.0 + 9.533) / 9.533, abs=1e-9)
+
+
+def test_one_computed_angle_gives_no_amplitude_dependence(tmp_path):
+    rows, info = info_for(ev.AeroTableSource(cubic_table(tmp_path, machs=[2.375], alphas=(2.0,)), P), [2.375])
+    assert info[(2.375, "CNa")].amp == {} and any("fewer than two computed angles" in n for n in info[(2.375, "CNa")].notes)
+    assert info[(2.375, "xcp")].xcp_u is not None                   # the measured xcp uncertainty does not need the model
+
+
+def test_amplitude_band_is_not_extrapolated_beyond_the_largest_computed_angle(tmp_path):
+    # angles up to 1.2 deg only: alpha_eff = 1.0 gives 1.4 deg and 0.7 deg; the largest computed angle is 1.2 deg
+    rows, info = info_for(ev.AeroTableSource(cubic_table(tmp_path, machs=[2.375], alphas=(0.5, 1.2)), P), [2.375])
+    amp = info[(2.375, "CNa")].amp
+    assert set(amp) == {"a0", "lo"} and amp["lo"][0] == pytest.approx(9.5 - 60 * math.radians(0.7) ** 2, abs=1e-8)
+
+
+def test_xcp_uncertainty_worst_case_bound():
+    a, b, pa, pb = 18.27, -50.968, 3.0, 2.0
+    ua, ub = abs(a) * pa / 100, abs(b) * pb / 100
+    indep, worst = ev.xcp_uncertainty(a, b, pa, pb)
+
+    def u2(cov):
+        return ub**2 / a**2 + b**2 * ua**2 / a**4 - 2 * b / a**3 * cov
+
+    assert indep == pytest.approx(math.sqrt(u2(0.0)), rel=1e-14)
+    assert worst == pytest.approx(ub / abs(a) + abs(b) * ua / a**2, rel=1e-14)
+    # the bound is the maximum of u_x over the covariances |Cov| <= u_A u_B, reached at the extreme correlation
+    scan = [math.sqrt(u2(c)) for c in np.linspace(-ua * ub, ua * ub, 2001)]
+    assert max(scan) == pytest.approx(worst, rel=1e-12) and min(scan) < indep < worst
+    # A positive, B negative: the covariance that raises u_x is positive
+    assert math.sqrt(u2(ua * ub)) == pytest.approx(worst, rel=1e-12)
+    # without a probable error of Cma there is no covariance term
+    i0, w0 = ev.xcp_uncertainty(a, b, pa, 0.0)
+    assert i0 == pytest.approx(w0) == pytest.approx(abs(b) * ua / a**2)
+    assert ev.xcp_uncertainty(a, b, 0.0, 0.0) == (0.0, 0.0)
+
+
+def test_xcp_uncertainty_columns_tie_to_the_primary_probable_error(tmp_path):
+    rows, info = info_for(ev.AeroTableSource(exact_table(tmp_path, machs=ALL), P), ALL)
+    by = by_key(rows)
+    for m in ALL:
+        r, u = by[(m, "xcp")], info[(m, "xcp")].xcp_u
+        arm = abs(r.measured - 5.50)
+        assert u[2] == pytest.approx(arm) and arm == pytest.approx(abs(measured(m)["Cma"] / measured(m)["CNa"]))
+        assert 100 * u[0] / abs(r.measured) == pytest.approx(r.pe_pct, rel=1e-12)           # the independent value is the primary propagated PE
+        assert u[1] >= u[0] - 1e-15 and u[3] >= u[1] - 1e-15                                  # worst case >= independent; 0 -> 0.5 % raises it
+    # printed 0 for Cma: no covariance term at the printed level, so the worst case equals the independent value
+    assert info[(2.375, "xcp")].xcp_u[0] == pytest.approx(info[(2.375, "xcp")].xcp_u[1], rel=1e-14)
+    # M 2.375: CNa 10.52 (PE 2 %), Cma -18.904: arm 1.7969 cal; u = |B| u_A / A^2 = 18.904 x 0.2104 / 10.52^2 = 0.035940 cal = 2 % of the arm
+    u = info[(2.375, "xcp")].xcp_u
+    assert u[0] == pytest.approx(18.904 * 0.2104 / 10.52**2, rel=1e-12) and 100 * u[0] / u[2] == pytest.approx(2.0, rel=1e-12)
+    # with the printed 0 of Cma taken as 0.5 %: u_B = 0.09452, worst = u_B / A + |B| u_A / A^2
+    assert u[3] == pytest.approx(0.09452 / 10.52 + 18.904 * 0.2104 / 10.52**2, rel=1e-12)
+
+
+def test_acceptance_status_rule():
+    st = ev.acceptance_status
+    assert st(0.2, 1.0, 0.3, 0.2, True)[0] == "pass"                            # 0.2 + hypot(0.3, 0.2) = 0.56 <= 1, U = 0.36 <= 0.5
+    assert st(0.8, 1.0, 0.3, 0.2, True)[0] == "fail"                            # 0.8 + 0.36 > 1
+    assert st(-0.8, 1.0, 0.3, 0.2, True)[0] == "fail" and st(-0.2, 1.0, 0.3, 0.2, True)[0] == "pass"
+    assert st(0.5, 1.0, 0.5, 0.0, True)[0] == "pass"                            # U = 0.5 is allowed, 0.5 + 0.5 = 1 is allowed
+    assert st(0.0, 1.0, 0.5, 0.01, True)[0] == "not_demonstrated"               # U just above 0.5
+    assert st(0.0, 1.0, 0.6, 0.0, True)[0] == "not_demonstrated"                # too large a measurement uncertainty
+    assert st(0.0, 1.0, 0.1, 0.6, True)[0] == "not_demonstrated"                # too large a numerical uncertainty
+    # an unknown uncertainty gives not_demonstrated even for a huge error and for a tiny one
+    for err in (0.0, 20.0):
+        assert st(err, 1.0, None, 0.1, True)[0] == "not_demonstrated" and "no probable error" in st(err, 1.0, None, 0.1, True)[1]
+        assert st(err, 1.0, 0.1, None, True)[0] == "not_demonstrated" and "no numerical uncertainty" in st(err, 1.0, 0.1, None, True)[1]
+    assert st(0.0, 1.0, 0.1, 0.1, False)[0] == "not_demonstrated" and "unconverged" in st(0.0, 1.0, 0.1, 0.1, False)[1]
+    assert st(None, 1.0, 0.1, 0.1, False)[0] == "not_demonstrated"              # no model value, no error
+    # xcp: the same rule in cal, tolerance 0.01 |xcp| = 0.0829 cal at Mach 1.293, U at most 0.04145
+    assert st(0.03, 0.0829, 0.02, 0.01, True, unit=" cal")[0] == "pass"
+    assert st(0.07, 0.0829, 0.02, 0.01, True, unit=" cal")[0] == "fail"
+    assert st(0.0, 0.0829, 0.05, 0.0, True, unit=" cal")[0] == "not_demonstrated"
+
+
+def test_no_status_is_pass_without_a_numerical_uncertainty(tmp_path):
+    rows, info = info_for(ev.AeroTableSource(exact_table(tmp_path, machs=ALL), P), ALL)
+    assert {i.status for i in info.values()} == {"not_demonstrated"} and len(info) == 4 * len(ALL)
+    # the printed measurement uncertainty alone is too large at every group: CNa 1-4 % (x 2.9652), a printed 0 as 0.5 % (x 2.9652 = 1.48 %)
+    assert "U 1.48 % > 0.5 %" in info[(1.293, "Cma")].reason and "no numerical uncertainty" in info[(1.293, "Cma")].reason
+    assert "no probable error" in info[(2.375, "CX0")].reason and "no probable error" not in info[(1.293, "CX0")].reason
+    assert "U 2.97 % > 0.5 %" in info[(3.734, "CNa")].reason            # 2.9652 x 1 %
+    assert "cal >" in info[(1.293, "xcp")].reason and "0.0414 cal" in info[(1.293, "xcp")].reason         # limit = 0.5 x 0.01 x 8.2897
+
+
+def test_pass_and_fail_are_reachable_with_small_uncertainties_and_a_numerical_one(tmp_path, monkeypatch):
+    def small_pe(p):
+        for g in p["groups"]:
+            for q in ("CNa", "Cma", "CX0"):
+                if g["measured"][q]["pe_pct"] is not None:
+                    g["measured"][q]["pe_pct"] = 0.1
+
+    P2 = edited_protocol(tmp_path, monkeypatch, small_pe)
+    numerical = {(m, q): 0.2 for m in DEV for q in ("CNa", "Cma", "CX0")} | {(m, "xcp"): 0.01 for m in DEV}
+    rows, info = info_for(ev.AeroTableSource(exact_table(tmp_path / "exact", machs=DEV), P2), DEV, P2, numerical)
+    for m in DEV:
+        for q in ("CNa", "Cma", "CX0", "xcp"):
+            want = "not_demonstrated" if (q == "CX0" and m == 2.375) else "pass"            # CX0 of 2.375 has no probable error
+            assert info[(m, q)].status == want, (m, q, info[(m, q)].reason)
+    # U = hypot(2.9652 x 0.1, 0.2) = 0.358 %, |e| 0 + 0.358 <= 1: the reason says so
+    assert info[(1.293, "CNa")].reason.startswith("|e| ") and info[(1.293, "CNa")].reason.endswith(" % + U 0.358 % <= 1 %")
+    # a model 0.7 % high in CNa fails with this U (0.7 + 0.358 > 1) and passes without a numerical part (0.7 + 0.2965 <= 1)
+    off = write_table(tmp_path / "off", DEV, (1.0, 2.0, 3.0, 4.0), lambda m, a: 1.007 * measured(m)["CNa"] * a, lambda m, a: measured(m)["Cma"] * a,
+                      lambda m: measured(m)["CX0"])
+    rows, info = info_for(ev.AeroTableSource(off, P2), DEV, P2, numerical)
+    assert info[(1.293, "CNa")].status == "fail" and info[(1.293, "Cma")].status == "pass"
+    rows, info = info_for(ev.AeroTableSource(off, P2), DEV, P2, {k: 0.0 for k in numerical})
+    assert info[(1.293, "CNa")].status == "pass"
+
+
+def test_a_case_that_is_not_converged_is_not_demonstrated_in_the_information_columns(tmp_path):
+    src = ev.open_source(fixture_run(tmp_path, "raw"), P, NO_OPTIONS)
+    rows, info = info_for(src, [2.375, 3.734])
+    assert info[(3.734, "CNa")].status == "not_demonstrated" and "unconverged required case" in info[(3.734, "CNa")].reason
+    assert "not_converged" in info[(3.734, "CNa")].notes and "not_converged" not in info[(2.375, "CNa")].notes
+    assert "unconverged required case" not in info[(2.375, "CNa")].reason
+
+
+def test_information_numbers_of_the_mirror_run(tmp_path):
+    """The numbers of the information block of the fixture run (M 2.375 and 3.734 of the frozen RANS setting, mirror mode)."""
+    rows, info = info_for(ev.open_source(fixture_run(tmp_path, "raw"), P, NO_OPTIONS), [2.375, 3.734])
+    c = info[(2.375, "CNa")]
+    assert c.amp["a0"][1] == pytest.approx(-9.07, abs=0.005) and c.single["mean"] == pytest.approx(10.1533, abs=5e-5)
+    assert c.single["error_pct"] == pytest.approx(-5.68, abs=0.005) and c.amp["hi"][1] == pytest.approx(-8.87, abs=0.005)
+    m = info[(3.734, "Cma")]
+    assert m.amp["a0"][1] == pytest.approx(8.67, abs=0.005) and by_key(rows)[(3.734, "Cma")].error_pct == pytest.approx(9.52, abs=0.005)
+    assert m.amp["a0"][1] - by_key(rows)[(3.734, "Cma")].error_pct == pytest.approx(-0.85, abs=0.005)       # tangent to tangent against the secant comparison
+    assert "hi" not in m.amp and info[(3.734, "CNa")].single["mean"] == pytest.approx(8.1667, abs=5e-5)
+
+
+def test_primary_rows_do_not_change_when_the_information_is_computed(tmp_path):
+    import copy
+
+    src = ev.open_source(fixture_run(tmp_path, "raw"), P, NO_OPTIONS)
+    node_of = ev.match_machs(P, src)
+    rows = ev.evaluate_groups(P, src, [2.375, 3.734], node_of)
+    before = copy.deepcopy(rows)
+    ev.information_pass(P, RULES, FITS, src, [2.375, 3.734], node_of, rows)
+    assert rows == before
+    # the same protocol rows without any information code in the way
+    ev.write_csv(tmp_path / "plain.csv", "# t", rows)
+    assert primary_lines(tmp_path / "plain.csv") == PINNED
+
+
+def test_command_line_with_and_without_information_has_the_same_protocol_output(tmp_path, capsys):
+    run = fixture_run(tmp_path, "raw")
+    with_info, without = tmp_path / "with.csv", tmp_path / "without.csv"
+    assert run_cli(run, "--out", with_info) == 0
+    out_with = capsys.readouterr().out
+    assert run_cli(run, "--out", without, "--no-info") == 0
+    out_without = capsys.readouterr().out
+    assert primary_lines(with_info) == primary_lines(without)
+    assert [ln for ln in primary_lines(without) if ln.startswith(("2.375,", "3.734,"))] == PINNED
+    # the text of the protocol comes first and unchanged; the information block follows it
+    head, _, block = out_with.partition("\ninformation (")
+    assert head.rstrip("\n") == out_without.rstrip("\n") and block
+    assert "information (" not in out_without and not any(c.startswith("info_") for c in next(csv.reader(l for l in open(without) if not l.startswith("#"))))
+    # the count of the protocol is the same line in both
+    assert [ln for ln in out_with.splitlines() if "compared points within" in ln] == [ln for ln in out_without.splitlines() if "compared points within" in ln]
+    # the CSV: protocol columns first, the information columns after them
+    header = next(csv.reader(l for l in open(with_info) if not l.startswith("#")))
+    assert header == ev.COLUMNS + ev.INFO_COLUMNS
+    lines = with_info.read_text().splitlines()
+    assert lines[0].startswith("# Basic Finner evaluation") and lines[1].startswith("# information columns (info_*)")
+    cna = next(r for r in csv.DictReader(l for l in open(with_info) if not l.startswith("#")) if r["mach"] == "2.375" and r["coefficient"] == "CNa")
+    assert (cna["info_single_n"], cna["info_single_mach"], cna["info_status"]) == ("3", "2.3753", "not_demonstrated")
+    assert float(cna["info_a0_err_pct"]) == pytest.approx(-9.07, abs=0.005) and float(cna["info_single_mean"]) == pytest.approx(10.1533, abs=5e-5)
+
+
+def test_information_is_labelled_as_read_after_the_measurement_was_opened(tmp_path, capsys):
+    out = tmp_path / "eval.csv"
+    assert run_cli(fixture_run(tmp_path, "raw"), "--out", out) == 0
+    shown = capsys.readouterr().out
+    comment = out.read_text().splitlines()[1]
+    for text in (comment, shown):
+        assert "read after the measurement was opened" in text and "not part of protocol 1.1.0" in text
+        assert "never used for" in text and "2.9652" in text and "50 %" in text
+        assert "reach 4 deg" in text and "extrapolated" in text
+    assert "no status is pass" in comment and "worst-case" in comment and "single_fits.csv sha256" in comment
+    assert hashlib.sha256((ev.HERE / "single_fits.csv").read_bytes()).hexdigest() in comment
+    assert hashlib.sha256(ev.INFO_RULES.read_bytes()).hexdigest() in comment
+    for block in ("amplitude dependence", "CNa against the mean of the fitted single-shot values", "xcp uncertainty of the measured value",
+                  "prospective acceptance"):
+        assert block in shown
+    assert shown.rstrip().splitlines()[-1].split()[1] in ("CNa", "Cma", "xcp", "CX0")        # the status table ends the output
+
+
+def test_information_columns_of_sealed_rows_are_empty_and_held_out_numbers_do_not_leak(tmp_path, capsys):
+    t = cubic_table(tmp_path / "t", machs=ALL)
+    out = tmp_path / "eval.csv"
+    assert run_cli(t, "--out", out) == 0
+    shown = capsys.readouterr().out
+    rows = list(csv.DictReader(l for l in open(out) if not l.startswith("#")))
+    for r in rows:
+        if float(r["mach"]) in HELD:
+            assert r["flags"] == "sealed" and all(r[c] == "" for c in ev.INFO_COLUMNS)
+        elif r["coefficient"] in ("CNa", "Cma", "xcp", "CX0"):
+            assert r["info_status"] != ""
+    # the single-fit means of the held-out groups (18.375, 11.29, 8.935, 8.44, 7.705) and their Mach numbers appear nowhere
+    tokens = set(re.split(r"[\s,()]+", out.read_text() + " " + shown))
+    for leak in ("18.375", "8.935", "8.44", "7.705", "3.207", "2.702", "1.057"):
+        assert leak not in tokens, leak
+    assert not any(line.startswith(("1.077 ", "1.832 ", "2.718 ", "3.147 ", "4.3 ")) for line in shown.split("information (")[1].splitlines())
+    # unsealed, the information appears for every group
+    assert run_cli(t, "--out", out, "--unseal-held-out", "--reason", "information test") == 0
+    rows = list(csv.DictReader(l for l in open(out) if not l.startswith("#")))
+    assert {float(r["mach"]) for r in rows if r["info_status"]} == set(ALL)
+
+
+def test_the_reasons_for_the_groups_without_a_single_fit_reference_are_the_data():
+    """The numbers quoted in the reasons are those of single_fits.csv: the Mach numbers and CNa of the fitted shots, the spread, the held shot."""
+    reasons = RULES["single_fits"]["not_defined_reasons"]
+    assert set(reasons) == {"1.077", "1.293"} and not set(reasons) & {f"{m:g}" for m in RULES["single_fits"]["group_machs"]}
+    for mach in (1.077, 1.293):
+        shots = FITS[mach]
+        fitted, held = [x for x in shots if not x["held"]], [x for x in shots if x["held"]]
+        assert len(fitted) == 2          # two fitted shots, so the minimum of fitted shots is not what keeps the mean out
+        text = reasons[f"{mach:g}"]
+        lo, hi = min(x["mach"] for x in fitted), max(x["mach"] for x in fitted)
+        if mach == 1.293:
+            cna = sorted(x["cna"] for x in fitted)
+            assert f"span M {lo:g} to {hi:g} with CNa {cna[1]:g} and {cna[0]:g}" in text
+            assert round(100 * (cna[1] - cna[0]) / (sum(cna) / 2)) == 14 and "14 % spread" in text
+        else:
+            assert (lo, hi) == (1.056, 1.058) and len(held) == 1 and held[0]["mach"] == 1.116
+            assert f"M {lo:g} and {hi:g}" in text and f"held-fixed shot at M {held[0]['mach']:g}" in text and f"group Mach number {mach:g}" in text
+
+
+def test_the_information_rules_are_validated_and_refused_with_the_key_named(tmp_path):
+    good = json.load(open(ev.INFO_RULES))
+
+    def written(mutate, name="r.json"):
+        r = json.loads(json.dumps(good))
+        mutate(r)
+        f = tmp_path / name
+        f.write_text(json.dumps(r))
+        return f
+
+    assert ev.load_info_rules(written(lambda r: None)) == good
+    cases = [
+        (lambda r: r["status"].pop("pe_expansion_factor"), "status.pe_expansion_factor is missing"),
+        (lambda r: r.pop("amplitude"), "section 'amplitude' is missing"),
+        (lambda r: r["amplitude"].update(hi_factor="1.4"), "amplitude.hi_factor: a positive number is needed"),
+        (lambda r: r["status"].update(tolerance_pct=0), "status.tolerance_pct: a positive number is needed"),
+        (lambda r: r["single_fits"].update(min_fitted_shots=0), "single_fits.min_fitted_shots: an integer of at least 1 is needed"),
+        (lambda r: r["single_fits"].update(group_machs=[]), "single_fits.group_machs: a non-empty list of numbers is needed"),
+        (lambda r: r["single_fits"].pop("not_defined_reasons"), "single_fits.not_defined_reasons is missing"),
+        (lambda r: r["status"].update(xcp_propagation="independent"), "only worst_case is implemented"),
+    ]
+    for mutate, message in cases:
+        with pytest.raises(ev.Refused) as e:
+            ev.load_info_rules(written(mutate))
+        assert message in str(e.value) and "are not usable" in str(e.value), message
+    broken = tmp_path / "broken.json"
+    broken.write_text("{")
+    for bad in (broken, tmp_path / "missing.json"):
+        with pytest.raises(ev.Refused, match="cannot read the information rules"):
+            ev.load_info_rules(bad)
+    top = tmp_path / "list.json"
+    top.write_text("[]")
+    with pytest.raises(ev.Refused, match="the top level is not an object"):
+        ev.load_info_rules(top)
+
+
+def test_a_malformed_single_fits_file_is_refused_not_a_traceback(tmp_path):
+    text = (ev.HERE / "single_fits.csv").read_text()
+    for name, content in (("no_column.csv", text.replace("cna,", "CNA,", 1)), ("not_a_number.csv", text.replace("18.73", "x18.73"))):
+        f = tmp_path / name
+        f.write_text(content)
+        with pytest.raises(ev.Refused, match="are not usable"):
+            ev.load_single_fits(P, RULES, f)
+    with pytest.raises(ev.Refused, match="cannot read the single fits"):
+        ev.load_single_fits(P, RULES, tmp_path / "missing.csv")
+
+
+# ---- the information pass cannot take the protocol output with it; the order of the unseal log ---------------------------
+
+
+def failed_information_run(tmp_path, capsys):
+    """Runs the raw fixture with the information pass broken by the caller and returns (the failure text, the CSV comment line, the CSV path);
+    the protocol part of the text and the CSV is checked to be that of a run with --no-info."""
+    out = tmp_path / "eval.csv"
+    assert run_cli(fixture_run(tmp_path, "raw"), "--out", out) == 0                  # the exit code is that of the protocol
+    stdout = capsys.readouterr().out
+    reference = tmp_path / "ref.csv"
+    assert run_cli(tmp_path / "raw" / "cfd_cases.csv", "--out", reference, "--no-info") == 0
+    ref_out = capsys.readouterr().out
+    assert primary_lines(out) == primary_lines(reference)
+    assert [ln for ln in primary_lines(out) if ln.startswith(("2.375,", "3.734,"))] == PINNED
+    head, _, failure = stdout.partition("\n\ninformation pass failed: ")
+    assert head.rstrip("\n") == ref_out.rstrip("\n") and "information (" not in stdout
+    lines = out.read_text().splitlines()
+    assert next(csv.reader(l for l in open(out) if not l.startswith("#"))) == ev.COLUMNS            # no information columns
+    return failure.strip(), lines[1], out
+
+
+def test_a_bad_information_rules_file_leaves_the_protocol_output_and_reports_the_failure(tmp_path, capsys, monkeypatch):
+    bad = tmp_path / "info_rules.json"
+    r = json.load(open(ev.INFO_RULES))
+    r["status"].pop("pe_expansion_factor")
+    bad.write_text(json.dumps(r))
+    monkeypatch.setattr(ev, "INFO_RULES", bad)
+    failure, comment, _ = failed_information_run(tmp_path, capsys)
+    assert "status.pe_expansion_factor is missing" in failure and comment == "# information pass failed: " + failure
+
+
+def test_an_error_inside_the_information_pass_leaves_the_protocol_output_and_reports_it(tmp_path, capsys, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ev, "information_pass", boom)
+    failure, comment, _ = failed_information_run(tmp_path, capsys)
+    assert failure == "RuntimeError: boom" and comment == "# information pass failed: RuntimeError: boom"
+
+
+def test_a_missing_rules_file_is_a_reported_failure_not_a_refusal(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(ev, "INFO_RULES", tmp_path / "nowhere" / "info_rules.json")
+    failure, _, _ = failed_information_run(tmp_path, capsys)
+    assert "cannot read the information rules" in failure
+
+
+def test_the_protocol_refusals_are_unchanged_by_the_information_pass(tmp_path, capsys):
+    machs = [1.08, 1.29, 1.83, 2.38, 2.72, 3.15, 3.73, 4.30]
+    t = write_table(tmp_path / "t", machs, (2.0, 4.0), lambda m, a: 7.0 * a, lambda m, a: -11.0 * a, lambda m: 0.4)
+    assert run_cli(t, "--quiet") == 2 and "refused:" in capsys.readouterr().err
+
+
+def test_the_unseal_line_is_written_after_the_output_is_computed_and_before_it_leaves_the_process(tmp_path, capsys, monkeypatch, log):
+    out = tmp_path / "eval.csv"
+    seen = {}
+    real = ev.log_unseal
+
+    def spy(*args, **kwargs):
+        seen["out_exists"], seen["printed"] = out.exists(), capsys.readouterr().out
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ev, "log_unseal", spy)
+    t = write_table(tmp_path / "t", ALL, (2.0, 4.0), lambda m, a: 7.0 * a, lambda m, a: -11.0 * a, lambda m: 0.4)
+    assert run_cli(t, "--out", out, "--unseal-held-out", "--reason", "order test") == 0
+    assert seen == {"out_exists": False, "printed": ""}                  # nothing held-out was written or printed before the line
+    assert out.exists() and len(read_out(log)) == 1 and "UNSEALED" in capsys.readouterr().out
+
+
+def test_a_failed_computation_or_an_unusable_output_path_spends_no_unseal(tmp_path, monkeypatch, log):
+    t = write_table(tmp_path / "t", ALL, (2.0, 4.0), lambda m, a: 7.0 * a, lambda m, a: -11.0 * a, lambda m: 0.4)
+    assert run_cli(t, "--out", tmp_path / "no" / "such" / "dir" / "eval.csv", "--unseal-held-out", "--reason", "x") == 2
+    assert not log.exists()
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("the computation failed")
+
+    monkeypatch.setattr(ev, "evaluate_groups", boom)
+    with pytest.raises(RuntimeError):
+        run_cli(t, "--quiet", "--unseal-held-out", "--reason", "x")
+    assert not log.exists()
+
+
+def test_a_failure_of_the_information_pass_still_logs_the_unseal_and_prints_the_protocol(tmp_path, capsys, monkeypatch, log):
+    def boom(*args, **kwargs):
+        raise ValueError("bad")
+
+    monkeypatch.setattr(ev, "information_pass", boom)
+    t = write_table(tmp_path / "t", ALL, (2.0, 4.0), lambda m, a: 7.0 * a, lambda m, a: -11.0 * a, lambda m: 0.4)
+    assert run_cli(t, "--unseal-held-out", "--reason", "info failure") == 0
+    shown = capsys.readouterr().out
+    assert len(read_out(log)) == 1 and "information pass failed: ValueError: bad" in shown and "UNSEALED" in shown
+
+
+def test_the_header_states_the_coverage_of_the_expansion_factor_and_the_printed_value_rule(tmp_path, capsys):
+    out = tmp_path / "eval.csv"
+    assert run_cli(fixture_run(tmp_path, "raw"), "--out", out) == 0
+    shown = capsys.readouterr().out
+    comment = out.read_text().splitlines()[1]
+    for text in (comment, shown):
+        assert "does not define its probable error" in text and "half-width of the 50 % interval" in text
+        assert "2.9652 = 2 / 0.6745" in text and "95.45 % coverage for a normal distribution" in text
+        assert "a printed 1 enters as 1 % although it stands for 0.5 to 1.5 %, so only the printed 0 is a bound" in " ".join(text.split())
+        flat = " ".join(text.split()).lower()
+        assert "upper bound 0.5 %" in flat and "no input form of the evaluator carries" in flat and "today" not in flat

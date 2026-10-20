@@ -452,12 +452,15 @@ fn the_tip_faces_of_the_basic_finner_are_its_four_flat_tip_faces_at_any_scale_an
     // flange faces of the rail buttons (facing radially outward too, at 56 mm), nor the lug.
     let (raw, g) = sample_stl();
     let opt = CfdOptions { model: FlowModel::Rans, base_treatment: None, ..step_options() };
-    match tip_selection(&opt, &g, &raw, &dir.join("sample")) {
-        cfd::tip_edges::Selection::Faces(f) => {
-            assert_eq!(f.len(), 4, "{f:?}");
-            assert!(f.iter().all(|f| (f.point[1].hypot(f.point[2]) - 0.15).abs() < 1e-3 && f.width < 0.003), "{f:?}");
+    // The fixture and its symmetric copy without the lug and the buttons have the same lens caps.
+    for (name, file) in [("sample", examples().join("sample_rocket.step")), ("symmetric", symmetric_step(&dir.join("cad")))] {
+        match tip_selection(&CfdOptions { step_file: file, ..opt.clone() }, &g, &raw, &dir.join(name)) {
+            cfd::tip_edges::Selection::Faces(f) => {
+                assert_eq!(f.len(), 4, "{name}: {f:?}");
+                assert!(f.iter().all(|f| (f.point[1].hypot(f.point[2]) - 0.15).abs() < 1e-3 && f.width < 0.003), "{name}: {f:?}");
+            }
+            s => panic!("{name}: {s:?}"),
         }
-        s => panic!("{s:?}"),
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,0 +1,46 @@
+{
+ "alpha_mode": "mirror",
+ "table_kind": "general",
+ "diagnostics": [
+  {
+   "mach": 2.375,
+   "cna_pitch": 9.576271046032389,
+   "xcp_pitch": 0.22080647045349094,
+   "cna_yaw": null,
+   "xcp_yaw": null
+  },
+  {
+   "mach": 3.734,
+   "cna_pitch": 7.548500271956787,
+   "xcp_pitch": 0.1997532763313483,
+   "cna_yaw": null,
+   "xcp_yaw": null
+  }
+ ],
+ "axial_breakdown": [
+  {
+   "mach": 2.375,
+   "alpha_deg": 0.0,
+   "cfd_wall_ca": 0.2399096404,
+   "cfd_base_ca": 0.2619950463,
+   "barrowman_friction": 0.08860037084124975,
+   "barrowman_base": 0.1052245141955647,
+   "roughness_increment": 0.0,
+   "fin_edge_increment": 0.0,
+   "fin_te_base_increment": 0.04293645452041695,
+   "base_from_cfd": false
+  },
+  {
+   "mach": 3.734,
+   "alpha_deg": 0.0,
+   "cfd_wall_ca": 0.1917657428222499,
+   "cfd_base_ca": 0.11986065811075004,
+   "barrowman_friction": 0.06132076634631824,
+   "barrowman_base": 0.06692775072695933,
+   "roughness_increment": 0.0,
+   "fin_edge_increment": 0.0,
+   "fin_te_base_increment": 0.027309608860736554,
+   "base_from_cfd": false
+  }
+ ]
+}

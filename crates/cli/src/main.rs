@@ -6,6 +6,8 @@ mod config;
 mod gci;
 mod kml;
 mod outfile;
+#[cfg(test)]
+mod rans_defaults_tests;
 mod report;
 mod report_svg;
 #[cfg(test)]
@@ -1162,14 +1164,15 @@ fn aero_inputs(cfg: &Config) -> Result<serde_json::Value> {
             if let Some(layout) = cfd::mesh::table_stamp(&cfg.aero.cfd) {
                 c.insert("rans_mesh_layout".into(), layout.into());
             }
-            // The limiter of the RANS second-order stage enters as the stamp of a limiter other than the RANS default (the key
-            // itself is not hashed): an unset key and a spelled-out default are the same table, and so are Euler tables
-            // whatever the key says.
+            // The limiter of the RANS second-order stage enters as the stamp of a limiter other than the Van Albada edge limiter of
+            // the first RANS cache keys (the key itself is not hashed): the limiter in effect decides, so an unset key and a
+            // spelled-out default are the same table, and so are Euler tables whatever the key says.
             c.remove("limiter");
             if let Some(limiter) = cfg.aero.cfd.table_limiter_stamp() {
                 c.insert("rans_limiter".into(), limiter.into());
             }
-            // The non-dimensional formulation of a RANS table is a field of its own; an unset key and `false` add nothing.
+            // The non-dimensional formulation of a RANS table is a field of its own, written when the formulation in effect is
+            // non-dimensional (the key unset, with Roe or HLLC, or `true`); SI units add nothing. The key itself is not hashed.
             c.remove("nondimensional");
             if cfg.aero.cfd.is_nondimensional() {
                 c.insert("rans_nondimensional".into(), true.into());
@@ -1264,7 +1267,7 @@ fn run_hash(cfg: &Config, kind: RunKind) -> String {
     if let Some(o) = v.as_object_mut() {
         o.remove("output");
         o.remove("resources");
-        // The limiter key is replaced by the stamp of a non-default limiter below, as in the cache key of the table.
+        // The limiter key is replaced by the stamp of the limiter in effect below, as in the cache key of the table.
         // The same holds for the formulation of the RANS cases.
         if let Some(c) = o.get_mut("aero").and_then(|a| a.get_mut("cfd")).and_then(|c| c.as_object_mut()) {
             c.remove("limiter");
@@ -3667,34 +3670,35 @@ mod tests {
         for machs in ["[1.8, 2.4]", "[1.8]"] {
             // RANS: the limiter in effect decides the key, the key `limiter` itself is not hashed.
             let unset = cfd_cfg("cfd", "rans", machs, "");
-            let edge = cfd_cfg("cfd", "rans", machs, "limiter = \"van_albada_edge\"");
             let venkat = cfd_cfg("cfd", "rans", machs, "limiter = \"venkatakrishnan\"");
-            for c in [&unset, &edge, &venkat] {
+            let edge = cfd_cfg("cfd", "rans", machs, "limiter = \"van_albada_edge\"");
+            for c in [&unset, &venkat, &edge] {
                 assert!(inputs(c).get("limiter").is_none(), "{machs}");
             }
-            // The default limiter adds nothing: unset and spelled out are one table, with the inputs of a configuration
-            // without any limiter notion.
-            assert!(inputs(&unset).get("rans_limiter").is_none() && inputs(&edge).get("rans_limiter").is_none(), "{machs}");
-            assert_eq!(inputs(&unset), inputs(&edge), "{machs}");
-            assert_eq!(both(&unset), both(&edge), "{machs}");
-            // Another limiter is another table, with the limiter in its inputs.
-            assert_eq!(inputs(&venkat).get("rans_limiter"), Some(&serde_json::json!("venkatakrishnan")), "{machs}");
-            let mut without = inputs(&venkat);
+            // The default limiter is the Venkatakrishnan limiter: unset and spelled out are one table, which carries the stamp.
+            assert_eq!(inputs(&unset).get("rans_limiter"), Some(&serde_json::json!("venkatakrishnan")), "{machs}");
+            assert_eq!(inputs(&unset), inputs(&venkat), "{machs}");
+            assert_eq!(both(&unset), both(&venkat), "{machs}");
+            // The Van Albada edge limiter, written out, is another table. It is the baseline of the stamp and adds nothing, so its
+            // inputs are those of the formulation alone.
+            assert!(inputs(&edge).get("rans_limiter").is_none(), "{machs}");
+            let mut without = inputs(&unset);
             without.as_object_mut().unwrap().remove("rans_limiter");
-            assert_eq!(without, inputs(&unset), "{machs}");
-            assert_ne!(source_hash(&unset).unwrap(), source_hash(&venkat).unwrap(), "{machs}");
-            assert_ne!(run_hash(&unset, RunKind::Flight), run_hash(&venkat, RunKind::Flight), "{machs}");
+            assert_eq!(without, inputs(&edge), "{machs}");
+            assert_ne!(source_hash(&unset).unwrap(), source_hash(&edge).unwrap(), "{machs}");
+            assert_ne!(run_hash(&unset, RunKind::Flight), run_hash(&edge, RunKind::Flight), "{machs}");
             // HLLC is another table (the scheme is in the options); its limiter follows the same rule.
             let hllc = cfd_cfg("cfd", "rans", machs, "scheme = \"hllc\"");
-            let hllc_edge = cfd_cfg("cfd", "rans", machs, "scheme = \"hllc\"\nlimiter = \"van_albada_edge\"");
             let hllc_venkat = cfd_cfg("cfd", "rans", machs, "scheme = \"hllc\"\nlimiter = \"venkatakrishnan\"");
-            assert!(inputs(&hllc).get("rans_limiter").is_none());
-            assert_eq!(both(&hllc), both(&hllc_edge), "{machs}");
-            assert_eq!(inputs(&hllc_venkat).get("rans_limiter"), Some(&serde_json::json!("venkatakrishnan")));
+            let hllc_edge = cfd_cfg("cfd", "rans", machs, "scheme = \"hllc\"\nlimiter = \"van_albada_edge\"");
+            assert_eq!(inputs(&hllc).get("rans_limiter"), Some(&serde_json::json!("venkatakrishnan")));
+            assert_eq!(both(&hllc), both(&hllc_venkat), "{machs}");
+            assert!(inputs(&hllc_edge).get("rans_limiter").is_none());
+            assert_ne!(source_hash(&hllc).unwrap(), source_hash(&hllc_edge).unwrap());
             assert_ne!(source_hash(&hllc).unwrap(), source_hash(&unset).unwrap());
-            assert_ne!(source_hash(&hllc).unwrap(), source_hash(&hllc_venkat).unwrap());
-            // JST has no limiter: nothing is added.
-            assert!(inputs(&cfd_cfg("cfd", "rans", machs, "scheme = \"jst\"")).get("rans_limiter").is_none());
+            // JST has no limiter: nothing is added, and the keys left out are a valid configuration.
+            let jst = cfd_cfg("cfd", "rans", machs, "scheme = \"jst\"");
+            assert!(inputs(&jst).get("rans_limiter").is_none() && inputs(&jst).get("rans_nondimensional").is_none());
             // Euler: an unset key, "venkatakrishnan" and either scheme add nothing, and the hashes do not see the key.
             let euler = cfd_cfg("cfd", "euler", machs, "");
             let euler_venkat = cfd_cfg("cfd", "euler", machs, "limiter = \"venkatakrishnan\"");
@@ -3728,53 +3732,102 @@ mod tests {
         let stamp = |c: &Config| inputs(c).get("rans_nondimensional").cloned();
         for machs in ["[1.8, 2.4]", "[1.8]"] {
             let unset = cfd_cfg("cfd", "rans", machs, "");
-            let off = cfd_cfg("cfd", "rans", machs, "nondimensional = false");
             let on = cfd_cfg("cfd", "rans", machs, "nondimensional = true");
-            // An unset key and `false` are one key and add no field; the raw key is never hashed.
-            assert_eq!(both(&unset), both(&off), "{machs}");
-            assert_eq!(inputs(&unset), inputs(&off), "{machs}");
-            for c in [&unset, &off, &on] {
+            let off = cfd_cfg("cfd", "rans", machs, "nondimensional = false");
+            // The RANS default is the non-dimensional formulation: an unset key and `true` are one key and add one field; the
+            // raw key is never hashed.
+            assert_eq!(both(&unset), both(&on), "{machs}");
+            assert_eq!(inputs(&unset), inputs(&on), "{machs}");
+            for c in [&unset, &on, &off] {
                 assert!(inputs(c).get("nondimensional").is_none(), "{machs}");
             }
-            assert_eq!(stamp(&unset), None);
-            assert_eq!(stamp(&off), None);
-            // `true` adds one field and changes every key.
+            assert_eq!(stamp(&unset), Some(serde_json::json!(true)), "{machs}");
             assert_eq!(stamp(&on), Some(serde_json::json!(true)), "{machs}");
-            let mut without = inputs(&on);
+            // `false` (SI units) adds nothing and changes every key.
+            assert_eq!(stamp(&off), None, "{machs}");
+            let mut without = inputs(&unset);
             without.as_object_mut().unwrap().remove("rans_nondimensional");
-            assert_eq!(without, inputs(&unset), "{machs}");
-            let (u, n) = (both(&unset), both(&on));
-            assert!(u.0 != n.0 && u.1 != n.1 && u.2 != n.2, "{machs}");
+            assert_eq!(without, inputs(&off), "{machs}");
+            let (u, f) = (both(&unset), both(&off));
+            assert!(u.0 != f.0 && u.1 != f.1 && u.2 != f.2, "{machs}");
             // It is independent of the discretisation keys: its own table in each combination.
             for extra in ["scheme = \"hllc\"", "limiter = \"venkatakrishnan\"", "limiter = \"van_albada_edge\""] {
-                let (a, b) = (cfd_cfg("cfd", "rans", machs, extra), cfd_cfg("cfd", "rans", machs, &format!("{extra}\nnondimensional = true")));
+                let (a, b) = (cfd_cfg("cfd", "rans", machs, extra), cfd_cfg("cfd", "rans", machs, &format!("{extra}\nnondimensional = false")));
                 assert_ne!(both(&a).0, both(&b).0, "{machs} {extra}");
-                assert_eq!(stamp(&a), None);
-                assert_eq!(stamp(&b), Some(serde_json::json!(true)));
-                let explicit_off = cfd_cfg("cfd", "rans", machs, &format!("{extra}\nnondimensional = false"));
-                assert!(!explicit_off.aero.cfd.nondimensional);
-                assert_eq!(both(&a), both(&explicit_off), "{machs} {extra}");
+                assert_eq!(stamp(&a), Some(serde_json::json!(true)));
+                assert_eq!(stamp(&b), None);
+                let explicit_on = cfd_cfg("cfd", "rans", machs, &format!("{extra}\nnondimensional = true"));
+                assert_eq!(explicit_on.aero.cfd.nondimensional, Some(true));
+                assert_eq!(both(&a), both(&explicit_on), "{machs} {extra}");
             }
         }
-        // Euler: the key is refused, so no table of an Euler run can carry it; the keys of Euler runs stay as they were.
-        let e = Config::from_value(
-            toml::from_str(&cfd_text("cfd", "euler", "[1.8, 2.4]", "nondimensional = true")).unwrap(),
-            Some(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples")),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(e.contains("[IY-C142]"), "{e}");
+        // JST: the key left out is a valid configuration in SI units, and the key `false` is the same table. An explicit `true` is
+        // an error (IY-C143), as for Euler (IY-C142).
+        let jst = cfd_cfg("cfd", "rans", "[1.8, 2.4]", "scheme = \"jst\"");
+        assert!(!jst.aero.cfd.is_nondimensional() && stamp(&jst).is_none());
+        assert_eq!(both(&jst), both(&cfd_cfg("cfd", "rans", "[1.8, 2.4]", "scheme = \"jst\"\nnondimensional = false")));
+        let load_err = |t: String| {
+            Config::from_value(toml::from_str(&t).unwrap(), Some(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples")))
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(load_err(cfd_text("cfd", "rans", "[1.8, 2.4]", "scheme = \"jst\"\nnondimensional = true")).contains("[IY-C143]"));
+        assert!(load_err(cfd_text("cfd", "euler", "[1.8, 2.4]", "nondimensional = true")).contains("[IY-C142]"));
+        // Euler: an explicit `true` is refused, so no table of an Euler run can carry it; the keys of Euler runs stay as they were,
+        // whatever the key says.
         let euler = cfd_cfg("cfd", "euler", "[1.8, 2.4]", "");
         assert_eq!(both(&euler), both(&cfd_cfg("cfd", "euler", "[1.8, 2.4]", "nondimensional = false")));
         assert!(stamp(&euler).is_none());
         // Barrowman and panel tables do not see the CFD block at all, whatever it says about the formulation.
         let plain = cfd_cfg("barrowman", "rans", "[1.8, 2.4]", "");
-        let keyed = cfd_cfg("barrowman", "rans", "[1.8, 2.4]", "nondimensional = true");
+        let keyed = cfd_cfg("barrowman", "rans", "[1.8, 2.4]", "nondimensional = false");
         assert_eq!(both(&plain), both(&keyed));
         assert!(aero_inputs(&plain).unwrap().get("cfd").is_none() && aero_inputs(&keyed).unwrap().get("cfd").is_none());
         let plain = cfd_cfg("panel", "euler", "[1.8]", "");
-        let keyed = cfd_cfg("panel", "euler", "[1.8]", "nondimensional = true");
+        let keyed = cfd_cfg("panel", "euler", "[1.8]", "nondimensional = false");
         assert_eq!(both(&plain), both(&keyed));
+    }
+
+    /// The default keys are the settings the RANS numerics were verified with: a configuration that leaves them out has the key of
+    /// the one that writes `limiter = "venkatakrishnan"` and `nondimensional = true` out, and the settings of the earlier defaults,
+    /// written out, are their own tables with the inputs the earlier default had (no stamp of either key).
+    #[test]
+    fn the_rans_default_keys_are_those_of_the_written_out_default_and_the_old_settings_have_no_stamp() {
+        let text = include_str!("../../../examples/sample.toml");
+        let cfd_cfg = |extra: &str| {
+            let t = text.replace("method = \"barrowman\"", "method = \"cfd\"");
+            load_sample(&format!("{t}\n[aero.cfd]\nmodel = \"rans\"\nmachs = [1.8, 2.4]\nalphas_deg = [0, 4]\n{extra}\n"))
+        };
+        let both = |c: &Config| (source_hash(c).unwrap(), family_hash(c).unwrap(), run_hash(c, RunKind::Flight));
+        let inputs = |c: &Config| aero_inputs(c).unwrap().get("cfd").cloned().unwrap();
+        let default = cfd_cfg("");
+        let written = cfd_cfg("limiter = \"venkatakrishnan\"\nnondimensional = true");
+        assert_eq!(both(&default), both(&written));
+        assert_eq!(inputs(&default), inputs(&written));
+        let old = cfd_cfg("limiter = \"van_albada_edge\"\nnondimensional = false");
+        let o = inputs(&old);
+        assert!(o.get("rans_limiter").is_none() && o.get("rans_nondimensional").is_none() && o.get("limiter").is_none() && o.get("nondimensional").is_none());
+        // The inputs of the old settings are the inputs of the default less the two stamps, and nothing else differs.
+        let mut stripped = inputs(&default);
+        for k in ["rans_limiter", "rans_nondimensional"] {
+            stripped.as_object_mut().unwrap().remove(k).unwrap();
+        }
+        assert_eq!(stripped, o);
+        let (d, e) = (both(&default), both(&old));
+        assert!(d.0 != e.0 && d.1 != e.1 && d.2 != e.2);
+        // Each key alone: one axis moves at a time.
+        let edge_only = cfd_cfg("limiter = \"van_albada_edge\"");
+        let si_only = cfd_cfg("nondimensional = false");
+        assert_eq!(inputs(&edge_only).get("rans_nondimensional"), Some(&serde_json::json!(true)));
+        assert!(inputs(&edge_only).get("rans_limiter").is_none());
+        assert_eq!(inputs(&si_only).get("rans_limiter"), Some(&serde_json::json!("venkatakrishnan")));
+        assert!(inputs(&si_only).get("rans_nondimensional").is_none());
+        let all = [both(&default), both(&old), both(&edge_only), both(&si_only)];
+        for i in 0..all.len() {
+            for j in i + 1..all.len() {
+                assert!(all[i].0 != all[j].0 && all[i].2 != all[j].2, "{i} {j}");
+            }
+        }
     }
 
     #[test]

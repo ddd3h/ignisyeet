@@ -9,12 +9,18 @@ and |CN(alpha = 0)| of the medium run.
 Values per level: the mirror-combined row of cfd_cases.csv at alpha 4 (cn, ca_cfd, xcp_m; CA = CFx(wall), the table adds
 the Barrowman base term). h = nodes^(-1/3). Gates: GCI_fine CN <= 3 %, CA <= 5 %, xcp <= 0.01 m (absolute GCI),
 |CN(0)| <= 0.005.
+
+The documented data (doc/data/cfd/rans_mesh_study.*) were produced with the Van Albada edge limiter in SI units, the settings
+rans_sample.py writes into a RANS case.toml (limiter = "van_albada_edge", nondimensional = false). The settings of each level are
+read from its case.toml (a key that is not there: the default of the program, the Venkatakrishnan limiter and the non-dimensional
+formulation), must be the same for the three levels, and are written into the header of the CSV and into the JSON.
 """
 import argparse
 import csv
 import json
 import math
 import os
+import re
 import subprocess
 
 
@@ -24,7 +30,13 @@ def level(d):
     rows = list(csv.DictReader(open(os.path.join(out, "cfd_cases.csv"))))
     cfg = open(os.path.join(d, "case.toml")).read()
     wall = float(next(l for l in cfg.splitlines() if l.startswith("wall_size")).split("=")[1].split("#")[0])
-    res = {"dir": os.path.basename(d), "wall_size_m": wall, "nodes": rep["mesh_nodes"], "cells": rep["mesh_cells"],
+
+    def key(name, default):
+        m = re.search(rf"^{name}\s*=\s*\"?([A-Za-z_0-9]+)\"?", cfg, re.M)
+        return m.group(1) if m else default
+
+    res = {"dir": os.path.basename(d), "wall_size_m": wall, "limiter": key("limiter", "venkatakrishnan"),
+           "nondimensional": key("nondimensional", "true"), "nodes": rep["mesh_nodes"], "cells": rep["mesh_cells"],
            "wall_s": rep.get("wall_seconds"), "unconverged": rep.get("unconverged"), "failed": rep.get("failed"), "m": {}}
     for r in rows:
         m, a = float(r["mach"]), float(r["alpha_deg"])
@@ -66,6 +78,10 @@ def main():
     ap.add_argument("--fine-minus", action="append", help="MACH=DIR of a separately solved fine-level alpha -4 case")
     a = ap.parse_args()
     L = [level(a.fine), level(a.medium), level(a.coarse)]
+    settings = {(lv["limiter"], lv["nondimensional"]) for lv in L}
+    if len(settings) != 1:
+        raise SystemExit(f"the levels were run with different limiter / nondimensional settings: {sorted(settings)}")
+    limiter, nondimensional = settings.pop()
     notes = []
     for spec in a.fine_minus or []:
         # MACH=DIR: the fine level's -4 case solved separately (rans_sample.py direct); recombine with the +4 case:
@@ -88,7 +104,7 @@ def main():
     lines = [f"# RANS mesh convergence of the sample rocket (doc/scripts/rans_mesh_study.py): ignisyeet aero method cfd, model rans, half model, "
              f"machs [0.8, 2.0], alphas [0, 4] (+ -4 solved, mirror-combined), levels {', '.join(f'{lv['wall_size_m'] * 1000:g} mm' for lv in L[::-1])}; "
              f"N^(1/3) ratios {h[1] / h[0]:.3f} (fine/medium), {h[2] / h[1]:.3f} (medium/coarse). cn, ca (CFx(wall)), xcp at alpha 4; "
-             f"cn0 = raw CN of the alpha 0 case. Scripts at {commit}, 2026-10-07. " + " ".join(notes),
+             f"cn0 = raw CN of the alpha 0 case. limiter {limiter}, nondimensional {nondimensional}. Scripts at {commit}, 2026-10-07. " + " ".join(notes),
              "wall_size_m,nodes,cells,run_wall_s,mach,cn,ca_wall,xcp_m,cn0,status_a0,status_a4,status_am4,iterations_a4"]
     for lv in L[::-1]:
         for m, e in sorted(lv["m"].items()):
@@ -96,6 +112,7 @@ def main():
                          f"{e.get('xcp', '')},{e.get('cn0', '')},{e.get('status0', '')},{e.get('status4', '')},{e.get('status_m4', '')},{e.get('it4', '')}")
     open(a.out_csv, "w").write("\n".join(lines) + "\n")
     res = {"quantity": "GCI_fine (Celik 2008, Fs 1.25) of CN, CA, xcp at alpha 4; |CN(0)| on the medium level",
+           "settings": {"limiter": limiter, "nondimensional": nondimensional},
            "levels": [{k: lv[k] for k in ("wall_size_m", "nodes", "cells", "wall_s", "unconverged", "failed")} for lv in L[::-1]],
            "thresholds": {"gci_cn_percent": 3.0, "gci_ca_percent": 5.0, "gci_xcp_m": 0.01, "cn0_abs": 0.005}, "mach": {}}
     ok = True

@@ -207,16 +207,20 @@ pub enum Scheme {
 pub enum Limiter {
     /// The node-based Venkatakrishnan limiter with `VENKAT_LIMITER_COEFF = 0.05`: the gradient at a node is limited so that
     /// the reconstructed value stays essentially within the range of the values at all neighbours of the node (the function
-    /// is smooth, so a small excursion remains possible). The only limiter of the Euler model.
+    /// is smooth, so a small excursion remains possible). The only limiter of the Euler model and the RANS default.
     Venkatakrishnan,
     /// The edge-based Van Albada limiter: each edge is limited by the difference between its own two nodes only, so the
-    /// reconstructed value is not bound by the other neighbours. RANS only; the RANS default.
+    /// reconstructed value is not bound by the other neighbours. RANS only.
     VanAlbadaEdge,
 }
 
 impl Limiter {
     /// The limiter of the RANS second-order stage when `limiter` is not set.
-    pub const RANS_DEFAULT: Limiter = Limiter::VanAlbadaEdge;
+    pub const RANS_DEFAULT: Limiter = Limiter::Venkatakrishnan;
+    /// The limiter a RANS table carries no cache stamp for: the Van Albada edge limiter of the first RANS cache keys. A table
+    /// whose second-order stage uses another limiter has the limiter in its key ([`CfdOptions::table_limiter_stamp`]). It is
+    /// fixed, whatever [`Limiter::RANS_DEFAULT`] is, so that the keys of tables of the same numerics do not move.
+    pub const TABLE_STAMP_BASE: Limiter = Limiter::VanAlbadaEdge;
 
     /// The name in the configuration file.
     pub fn name(self) -> &'static str {
@@ -446,22 +450,24 @@ pub struct CfdOptions {
     /// Convective scheme.
     pub scheme: Scheme,
     /// Slope limiter of the second-order reconstruction of `scheme = "roe"` and `"hllc"`, see [`Limiter`]. RANS: unset means
-    /// `"van_albada_edge"`; the limiter is never frozen, `"venkatakrishnan"` selects the node-based limiter. Euler: the limiter is
+    /// `"venkatakrishnan"`; the limiter is never frozen, `"van_albada_edge"` selects the edge-based limiter. Euler: the limiter is
     /// Venkatakrishnan, frozen at `min_iterations`, and `"van_albada_edge"` is an error. Not allowed with `scheme = "jst"`
     /// (no reconstruction). It acts on the second-order stage only. See [`CfdOptions::effective_limiter`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limiter: Option<Limiter>,
     /// RANS: solve in the non-dimensional formulation of SU2 (`REF_DIMENSIONALIZATION= FREESTREAM_PRESS_EQ_ONE`, pressure,
-    /// density and temperature of the freestream are 1) instead of SI units, in every stage of every case. The equations
-    /// and the boundary conditions are the same; what changes is the reference of the thresholds of the solver that carry a
-    /// unit. The Venkatakrishnan threshold then refers to the freestream values, so with that limiter the converged solution
-    /// differs slightly from the SI one; the edge-based Van Albada limiter has no such threshold of consequence, and with it
-    /// the units change only. The force coefficients, `Cp`, `Cf` and `y+` are the same quantities in both formulations;
-    /// the residuals and the raw flow variables of the output files are in the units of the formulation. Restart files of
-    /// the two formulations are never mixed. Euler and `scheme = "jst"`: an error. `false` writes the file of the SI
-    /// formulation and is not part of the cache key.
-    #[serde(skip_serializing_if = "is_default")]
-    pub nondimensional: bool,
+    /// density and temperature of the freestream are 1) instead of SI units, in every stage of every case. Unset means `true`
+    /// for RANS with `scheme = "roe"` or `"hllc"`, and the SI formulation for Euler and `scheme = "jst"`; `false` writes the file of
+    /// the SI formulation. The equations and the boundary conditions are the same; what changes is the reference of the
+    /// thresholds of the solver that carry a unit. The Venkatakrishnan threshold then refers to the freestream values, so with
+    /// that limiter the converged solution differs slightly from the SI one; the edge-based Van Albada limiter has no such
+    /// threshold of consequence, and with it the units change only. The force coefficients, `Cp`, `Cf` and `y+` are the same
+    /// quantities in both formulations; the residuals and the raw flow variables of the output files are in the units of the
+    /// formulation. Restart files of the two formulations are never mixed. An explicit `true` with Euler or `scheme = "jst"`
+    /// is an error. `None` (unset) and `Some(false)` are different settings for RANS, so the key is written when it is set;
+    /// the key itself is not part of the cache key, the formulation in effect is (see [`CfdOptions::is_nondimensional`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nondimensional: Option<bool>,
     /// RANS on the CAD B-rep (`surface = "step"`): the boundary edges of the fin tip faces get a refined edge size, the finished
     /// mesh is checked against a quality rule, and the mesh without the refinement replaces it when the mesher fails or the
     /// rule does (see [`crate::tip_edges`]). Unset: on for RANS, off for Euler. `false`: the mesh of the wall size alone, as
@@ -527,7 +533,7 @@ impl Default for CfdOptions {
             rans_base: RansBase::Model,
             scheme: Scheme::Roe,
             limiter: None,
-            nondimensional: false,
+            nondimensional: None,
             tip_refinement: None,
             prefix: String::new(),
             su2: crate::tools::DEFAULT_SU2.into(),
@@ -668,19 +674,21 @@ impl CfdOptions {
     }
 
     /// The limiter stamp of the table cache key of a CFD run: the name of the limiter of a RANS table whose second-order stage
-    /// uses a limiter other than the RANS default, `None` otherwise. The key itself is not hashed, so a spelled-out default
-    /// and an unset key give one table; Euler tables and RANS tables of `scheme = "jst"` carry no stamp.
+    /// uses a limiter other than [`Limiter::TABLE_STAMP_BASE`], `None` otherwise. The key itself is not hashed, so a spelled-out
+    /// default and an unset key give one table; Euler tables and RANS tables of `scheme = "jst"` carry no stamp.
     pub fn table_limiter_stamp(&self) -> Option<&'static str> {
         if self.model != FlowModel::Rans {
             return None;
         }
-        self.effective_limiter().filter(|&l| l != Limiter::RANS_DEFAULT).map(Limiter::name)
+        self.effective_limiter().filter(|&l| l != Limiter::TABLE_STAMP_BASE).map(Limiter::name)
     }
 
-    /// Whether the cases are solved in the non-dimensional formulation (`nondimensional = true` of a RANS run). It is the one
-    /// place that decides it: the SU2 text, the restart records, the cache stamp and the provenance read it here.
+    /// Whether the cases are solved in the non-dimensional formulation. It is the one place that decides it: the SU2 text, the
+    /// restart records, the cache stamp and the provenance read it here. Euler is never; for RANS the key `nondimensional` decides
+    /// and, unset, the formulation follows the scheme: non-dimensional with Roe and HLLC, SI units with `scheme = "jst"` (which
+    /// has no limiter threshold to refer to the freestream).
     pub fn is_nondimensional(&self) -> bool {
-        self.model == FlowModel::Rans && self.nondimensional
+        self.model == FlowModel::Rans && self.nondimensional.unwrap_or(self.scheme != Scheme::Jst)
     }
 
     /// The `REF_DIMENSIONALIZATION` of the SU2 file of every stage of every case.
@@ -858,7 +866,7 @@ impl CfdOptions {
                 );
             }
         }
-        if self.nondimensional {
+        if self.nondimensional == Some(true) {
             if self.model == FlowModel::Euler {
                 bail!(
                     "[IY-C142] aero.cfd.nondimensional = true needs model = \"rans\": the Euler model is solved in SI units (leave the key out or \
@@ -1364,23 +1372,26 @@ mod tests {
             }
             CfdOptions { scheme: Scheme::Jst, ..model_opts }.validate().unwrap();
         }
-        // The limiter the solver gets: none for JST, Venkatakrishnan for Euler, the key (default Van Albada edge) for RANS.
+        // The limiter the solver gets: none for JST, Venkatakrishnan for Euler, the key (default Venkatakrishnan) for RANS.
         let eff = |o: CfdOptions| o.effective_limiter();
+        assert_eq!(Limiter::RANS_DEFAULT, Limiter::Venkatakrishnan);
         assert_eq!(eff(CfdOptions::default()), Some(Limiter::Venkatakrishnan));
         assert_eq!(eff(CfdOptions { scheme: Scheme::Hllc, ..Default::default() }), Some(Limiter::Venkatakrishnan));
         assert_eq!(eff(CfdOptions { scheme: Scheme::Jst, ..Default::default() }), None);
-        assert_eq!(eff(CfdOptions::rans()), Some(Limiter::VanAlbadaEdge));
-        assert_eq!(eff(CfdOptions { scheme: Scheme::Hllc, ..CfdOptions::rans() }), Some(Limiter::VanAlbadaEdge));
+        assert_eq!(eff(CfdOptions::rans()), Some(Limiter::Venkatakrishnan));
+        assert_eq!(eff(CfdOptions { scheme: Scheme::Hllc, ..CfdOptions::rans() }), Some(Limiter::Venkatakrishnan));
         assert_eq!(eff(CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), ..CfdOptions::rans() }), Some(Limiter::VanAlbadaEdge));
         assert_eq!(eff(CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..CfdOptions::rans() }), Some(Limiter::Venkatakrishnan));
         assert_eq!(eff(CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() }), None);
-        // The cache stamp: only a RANS table whose limiter is not the RANS default carries it.
+        // The cache stamp: only a RANS table whose limiter is not the Van Albada edge limiter of the first RANS keys carries it,
+        // whatever the default is; the unset key and a spelled-out "venkatakrishnan" are one table.
         let stamp = |o: CfdOptions| o.table_limiter_stamp();
-        assert_eq!(stamp(CfdOptions::rans()), None);
-        assert_eq!(stamp(CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), ..CfdOptions::rans() }), None);
+        assert_eq!(Limiter::TABLE_STAMP_BASE, Limiter::VanAlbadaEdge);
+        assert_eq!(stamp(CfdOptions::rans()), Some("venkatakrishnan"));
         assert_eq!(stamp(CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..CfdOptions::rans() }), Some("venkatakrishnan"));
-        assert_eq!(stamp(CfdOptions { scheme: Scheme::Hllc, limiter: Some(Limiter::Venkatakrishnan), ..CfdOptions::rans() }), Some("venkatakrishnan"));
-        assert_eq!(stamp(CfdOptions { scheme: Scheme::Hllc, ..CfdOptions::rans() }), None);
+        assert_eq!(stamp(CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), ..CfdOptions::rans() }), None);
+        assert_eq!(stamp(CfdOptions { scheme: Scheme::Hllc, limiter: Some(Limiter::VanAlbadaEdge), ..CfdOptions::rans() }), None);
+        assert_eq!(stamp(CfdOptions { scheme: Scheme::Hllc, ..CfdOptions::rans() }), Some("venkatakrishnan"));
         assert_eq!(stamp(CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() }), None);
         assert_eq!(stamp(CfdOptions::default()), None);
         assert_eq!(stamp(CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..Default::default() }), None);
@@ -1389,37 +1400,55 @@ mod tests {
 
     #[test]
     fn nondimensional_key_parses_validates_and_names_the_units() {
-        // Parsing: a bool, false when unset, written only when true (an unset key and `false` are one configuration).
+        // Parsing: a bool, unset when absent; written when set (an unset key and `false` are different settings of RANS).
         let parse = |t: &str| serde_json::from_str::<CfdOptions>(t).unwrap();
-        assert!(!parse(r#"{"model":"rans"}"#).nondimensional && !CfdOptions::default().nondimensional && !CfdOptions::rans().nondimensional);
+        assert_eq!(parse(r#"{"model":"rans"}"#).nondimensional, None);
+        assert_eq!((CfdOptions::default().nondimensional, CfdOptions::rans().nondimensional), (None, None));
         let on = parse(r#"{"model":"rans","nondimensional":true}"#);
-        assert!(on.nondimensional && serde_json::to_string(&on).unwrap().contains("\"nondimensional\":true"));
-        for o in [parse(r#"{"model":"rans","nondimensional":false}"#), parse(r#"{"model":"rans"}"#), CfdOptions::rans(), CfdOptions::default()] {
+        assert_eq!(on.nondimensional, Some(true));
+        assert!(serde_json::to_string(&on).unwrap().contains("\"nondimensional\":true"));
+        let off = parse(r#"{"model":"rans","nondimensional":false}"#);
+        assert_eq!(off.nondimensional, Some(false));
+        assert!(serde_json::to_string(&off).unwrap().contains("\"nondimensional\":false"));
+        for o in [parse(r#"{"model":"rans"}"#), CfdOptions::rans(), CfdOptions::default()] {
             assert!(!serde_json::to_string(&o).unwrap().contains("nondimensional"));
         }
         assert!(serde_json::from_str::<CfdOptions>(r#"{"nondimensional":"yes"}"#).is_err());
-        // RANS: allowed with either limiter and either flux; the units line follows.
+        // RANS: allowed with either limiter and either flux; the units line follows the key, unset means non-dimensional.
         for scheme in [Scheme::Roe, Scheme::Hllc] {
             for limiter in [None, Some(Limiter::Venkatakrishnan), Some(Limiter::VanAlbadaEdge)] {
-                let o = CfdOptions { scheme, limiter, nondimensional: true, ..CfdOptions::rans() };
-                o.validate().unwrap();
-                assert!(o.is_nondimensional());
-                assert_eq!(o.ref_dimensionalization(), "FREESTREAM_PRESS_EQ_ONE");
-                assert_eq!(CfdOptions { nondimensional: false, ..o }.ref_dimensionalization(), "DIMENSIONAL");
+                let base = CfdOptions { scheme, limiter, ..CfdOptions::rans() };
+                for (key, nd) in [(None, true), (Some(true), true), (Some(false), false)] {
+                    let o = CfdOptions { nondimensional: key, ..base.clone() };
+                    o.validate().unwrap();
+                    assert_eq!(o.is_nondimensional(), nd, "{scheme:?} {limiter:?} {key:?}");
+                    assert_eq!(o.ref_dimensionalization(), if nd { "FREESTREAM_PRESS_EQ_ONE" } else { "DIMENSIONAL" });
+                }
             }
         }
-        assert_eq!(CfdOptions::rans().ref_dimensionalization(), "DIMENSIONAL");
-        // Euler: an error, and the Euler units are SI whatever reached the accessor.
-        let e = CfdOptions { nondimensional: true, ..Default::default() }.validate().unwrap_err().to_string();
+        assert_eq!(CfdOptions::rans().ref_dimensionalization(), "FREESTREAM_PRESS_EQ_ONE");
+        // Euler: an explicit `true` is an error, the key unset or false is fine, and the Euler units are SI whatever reached
+        // the accessor.
+        let e = CfdOptions { nondimensional: Some(true), ..Default::default() }.validate().unwrap_err().to_string();
         assert!(e.starts_with("[IY-C142] ") && e.contains("model = \"rans\""), "{e}");
-        CfdOptions { nondimensional: false, ..Default::default() }.validate().unwrap();
-        assert!(!CfdOptions { nondimensional: true, ..Default::default() }.is_nondimensional());
-        // JST: an error as the limiter key is (IY-C141); Euler is named first.
-        let j = CfdOptions { scheme: Scheme::Jst, nondimensional: true, ..CfdOptions::rans() }.validate().unwrap_err().to_string();
+        CfdOptions { nondimensional: Some(false), ..Default::default() }.validate().unwrap();
+        CfdOptions::default().validate().unwrap();
+        for key in [None, Some(false), Some(true)] {
+            assert!(!CfdOptions { nondimensional: key, ..Default::default() }.is_nondimensional());
+            assert_eq!(CfdOptions { nondimensional: key, ..Default::default() }.ref_dimensionalization(), "DIMENSIONAL");
+        }
+        // JST: an explicit `true` is an error as the limiter key is (IY-C141); Euler is named first. The key unset (and false)
+        // is a valid configuration in SI units.
+        let j = CfdOptions { scheme: Scheme::Jst, nondimensional: Some(true), ..CfdOptions::rans() }.validate().unwrap_err().to_string();
         assert!(j.starts_with("[IY-C143] ") && j.contains("scheme = \"jst\""), "{j}");
-        let ej = CfdOptions { scheme: Scheme::Jst, nondimensional: true, ..Default::default() }.validate().unwrap_err().to_string();
+        let ej = CfdOptions { scheme: Scheme::Jst, nondimensional: Some(true), ..Default::default() }.validate().unwrap_err().to_string();
         assert!(ej.starts_with("[IY-C142] "), "{ej}");
-        CfdOptions { scheme: Scheme::Jst, nondimensional: false, ..CfdOptions::rans() }.validate().unwrap();
+        for key in [None, Some(false)] {
+            let o = CfdOptions { scheme: Scheme::Jst, nondimensional: key, ..CfdOptions::rans() };
+            o.validate().unwrap();
+            assert!(!o.is_nondimensional());
+            assert_eq!(o.ref_dimensionalization(), "DIMENSIONAL");
+        }
     }
 
     #[test]

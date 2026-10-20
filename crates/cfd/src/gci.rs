@@ -556,8 +556,9 @@ fn gate_levels(r_nom: [f64; 2], r_meas: Option<[f64; 2]>, c: &GciCriteria) -> Ga
     GateResult::pass(Gate::G1, text).with_warnings(w)
 }
 
-/// G2 for the levels of a triplet (or of the whole series).
-pub fn gate_same_problem(levels: &[&LevelInfo]) -> GateResult {
+/// G2 for the levels of a triplet (or of the whole series), judged for a quantity of the Mach number `mach` (`None`: the
+/// single mesh of the levels): the fin-tip refinement is compared on the mesh of that Mach number only.
+pub fn gate_same_problem(levels: &[&LevelInfo], mach: Option<f64>) -> GateResult {
     let first = levels[0];
     let mut fails: Vec<String> = Vec::new();
     // the case set
@@ -590,11 +591,12 @@ pub fn gate_same_problem(levels: &[&LevelInfo]) -> GateResult {
     };
     // far field
     let far_state = compare_all(levels, |l| l.problem.far_field.as_ref(), "the far field (radius, centre, shape)", &mut fails);
-    // The fin-tip edges of the mesh of each Mach number: refined on every level or on none. The refinement falls back per mesh,
-    // so the levels of one configuration can differ; a level without the record counts as not refined, so levels that all
-    // lack it agree and only the other checks decide.
+    // The fin-tip edges of the mesh of the quantity's Mach number: refined on every level or on none. The refinement falls back
+    // per mesh, so the levels of one configuration can differ; a level without the record counts as not refined, so levels that
+    // all lack it agree and only the other checks decide. Another Mach number of the levels does not enter.
     let mut tip_warnings = Vec::new();
-    let tip_machs: BTreeSet<&String> = levels.iter().flat_map(|l| l.problem.tip_refined.keys()).collect();
+    let of_mach = |k: &String| mach.is_none_or(|m| k.parse::<f64>().is_ok_and(|v| (v - m).abs() < 1e-6));
+    let tip_machs: BTreeSet<&String> = levels.iter().flat_map(|l| l.problem.tip_refined.keys()).filter(|k| of_mach(k)).collect();
     let tip_diff: Vec<String> = tip_machs
         .into_iter()
         .filter_map(|m| {
@@ -1317,7 +1319,7 @@ fn mesh_assessment(sorted: &[LevelInfo], mach: Option<f64>, c: &GciCriteria) -> 
         let r_nom = [ratios.nominal[k], ratios.nominal[k + 1]];
         let r_meas = ratios.measured.as_ref().map(|m| [m[k], m[k + 1]]);
         let g1 = gate_levels(r_nom, r_meas, c);
-        let g2 = gate_same_problem(&three);
+        let g2 = gate_same_problem(&three, mach);
         let g3 = gate_similarity(three, mach, r_nom, r_meas, c);
         families.push(TripletFamily {
             mach,
@@ -2056,7 +2058,7 @@ fn assess_least_squares(
         GateResult::pass(Gate::G1, format!("{n} levels with distinct size_factor; every refinement ratio is at least {}", c.ratio_min))
     };
     let refs: Vec<&LevelInfo> = sorted.iter().collect();
-    let g2 = if refs.is_empty() { GateResult::not_tested(Gate::G2, "no_levels", "no level") } else { gate_same_problem(&refs) };
+    let g2 = if refs.is_empty() { GateResult::not_tested(Gate::G2, "no_levels", "no level") } else { gate_same_problem(&refs, m.mach) };
     let g3_of = |f: &TripletFamily| f.gates[2].clone();
     let g3 = if let Some(f) = m.families.iter().find(|f| f.gates[2].verdict == Verdict::Fail) {
         let g = g3_of(f);
@@ -2657,10 +2659,21 @@ mod tests {
         assert!(first_row(&old_and_fallback).triplet.gate(Gate::G2).passed());
         let all_old = with([&[], &[], &[]]);
         assert!(first_row(&all_old).triplet.gate(Gate::G2).passed() && first_row(&all_old).triplet.computed);
-        // Another Mach number of the run does not mix in: only the Mach numbers that differ are named.
-        let two = with([&[("2", true), ("3", true)], &[("2", true), ("3", false)], &[("2", true), ("3", true)]]);
-        let g2 = first_row(&two).triplet.gate(Gate::G2).clone();
-        assert!(!g2.passed() && g2.detail.contains("M 3:") && !g2.detail.contains("M 2:"), "{g2:?}");
+        // A mismatch at one Mach number refuses the triplets of that Mach number only: with one mesh per Mach number, the
+        // quantity at M 2 (refined on every level) is computed, the one at M 3 (fallen back on the middle level) is refused.
+        let (_, q) = good_study(3);
+        let mut levels = per_mach_levels(&[2.0, 3.0]);
+        for (l, p) in levels.iter_mut().zip([&[("2", true), ("3", true)], &[("2", true), ("3", false)], &[("2", true), ("3", true)]]) {
+            l.problem.tip_refined = tips(p);
+        }
+        let two = assess_study(levels, vec![q[0].clone(), at_mach(q[0].clone(), 3.0)], &GciCriteria::default());
+        let (m2, m3) = (&two.rows[0], &two.rows[1]);
+        assert_eq!((m2.key.mach, m3.key.mach), (2.0, 3.0));
+        assert!(m2.triplet.gate(Gate::G2).passed() && m2.triplet.computed, "{}", m2.triplet.status());
+        let g2 = m3.triplet.gate(Gate::G2).clone();
+        assert!(!g2.passed() && g2.detail.contains("M 3: L1 refined, L2 not refined, L3 refined") && !g2.detail.contains("M 2:"), "{g2:?}");
+        // The least-squares estimate of each quantity follows the same rule.
+        assert_eq!(two.least_squares.iter().map(|l| l.gates[1].passed()).collect::<Vec<_>>(), [true, false]);
     }
 
     #[test]

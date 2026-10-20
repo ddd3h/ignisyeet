@@ -582,6 +582,13 @@ fn ensure_mesh_any(
             threads,
         ),
         SurfaceKind::PanelMesh => {
+            // The near-wake box: asked for, and a base plane of the shape to start it at (the same for every Mach number).
+            if let Some(why) = cfd.refines_wake().then(|| wake_box::applicability(geom, None)).and_then(|a| match a {
+                wake_box::Applicability::NotApplicable(why) => Some(why),
+                wake_box::Applicability::Applicable => None,
+            }) {
+                eprintln!("note: aero.cfd: the near-wake refinement is not applied: {why}");
+            }
             let mut meshes = Vec::new();
             for (i, &mach) in machs.iter().enumerate() {
                 let m = mesh::ensure_mesh(cfd, geom, atm, mach, work, threads).map_err(|e| {
@@ -591,6 +598,9 @@ fn ensure_mesh_any(
                         e
                     }
                 })?;
+                if let Some(w) = m.stats.wake_refinement.as_ref().filter(|w| w.is_applied()) {
+                    eprintln!("note: aero.cfd: RANS mesh of M = {mach}: {}", w.summary());
+                }
                 if m.mach.is_some() && machs.len() > 1 {
                     eprintln!("{}", mesh::mach_mesh_note(mach, i, machs.len(), &m.stats, m.cached));
                 }

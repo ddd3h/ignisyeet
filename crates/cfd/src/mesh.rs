@@ -1669,6 +1669,42 @@ mod tests {
     }
 
     #[test]
+    fn the_rebuilt_geometry_gets_the_wake_box_only_when_asked_for_and_applicable() {
+        let mut g = sample_geom();
+        g.base_radius = g.ref_radius;
+        let atm = AtmosphereModel::default().at(0.0);
+        let rans = CfdOptions::rans();
+        let plain = MeshParams::cad(&rans, &g, &atm, M, Path::new("/w"), 4);
+        // Without the key: no box, no key in params.json, and the hash of the scripts as they are.
+        assert!(plain.wake.is_none() && !serde_json::to_string(&plain).unwrap().contains("\"wake\""));
+        let mut q = plain.clone();
+        q.out_su2.clear();
+        q.stats_json.clear();
+        q.threads = 0;
+        let today = hash_parts(&[serde_json::to_string(&q).unwrap().as_bytes(), SCRIPT.as_bytes(), WRITER.as_bytes(), BL_LAYER.as_bytes()]);
+        assert_eq!(mesh_hash(&plain), today);
+        assert_eq!(wake_record(&rans, &g, None, None), None);
+        // With the key: the box of the layer of the Mach number, another hash, the applied record.
+        let on = CfdOptions { wake_refinement: true, ..rans.clone() };
+        let boxed = MeshParams::cad(&on, &g, &atm, M, Path::new("/w"), 4);
+        let w = boxed.wake.as_ref().unwrap();
+        assert_eq!(w, &crate::wake_box::request(&g, boxed.bl.as_ref().unwrap(), boxed.wall_size, boxed.growth));
+        assert_ne!(mesh_hash(&boxed), today);
+        assert_eq!(mesh_hash(&MeshParams { wake: None, ..boxed.clone() }), today);
+        assert!(wake_record(&on, &g, None, Some(w)).is_some_and(|r| r.is_applied()));
+        // A base below 60 % of the reference radius: no box, the parameters and the hash of the mesh without the key, the
+        // record says why.
+        let mut narrow = g.clone();
+        narrow.base_radius = 0.5 * g.ref_radius;
+        let n = MeshParams::cad(&on, &narrow, &atm, M, Path::new("/w"), 4);
+        assert!(n.wake.is_none() && mesh_hash(&n) == mesh_hash(&MeshParams::cad(&rans, &narrow, &atm, M, Path::new("/w"), 4)));
+        let r = wake_record(&on, &narrow, None, None).unwrap();
+        assert!(!r.is_applied() && r.reason.as_deref().is_some_and(|why| why.contains("60 %")), "{r:?}");
+        // Euler: never a box (the key is refused there).
+        assert!(MeshParams::cad(&CfdOptions { wake_refinement: true, ..Default::default() }, &g, &atm, M, Path::new("/w"), 4).wake.is_none());
+    }
+
+    #[test]
     fn hash_changes_with_settings_not_paths() {
         let o = CfdOptions::default();
         let g = sample_geom();

@@ -1,14 +1,14 @@
-# RANS table of the sample rocket vs the Euler CFD table (doc/scripts/rans_table.py). examples/sample_cfd.toml with model rans, wall_size 5 mm, machs [0.3, 0.8, 1.2, 2.0], alphas [0, 4, 8] (+ -4, -8 solved), RANS defaults, 4 ranks x 2 cases, release daa8b2f (worktree 6568e81), SU2 8.3.0, 2026-10-07. Euler: 2 mm, sample_euler_vs_models.csv. Cases: 20 solved, 15 converged, 5 unconverged (accepted), 0 failed; run wall time 4.44 h; mesh 735366 nodes. ca_off: RANS = CFx(wall) of a smooth wall + Barrowman base + extra; Euler = pressure CA + Barrowman friction of the configured 60 um roughness + base + fin terms, so the ca_off difference is mostly the roughness, which the RANS mode does not apply. Euler columns: sample_euler_vs_models.csv and mesh_convergence.csv of the current Euler default (fin_size auto, coefficient-trend acceptance; ignisyeet commit b6a9bf5, 2026-10-08); the RANS columns are unchanged.
+# RANS table of the sample rocket vs the Euler CFD table (doc/scripts/rans_table.py). examples/sample_rans.toml (model rans, wall_size 5 mm by the RANS default, machs [0.3, 0.8, 1.2, 2.0], alphas [0, 4, 8] (+ -4, -8 solved), the defaults of 0.5.0: scheme roe, limiter venkatakrishnan, nondimensional true), IgnisYeet commit 1c7a048, SU2 8.3.0, 8 ranks x 2 cases on one 2 x AMD EPYC 7742 node, 2026-10-20. Euler: 2 mm, sample_euler_vs_models.csv (fin_size auto, coefficient-trend acceptance; ignisyeet commit b6a9bf5, 4 ranks, Intel Core i7-12700). Cases: 20 solved, 17 converged, 3 unconverged (accepted), 0 failed; run wall time 2.21 h; mesh 735366 nodes.
 mach,alpha_deg,rans_ca_off,euler_ca_off,ca_off_diff_percent,rans_cn,euler_cn,rans_xcp_m,euler_xcp_m,cn_diff_percent,xcp_diff_m
-0.3,0,0.40956,0.4618,-11.3123,,,,,,
-0.3,4,0.40657,0.4756,-14.5143,1.2039,1.1791,1.2068,1.2102,2.1033,-0.0034
-0.3,8,0.404,0.5078,-20.4411,2.4972,2.4797,1.2063,1.2194,0.705731,-0.0131
-0.8,0,0.4354,0.6093,-28.5409,,,,,,
-0.8,4,0.43193,0.6272,-31.1336,1.2776,1.2021,1.2234,1.2206,6.28068,0.0028
-0.8,8,0.43617,0.6672,-34.6268,2.7361,2.6194,1.2273,1.2349,4.45522,-0.0076
-1.2,0,0.54512,0.7515,-27.4624,,,,,,
-1.2,4,0.5515,0.777,-29.0219,1.4067,1.3291,1.2438,1.2396,5.83854,0.0042
-1.2,8,0.57154,0.8349,-31.5439,2.8819,2.7849,1.239,1.248,3.48307,-0.009
-2,0,0.39836,0.5992,-33.518,,,,,,
-2,4,0.40647,0.6205,-34.4932,0.97187,0.9347,1.1566,1.157,3.97668,-0.0004
-2,8,0.42439,0.6692,-36.5825,2.0269,1.9143,1.1332,1.1428,5.88205,-0.0096
+0.3,0,0.54045,0.4618,17.031,,,,,,
+0.3,4,0.54344,0.4756,14.264,1.1672,1.1791,1.2063,1.2102,-1.006,-0.0039395
+0.3,8,0.55334,0.5078,8.9685,2.463,2.4797,1.2079,1.2194,-0.67164,-0.011494
+0.8,0,0.65878,0.6093,8.1211,,,,,,
+0.8,4,0.6653,0.6272,6.0739,1.266,1.2021,1.2215,1.2206,5.315,0.00093392
+0.8,8,0.69073,0.6672,3.5271,2.7269,2.6194,1.2252,1.2349,4.1052,-0.0096924
+1.2,0,0.78701,0.7515,4.7249,,,,,,
+1.2,4,0.80456,0.777,3.5465,1.412,1.3291,1.2441,1.2396,6.2388,0.0045309
+1.2,8,0.84646,0.8349,1.3843,2.8795,2.7849,1.2368,1.248,3.3982,-0.011231
+2,0,0.60819,0.5992,1.5001,,,,,,
+2,4,0.62573,0.6205,0.84338,0.97474,0.9347,1.1541,1.157,4.2838,-0.0028693
+2,8,0.6636,0.6692,-0.83675,2.0339,1.9143,1.1304,1.1428,6.2459,-0.012393

@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""RANS coefficient table of the sample rocket (rans_sample.py run of the doc's CFD matrix) against the Euler CFD
+"""RANS coefficient table of the sample rocket (an `ignisyeet aero` run of the doc's CFD matrix) against the Euler CFD
 table (doc/data/cfd/sample_euler_vs_models.csv): run statistics and the comparison across Mach number.
 
   rans_table.py RUN_DIR --euler doc/data/cfd/sample_euler_vs_models.csv --out-csv ... --out-json ...
 
-Per solved case: status (converged / unconverged / failed), iterations, wall time. Per Mach number at alpha 4 and 8:
-CN, xcp (mirror-combined rows of cfd_cases.csv) and the power-off axial coefficient ca_off of aero_table.csv (RANS:
-CFx(wall) + Barrowman base + extra; Euler: pressure CA + Barrowman friction, base, fin terms) against the Euler CFD.
+RUN_DIR holds out/ (cfd_cases.csv, cfd_report.json, aero_table.csv) and run.json with the wall time of the run (wall_s)
+and, optionally, the machine it ran on (machine).
+Per solved case: status (converged / unconverged / failed), RANS verdict, iterations, wall time, warm start. Per Mach
+number at alpha 4 and 8: CN, xcp (mirror-combined rows of cfd_cases.csv) and the power-off axial coefficient ca_off of
+aero_table.csv (RANS: CFx(wall) + Barrowman base + extra + the roughness and fin-edge increments the table adds; Euler:
+pressure CA + Barrowman friction, base, fin terms) against the Euler CFD.
 Gate: at least 90 % of the cases converged (unconverged = accepted but not converged; failed = no result).
 """
 import argparse
@@ -78,12 +81,19 @@ def main():
             f.write(",".join(f"{r[k]:.5g}" if k in r else "" for k in keys) + "\n")
     with open(a.out_csv.replace(".csv", "_cases.csv"), "w") as f:
         f.write(f"# Solved cases of the RANS table run (doc/scripts/rans_table.py). {a.note}\n")
-        f.write("mach,alpha_deg,status,iterations,wall_seconds,warm_start\n")
+        f.write("mach,alpha_deg,status,rans_verdict,iterations,wall_seconds,warm_start\n")
         for c in solved:
-            f.write(f"{c['mach']},{c['alpha_deg']},{c['status']},{c['iterations']},{c['wall_seconds']},{c['warm_start']}\n")
+            f.write(f"{c['mach']},{c['alpha_deg']},{c['status']},{c.get('rans_verdict', '')},{c['iterations']},{c['wall_seconds']},{c['warm_start']}\n")
+    settings = {k: rep[k] for k in ("scheme", "limiter", "nondimensional", "ranks_per_case", "parallel_cases") if k in rep}
+    unconv = [f"M{float(c['mach']):g} alpha {float(c['alpha_deg']):g} ({c.get('rans_verdict') or c['status']}, "
+              f"{'warm' if c['warm_start'] == 'true' else 'cold'} start)" for c in solved if c["status"] != "converged"]
     res = {"cases": len(solved), **count, "converged_fraction": frac, "threshold": 0.9, "pass": frac >= 0.9,
-           "run_wall_h": meta["wall_s"] / 3600, "mesh_nodes": rep.get("mesh_nodes"), "comparison": comp, "note": a.note,
-           "provenance": os.path.basename(a.out_csv)}
+           "run_wall_h": meta["wall_s"] / 3600, "machine": meta.get("machine"), "settings": settings,
+           "mesh_nodes": rep.get("mesh_nodes"), "mesh_cells": rep.get("mesh_cells"),
+           "meshes": [{**{k: e[k] for k in ("mach", "nodes", "cells")}, "seconds_mesh": round(e.get("stats", {}).get("seconds_mesh", float("nan")), 1)}
+                      for e in rep.get("mach_meshes", [])],
+           "bytes_per_case_estimate": rep.get("bytes_per_case"), "unconverged_cases": unconv,
+           "comparison": comp, "note": a.note, "provenance": os.path.basename(a.out_csv)}
     json.dump(res, open(a.out_json, "w"), indent=1)
     print(open(a.out_csv).read())
 

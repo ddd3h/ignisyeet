@@ -475,9 +475,9 @@ pub struct CfdOptions {
     /// B-rep through [`CfdOptions::refines_tip_edges`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tip_refinement: Option<bool>,
-    /// RANS: refine the near wake behind the base plane (a box 2.5 reference diameters long and 1.5 in radius, with the cell
-    /// size capped there, see [`crate::wake_box`]). The CFD base force depends on the cells of the near wake; the option makes
-    /// the base force of the table a better cross-check, it does not make it the base of the table (`rans_base` decides that).
+    /// RANS: refine the near wake behind the base plane (a box 2.5 reference diameters long and 1.5 in radius, with the target
+    /// size of the cells capped there, see [`crate::wake_box`]). The CFD base force depends on the cells of the near wake; the
+    /// option refines them, it does not make the CFD base force the base drag of the table (`rans_base` decides that).
     /// `false` (the default, not written): the meshes without the key. `true` with Euler: an error. Part of the cache key of a
     /// RANS table when it is on ([`CfdOptions::refines_wake`]).
     #[serde(skip_serializing_if = "is_default")]

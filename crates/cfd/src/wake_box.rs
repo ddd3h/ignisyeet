@@ -4,7 +4,8 @@
 //!
 //! The force RANS integrates on the base depends on the cells of the near wake behind it: on the mesh without the option the
 //! cells grow by the growth of the size field from the layer top on the base, and the reversed-flow region closes too early.
-//! With `wake_refinement = true` the RANS meshes get a box behind the base plane in which no cell is larger than a cap:
+//! With `wake_refinement = true` the RANS meshes get a box behind the base plane in which the target size of the size field
+//! is capped (gmsh makes tetrahedra about [`REALISED_RATIO`] times the target size):
 //!
 //! * the box: from the base plane `x = L` to [`BOX_LENGTH`] reference diameters `d` behind it, out to [`BOX_RADIUS`] `d`
 //!   from the axis, in body calibres so that the same shape scaled keeps the same box;
@@ -87,7 +88,7 @@ pub struct WakeBox {
     pub x0: f64,
     pub x1: f64,
     pub radius: f64,
-    /// Largest cell size in the box \[m\].
+    /// Largest target size of the size field in the box \[m\] (the tetrahedra come out about [`REALISED_RATIO`] times it).
     pub cap: f64,
     /// Growth of the size limit per unit of distance from the box (`growth - 1` of the level).
     pub grow: f64,
@@ -301,7 +302,8 @@ impl WakeRecord {
     pub fn summary(&self) -> String {
         match self.status {
             WakeStatus::Applied => format!(
-                "near wake: cells at most {:.3} mm in x {:.4} to {:.4} m, r <= {:.4} m (size of the mesh without the box there {:.3} mm)",
+                "near wake: target size at most {:.3} mm in x {:.4} to {:.4} m, r <= {:.4} m (tetrahedra about 1.27 times the target; about {:.3} mm \
+                 there without the box)",
                 self.cap.unwrap_or(0.0) * 1e3,
                 self.x0.unwrap_or(0.0),
                 self.x1.unwrap_or(0.0),

@@ -435,7 +435,8 @@ pub struct WakeRefinementProvenance {
     /// Why it was not applied.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// Largest cell size in the box \[m\] and the size of the mesh without the box near the base \[m\].
+    /// Largest target size of the size field in the box \[m\] (the tetrahedra come out about 1.27 times it) and the size of
+    /// the tetrahedra of the mesh without the box near the base \[m\].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cap: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]

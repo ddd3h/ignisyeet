@@ -29,7 +29,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - ``geom <config>``
      - 機体の CAD データ（CAD ファイルまたは STL）から形状を抽出する。``geometry.json`` と ``profile.csv`` を書く。
    * - ``aero <config> [--force]``
-     - 空力係数表 ``aero_table.csv`` を作る。入力と設定が前回と同じなら、出力先にある表をそのまま使う。``--force`` を付けると表を作り直す（``aero.method = "table"`` では効果がない）。CFD では、作業ディレクトリの終わったケースのうち、SU2 の設定とメッシュが前と同じものは解き直さずに使う（:ref:`sec-cfd-resume`）。
+     - 空力係数表 ``aero_table.csv`` を作る。入力と設定が前回と同じなら、出力先にある表をそのまま使う。``--force`` を付けると表を作り直す（``aero.method = "table"`` では効果がない）。CFD では、作業ディレクトリの終わったケースのうち、SU2 の設定、``rans_base``、メッシュが前と同じものは解き直さずに使う（:ref:`sec-cfd-resume`）。
    * - ``sim <config> [--descent ballistic|parachute]``
      - 設定した風で 1 回飛翔させる。``trajectory.csv`` と ``summary.json`` を書く。``--descent`` は ``sim.descent`` を上書きする。係数表がないか入力が変わったときは、先に ``aero`` を実行する。
    * - ``dispersion <config>``

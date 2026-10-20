@@ -2599,7 +2599,7 @@ IY-C146
     RANS の設定を Euler の設定に切り替えたときに、``wake_refinement`` を消し忘れた。
 
 対処
-    ``wake_refinement`` を消すか ``false`` にする。CFD の底面の力を照合したいときは ``model = "rans"`` にする。
+    ``wake_refinement`` を消すか ``false`` にする。CFD の底面の力をモデルの底面抗力と比べたいときは ``model = "rans"`` にする。
 
 関連
     :ref:`sec-cfd-wake-box`

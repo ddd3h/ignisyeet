@@ -719,6 +719,8 @@ CFD の出力ファイル
    * - ``coefficient_half_range_max``
      - 直近の ``stable_window`` 反復での、力、圧力中心、モーメントの幅の半分を力の大きさなどで割った値の最大値。係数がどれだけ落ち着いているかの目安である。一定と見なす許容と判定の条件は :ref:`sec-cfd-int-classification` にある。``combined`` の行では空
 
+.. _sec-file-cfd-report:
+
 ``cfd_report.json``
 ~~~~~~~~~~~~~~~~~~~
 
@@ -752,7 +754,7 @@ CFD の実行の要約である。項目は次のとおりである。
    * - ``mesh_stats``
      - メッシュの統計（``mesh_stats.json`` と同じ内容）。倍率 ``size_factor``、品質（SICN の最小値、層の上面の大きさの比、扁平な四面体と大きな比の面の数）、壁からの距離の帯ごとのセル数と大きさ。格子の段を比べるときの記録になる。RANS では最大の Mach 数のメッシュの値で、Mach 数ごとの値は ``mach_meshes`` にある
    * - ``mach_meshes``
-     - RANS のとき、Mach 数ごとのメッシュ（Mach 数の昇順）。Euler では入らない。``mach``、メッシュの識別子 ``mesh_hash``、``nodes``、``cells``、前の実行のメッシュを使ったか ``cached``、そのメッシュの統計 ``stats``\ （``mesh_stats`` と同じ内容。最初の層の高さ ``bl_first_height`` [m]、層の数 ``bl_layers``、品質、壁からの距離の帯ごとのセル数と大きさを含む）
+     - RANS のとき、Mach 数ごとのメッシュ（Mach 数の昇順）。Euler では入らない。``mach``、メッシュの識別子 ``mesh_hash``、``nodes``、``cells``、前の実行のメッシュを使ったか ``cached``、そのメッシュの統計 ``stats``\ （``mesh_stats`` と同じ内容。最初の層の高さ ``bl_first_height`` [m]、層の数 ``bl_layers``、品質、壁からの距離の帯ごとのセル数と大きさを含む。``wake_refinement = true`` のときは近い後流の箱の記録 ``wake_refinement``\ （``status`` が ``applied`` なら箱の範囲 ``x0`` ``x1`` ``radius``、目標値の上限 ``cap``、細かくしないメッシュの四面体の大きさ ``h_ref`` [m]、``not_applicable`` なら理由 ``reason``。:ref:`sec-cfd-wake-box`）も含む）
    * - ``alpha_mode``
      - ``mirror``、``offset``、``single``
    * - ``scheme`` / ``limiter`` / ``nondimensional``
@@ -807,6 +809,9 @@ CFD の実行の要約である。項目は次のとおりである。
      - RANS のとき、ロール減衰でないケースごとの軸力の内訳。``mach``、``alpha_deg``、``cfd_wall_ca`` と ``cfd_base_ca``\ （壁面と底面の ``CFx``。履歴に列がなければ ``null``）、
        ``barrowman_friction`` と ``barrowman_base``\ （その Mach 数の部品積み上げ法の摩擦と底面の抗力。比べるための値で、摩擦は表に足さない）、
        ``roughness_increment``\ （表に足す、設定の粗さによる摩擦の増分。:eq:`eq-cfd-rans-rough`）、``fin_edge_increment``\ （表に足す、設定のフィンの縁の増分。:eq:`eq-cfd-rans-fin`。``stl`` と ``step`` では 0）、``fin_te_base_increment``\ （表に足す、底面にそろったフィンの後縁の底面抗力。後縁の面の幅（抽出した後縁の厚さ）から求める。:eq:`eq-cfd-te-flush`。``stl`` と ``step`` で底面をモデルから取るときだけ。それ以外は 0）、``base_from_cfd``\ （表の底面の項が CFD の値か）を持つ。Euler では空
+   * - ``base_crosscheck``
+     - RANS のとき、底面抗力の出どころとラベル、CFD の底面の力の相互比較（:ref:`sec-cfd-base-check`）。``source``\ （``model`` または ``cfd``）、``label``\ （``model base (default)`` または ``CFD base: unqualified cross-check``）、``crosscheck_label``\ （CFD の底面の力のラベル）、
+       Mach 数ごとの ``per_mach``\ （``mach``、モデルの底面抗力 ``model_base``、迎角 0 のケースの CFD の底面の力 ``cfd_base``\ （履歴に列がなければ ``null``）、差 ``relative_difference``\ （:eq:`eq-cfd-base-check`）、近い後流の箱 ``wake_refinement``\ （``applied``、``not_applicable``、``not_requested``）、底面の円の :math:`|\overline{C_p}|` ``disk_cp``、公表された帯 ``love_band`` とその外挿の印 ``love_band_extrapolated``、条件 ``gates``\ （``name``、``verdict``、``detail``））を持つ。係数表の ``provenance`` の ``cfd.base`` と同じ内容である。Euler では入らない
 
 .. _sec-file-mesh:
 
@@ -1051,7 +1056,8 @@ Mach 数の刻みは、作り方で異なる。部品積み上げ法は ``aero.g
      - 任意
      - 表の出所。手法 ``method``、``ignisyeet_version``、``ignisyeet_commit``、表の識別子 ``config_hash``\ （``source_hash`` と同じ値）、CFD の表では ``cfd`` を持つ。
        ``cfd`` は、解法 ``solver`` とそのバージョン ``solver_version``、流れのモデル ``model``、乱流モデル ``turbulence_model``、対流フラックス ``scheme``、2 次精度の制限関数 ``limiter``\ （``scheme`` が ``"jst"`` のときは制限関数がないので書かない）、無次元の定式化で解いたかどうか ``nondimensional``\ （無次元は ``true``、SI 単位は ``false``）、壁面 ``surface``、
-       メッシュ ``mesh``\ （``size_factor`` ``wall_size`` ``cells`` ``nodes``。RANS は Mach 数ごとにメッシュが違うので、``cells`` と ``nodes`` は最大の Mach 数のもので、全 Mach 数のメッシュを ``per_mach`` に ``mach``、``mesh_hash``、``cells``、``nodes`` の並びで持つ）、ケース数 ``cases``\ （全数 ``total``、結果のないケース ``failed``、収束の状態ごとの件数）を持つ。
+       メッシュ ``mesh``\ （``size_factor`` ``wall_size`` ``cells`` ``nodes``。RANS は Mach 数ごとにメッシュが違うので、``cells`` と ``nodes`` は最大の Mach 数のもので、全 Mach 数のメッシュを ``per_mach`` に ``mach``、``mesh_hash``、``cells``、``nodes`` の並びで持ち、設定が求めたときは翼端の縁の細分化 ``tip_refinement`` と近い後流の箱 ``wake_refinement``\ （``status``、``reason``、``cap``、``h_ref``）も持つ）、ケース数 ``cases``\ （全数 ``total``、結果のないケース ``failed``、収束の状態ごとの件数）を持つ。
+       RANS の表は、底面抗力の出どころとラベル、CFD の底面の力の相互比較 ``base`` も持つ（``cfd_report.json`` の ``base_crosscheck`` と同じ内容。:ref:`sec-cfd-base-check`）。
        外部の表は書かなくてよく、書かなければ出所不明として扱う（:ref:`sec-aero-quality`）
    * - ``computed_hull``
      - 任意
@@ -1176,6 +1182,7 @@ Mach 数ごとの抗力の内訳である。``method = "barrowman"`` と ``"pane
 ~~~~~~~~~~~~~~~~~~~~~
 
 CFD の表の軸力係数の内訳である。``method = "cfd"`` の ``aero`` が書く。
+RANS の ``base`` の列は、``rans_base = "model"`` ではモデルの底面抗力、``"cfd"`` では 0 である（CFD の底面の力は ``ca_cfd`` に入る）。底面抗力のラベルと CFD の底面の力の相互比較は、``cfd_report.json`` の ``base_crosscheck`` と係数表の記録にある（:ref:`sec-cfd-base-check`）。
 CFD の表の ``ca_off`` と ``ca_on`` は、CFD のケースの軸力係数に、CFD が与えない項の増分を足した値である（:ref:`page-theory-cfd-coefficients`）。このファイルは、その和の各項を書く。見出しは次のとおりである。
 
 .. code-block:: text

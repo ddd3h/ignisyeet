@@ -259,6 +259,7 @@ Basic Finner では、近い後流を :ref:`sec-cfd-wake-box` と同じ配置の
 近い後流を細かくしたメッシュでは、Spalart-Allmaras モデルの変種と SST の差は Mach 2.4〜4.3 で 1.4〜2.7 %、Mach 1.3 で 5.5 % である。
 :numref:`fig-cfd-base-crosscheck` は、Basic Finner の CFD の底面の力をモデルの底面抗力と比べたものである。
 CFD の底面の力はモデルの底面抗力より大きく、差は Mach 数とともに小さくなる。近い後流を細かくしたメッシュでは、差は :math:`M=1.077` の 115 % から :math:`M=4.3` の 9.5 % まで下がる。
+この不確かさは、係数表に残るほかの数値の不確かさとともに :ref:`sec-lim-cfd-open` にまとめてある。
 
 .. _fig-cfd-base-crosscheck:
 

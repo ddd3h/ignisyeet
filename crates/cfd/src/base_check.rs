@@ -406,7 +406,8 @@ mod tests {
         assert!((b.lo - (0.145 + s * (0.1175 - 0.145))).abs() < 1e-12 && (b.hi - (0.240 + s * (0.158 - 0.240))).abs() < 1e-12 && !b.extrapolated);
         // Above the last row of the finned-body curve (Mach 2.718) the band leans on an extrapolated row: flagged between the
         // rows as well, also below Mach 3.0.
-        assert!(!love_band(2.7).unwrap().extrapolated && !love_band(2.718).unwrap().extrapolated);
+        let last_finned = LOVE_BAND[4].0; // Mach 2.718, the last row of the finned-body curve
+        assert!(!love_band(2.7).unwrap().extrapolated && !love_band(last_finned).unwrap().extrapolated && !LOVE_BAND[4].3);
         assert!(love_band(2.72).unwrap().extrapolated && love_band(2.9).unwrap().extrapolated && love_band(3.05).unwrap().extrapolated);
         // Held to the range of the data, flagged; outside it, no band.
         assert_eq!(love_band(1.0), Some(Band { lo: 0.156, hi: 0.332, extrapolated: true }));

@@ -368,12 +368,22 @@ fn read_level(dir: &Path) -> Result<Level> {
             cases.iter().filter_map(|c| std::fs::read_to_string(w.join(c).join("case.cfg")).ok().map(|t| (c.clone(), solver_digest(&t)))).collect();
         (!m.is_empty()).then_some(m)
     });
+    // The fin-tip edge refinement of the mesh of each Mach number (`tip_refinement` of its statistics): refined only when a
+    // record says `applied`; a fallback, `not_applicable` and no record are meshes without it.
+    let tip_refined: BTreeMap<String, bool> = per_mach
+        .values()
+        .map(|(m, list)| {
+            let applied = list.iter().any(|s| s.pointer("/tip_refinement/status").and_then(Value::as_str) == Some("applied"));
+            (format!("{m}"), applied)
+        })
+        .collect();
     let problem = ProblemFingerprint {
         family_hash: report.get("family_hash").and_then(Value::as_str).map(str::to_string),
         cases,
         far_field,
         solver_settings,
         descriptors: descriptor_text(&report, sidecar.as_ref()),
+        tip_refined,
     };
     let info = LevelInfo { label: dir.display().to_string(), size_factor, cells, bands, mach_meshes, problem };
     Ok(Level { info, rows, workdir, report })

@@ -134,6 +134,16 @@ pub struct CfdReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub family_hash: Option<String>,
     pub wall_seconds: f64,
+    /// The convective scheme of the cases (`roe`, `hllc`, `jst`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheme: Option<String>,
+    /// The slope limiter of the second-order stage in effect (`venkatakrishnan` or `van_albada_edge`, whether the key was set or
+    /// the default of the model applies); absent for `scheme = "jst"`, which has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limiter: Option<String>,
+    /// The formulation in effect: `true` when the cases were solved in the non-dimensional formulation, `false` in SI units.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nondimensional: Option<bool>,
     /// Nodes, cells and statistics of the mesh (`mesh_stats.json`: refinement level, quality (SICN, size jump at the layer
     /// top) and the cell size by distance from the wall). RANS holds one mesh per Mach number (`mach_meshes`); these
     /// fields describe the one of the largest Mach number.
@@ -397,10 +407,10 @@ pub const EULER_BYTES_PER_CELL: f64 = 3.3e3;
 /// RANS bytes per mesh node (summed over ranks). Measured (SU2 8.3, SA, Roe + MUSCL with the edge-based Van Albada
 /// limiter, FGMRES/ILU, prism boundary layer + tetrahedra, peak RSS minus 40 MB per rank): 10.50 kB at 348 k nodes,
 /// 10.10 kB at 580 k, 10.19 kB at 787 k and 10.22 kB at 1.05 M nodes (4 ranks each; doc/data/cfd/rans_memory.csv);
-/// 12 kB keeps a margin of about 14 % over the largest. The edge-based Van Albada limiter is the RANS default; the
-/// Venkatakrishnan limiter (`aero.cfd.limiter`) allocates three more arrays of 7 doubles per node (limiter, maximum,
-/// minimum of the 3-D primitive gradients), 168 B per node, about 1.6 % of the measured value (calculated from the SU2
-/// source, not measured), well inside the margin.
+/// 12 kB keeps a margin of about 14 % over the largest. The Venkatakrishnan limiter, the RANS default, allocates three more
+/// arrays of 7 doubles per node (limiter, maximum, minimum of the 3-D primitive gradients), 168 B per node, about 1.6 % of
+/// the measured value (calculated from the SU2 source, not measured), well inside the margin. The formulation
+/// (`nondimensional`) changes no array.
 pub const RANS_BYTES_PER_NODE: f64 = 12e3;
 
 /// Resolves `ranks_per_case` / `parallel_cases` (0 = auto) against the budget.
@@ -678,6 +688,17 @@ pub fn rans_first_heights(geom: &Geometry, cfd: &CfdOptions, aero: &AeroOptions)
         .collect()
 }
 
+/// The convective scheme of `cfd` as it is written in the configuration and in the records of a run.
+fn scheme_name(cfd: &CfdOptions) -> String {
+    format!("{:?}", cfd.scheme).to_lowercase()
+}
+
+/// The slope limiter in effect for `cfd` (the key, or the default of the model), as written in the records of a run; `None`
+/// for `scheme = "jst"`.
+fn effective_limiter_name(cfd: &CfdOptions) -> Option<String> {
+    cfd.effective_limiter().map(|l| l.name().to_string())
+}
+
 /// How the CFD part of the table was made: solver, flow model, mesh and the cases by convergence status.
 ///
 /// `size_factor` is the refinement factor of the mesh and `wall_size` the element size at the wall on that level. `stats`
@@ -697,8 +718,8 @@ fn cfd_provenance(
         solver_version: tools.su2.version.clone(),
         model: format!("{:?}", cfd.model).to_lowercase(),
         turbulence_model: rans.then(|| "Spalart-Allmaras (SA-neg, FT2)".to_string()),
-        scheme: Some(format!("{:?}", cfd.scheme).to_lowercase()),
-        limiter: cfd.effective_limiter().map(|l| l.name().to_string()),
+        scheme: Some(scheme_name(cfd)),
+        limiter: effective_limiter_name(cfd),
         nondimensional: Some(cfd.is_nondimensional()),
         surface: opts.get("surface").and_then(|v| v.as_str()).unwrap_or("panel_mesh").to_string(),
         mesh: aero::quality::MeshProvenance {
@@ -817,6 +838,9 @@ pub fn build_table_with_progress(
             .collect(),
         convergence: convergence::ConvergenceSummary::from_cases(results.iter().map(|r| (r.spec.dir_name(), r.convergence()))),
         wall_seconds: t0.elapsed().as_secs_f64(),
+        scheme: Some(scheme_name(cfd)),
+        limiter: effective_limiter_name(cfd),
+        nondimensional: Some(cfd.is_nondimensional()),
         mesh_nodes: mesh.stats.nodes,
         mesh_cells: mesh.stats.cells,
         mesh_stats: Some(mesh.stats.clone()),
@@ -1097,14 +1121,14 @@ mod tests {
         // Euler: Roe and Venkatakrishnan, whatever the key says.
         let (scheme, limiter, _) = rec(CfdOptions::default());
         assert_eq!((name(&scheme), name(&limiter)), (Some("roe".into()), Some("venkatakrishnan".into())));
-        // RANS: the default is the edge-based Van Albada limiter; the limiter in effect is recorded, set or not.
+        // RANS: the default is the node-based Venkatakrishnan limiter; the limiter in effect is recorded, set or not.
         let (scheme, limiter, _) = rec(CfdOptions::rans());
-        assert_eq!((name(&scheme), name(&limiter)), (Some("roe".into()), Some("van_albada_edge".into())));
-        let (scheme, limiter, json) = rec(CfdOptions { limiter: Some(config::Limiter::Venkatakrishnan), ..CfdOptions::rans() });
         assert_eq!((name(&scheme), name(&limiter)), (Some("roe".into()), Some("venkatakrishnan".into())));
-        assert_eq!((json["scheme"].as_str(), json["limiter"].as_str()), (Some("roe"), Some("venkatakrishnan")));
+        let (scheme, limiter, json) = rec(CfdOptions { limiter: Some(config::Limiter::VanAlbadaEdge), ..CfdOptions::rans() });
+        assert_eq!((name(&scheme), name(&limiter)), (Some("roe".into()), Some("van_albada_edge".into())));
+        assert_eq!((json["scheme"].as_str(), json["limiter"].as_str()), (Some("roe"), Some("van_albada_edge")));
         let (scheme, limiter, _) = rec(CfdOptions { scheme: Scheme::Hllc, ..CfdOptions::rans() });
-        assert_eq!((name(&scheme), name(&limiter)), (Some("hllc".into()), Some("van_albada_edge".into())));
+        assert_eq!((name(&scheme), name(&limiter)), (Some("hllc".into()), Some("venkatakrishnan".into())));
         // JST has no limiter: the field is not written.
         let (scheme, limiter, json) = rec(CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() });
         assert_eq!((name(&scheme), limiter), (Some("jst".into()), None));
@@ -1122,14 +1146,46 @@ mod tests {
         };
         let stats = mesh::MeshStats::default();
         let rec = |o: CfdOptions| serde_json::to_value(cfd_provenance(&o, &report, &stats, &[], &[])).unwrap();
-        // SI units are recorded as such (a record without the field says nothing), for Euler and for RANS.
+        // SI units are recorded as such (a record without the field says nothing): Euler, `scheme = "jst"` and an explicit
+        // `false`. The RANS default, with the key left out, is the non-dimensional formulation, and so is an explicit `true`.
         assert_eq!(rec(CfdOptions::default())["nondimensional"], serde_json::json!(false));
-        assert_eq!(rec(CfdOptions::rans())["nondimensional"], serde_json::json!(false));
-        let on = rec(CfdOptions { nondimensional: true, ..CfdOptions::rans() });
+        assert_eq!(rec(CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() })["nondimensional"], serde_json::json!(false));
+        let si = rec(CfdOptions { nondimensional: Some(false), ..CfdOptions::rans() });
+        assert_eq!(si["nondimensional"], serde_json::json!(false));
+        let default = rec(CfdOptions::rans());
+        assert_eq!(default["nondimensional"], serde_json::json!(true));
+        let on = rec(CfdOptions { nondimensional: Some(true), ..CfdOptions::rans() });
         assert_eq!(on["nondimensional"], serde_json::json!(true));
         // The scheme and the limiter are recorded beside it, unchanged by the formulation.
-        let off = rec(CfdOptions::rans());
-        assert_eq!((on["scheme"].as_str(), on["limiter"].as_str()), (off["scheme"].as_str(), off["limiter"].as_str()));
+        assert_eq!((on["scheme"].as_str(), on["limiter"].as_str()), (si["scheme"].as_str(), si["limiter"].as_str()));
+        assert_eq!((default["scheme"].as_str(), default["limiter"].as_str()), (Some("roe"), Some("venkatakrishnan")));
+    }
+
+    #[test]
+    fn the_report_names_the_scheme_limiter_and_formulation_in_effect() {
+        let named = |o: &CfdOptions| (scheme_name(o), effective_limiter_name(o), o.is_nondimensional());
+        assert_eq!(named(&CfdOptions::default()), ("roe".into(), Some("venkatakrishnan".into()), false));
+        assert_eq!(named(&CfdOptions::rans()), ("roe".into(), Some("venkatakrishnan".into()), true));
+        let old = CfdOptions { limiter: Some(config::Limiter::VanAlbadaEdge), nondimensional: Some(false), ..CfdOptions::rans() };
+        assert_eq!(named(&old), ("roe".into(), Some("van_albada_edge".into()), false));
+        assert_eq!(named(&CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() }), ("jst".into(), None, false));
+        // The report writes them, and leaves out a limiter that does not exist.
+        let report = |o: &CfdOptions| {
+            let r = CfdReport {
+                scheme: Some(scheme_name(o)),
+                limiter: effective_limiter_name(o),
+                nondimensional: Some(o.is_nondimensional()),
+                ..Default::default()
+            };
+            serde_json::to_value(r).unwrap()
+        };
+        let j = report(&CfdOptions::rans());
+        assert_eq!((j["scheme"].as_str(), j["limiter"].as_str(), j["nondimensional"].as_bool()), (Some("roe"), Some("venkatakrishnan"), Some(true)));
+        let j = report(&CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() });
+        assert!(j.get("limiter").is_none() && j["nondimensional"] == serde_json::json!(false), "{j}");
+        // A report that does not say (the other callers build one by hand) writes none of the three.
+        let j = serde_json::to_value(CfdReport::default()).unwrap();
+        assert!(j.get("scheme").is_none() && j.get("limiter").is_none() && j.get("nondimensional").is_none(), "{j}");
     }
 
     #[test]

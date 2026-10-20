@@ -13,16 +13,15 @@
 //! * a record is removed with its restart file whenever the runner removes one ([`remove_restart`]), and the records of an
 //!   earlier run are removed when a case starts ([`clear`]: the restart files of that run are removed there as well). A record
 //!   of an earlier run is thus gone before the case writes its own, whichever stage ends the case first;
-//! * a restart file seeds a case only when [`check`] accepts it. A restart file without a record is read as `DIMENSIONAL`: a
-//!   default (SI) run reads a work directory without records as it reads one with them, a non-dimensional run rejects the
-//!   file.
+//! * a restart file seeds a case only when [`check`] accepts it. A restart file without a record is read as `DIMENSIONAL`: an
+//!   SI run (`nondimensional = false`, `scheme = "jst"`, Euler) reads a work directory without records as it reads one with
+//!   them, a non-dimensional run (the RANS default) rejects the file.
 //!
 //! The input hash of a case holds the SU2 text, which names the formulation, so a `done.json` of the other formulation is not
 //! accepted on resume either. The records protect the restart files, which the hash does not see. What they catch: a case
 //! directory that was copied or put together from runs of both formulations with the records beside the restart files, and,
 //! in a non-dimensional run, a restart file with no record. What they do not catch: a restart file that was replaced while its
-//! old record stayed, and a restart file with no record placed in a directory of a default (SI) run, which is read as SI
-//! units. The record names the formulation of the run that wrote the file; it does not look into the file.
+//! old record stayed, and a restart file with no record placed in a directory of an SI run, which is read as SI units. The record names the formulation of the run that wrote the file; it does not look into the file.
 
 use crate::config::{CfdOptions, REF_DIMENSIONAL};
 use crate::su2cfg::STARTUP_RESTART;
@@ -88,7 +87,7 @@ mod tests {
     use crate::test_tmp::TempDir;
 
     fn rans(nondimensional: bool) -> CfdOptions {
-        CfdOptions { nondimensional, ..CfdOptions::rans() }
+        CfdOptions { nondimensional: Some(nondimensional), ..CfdOptions::rans() }
     }
 
     #[test]
@@ -115,10 +114,15 @@ mod tests {
     fn a_restart_file_without_a_record_is_dimensional() {
         let dir = TempDir::new("formulation_none");
         let restart = dir.join("restart.dat");
-        // A work directory without records: a default run reads the file, a non-dimensional run rejects it.
+        // A work directory without records: an SI run reads the file, a non-dimensional run rejects it.
         assert!(check(&restart, &rans(false)).is_ok());
         let e = check(&restart, &rans(true)).unwrap_err();
         assert!(e.contains("no record") && e.contains("DIMENSIONAL") && e.contains("FREESTREAM_PRESS_EQ_ONE"), "{e}");
+        // The RANS default is the non-dimensional formulation: it rejects the file as the written-out `true` does, and
+        // `scheme = "jst"` (SI units when the key is left out) reads it.
+        let e = check(&restart, &CfdOptions::rans()).unwrap_err();
+        assert!(e.contains("no record") && e.contains("FREESTREAM_PRESS_EQ_ONE"), "{e}");
+        assert!(check(&restart, &CfdOptions { scheme: crate::config::Scheme::Jst, ..CfdOptions::rans() }).is_ok());
     }
 
     #[test]

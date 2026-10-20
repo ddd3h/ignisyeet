@@ -43,7 +43,7 @@
 //!   with the conservative settings ([`CaseFiles::conservative`]: CFL limited to [`RANS_CONSERVATIVE_CFL_FACTOR`]
 //!   `cfl`, SA equation at [`RANS_CONSERVATIVE_TURB_CFL`] of it), which the second-order stage then keeps.
 //! * [`Stage::Final`]: second-order (MUSCL) Roe, or HLLC for `scheme = "hllc"`, with the limiter of `aero.cfd.limiter`
-//!   (the edge-based Van Albada limiter by default, never frozen), restarted from the startup result
+//!   (the node-based Venkatakrishnan limiter by default, never frozen), restarted from the startup result
 //!   [`STARTUP_RESTART`]; history `history.csv`, restart `restart.dat`. A warm start runs this stage only, from the
 //!   neighbour's `restart.dat`. After a divergence the runner repeats it once from the startup result with the
 //!   conservative settings, which change the CFL limits and the CFL of the SA equation and nothing else: the flux, the
@@ -72,21 +72,22 @@
 //!
 //! RANS (`scheme = "roe"` or `"hllc"`): the second-order stage uses MUSCL with the limiter of `aero.cfd.limiter`, never
 //! frozen (no `LIMITER_ITER`; a Venkatakrishnan limiter frozen at iteration 100 or 400 diverged at the sharp fin
-//! leading edge of the Basic Finner). `"van_albada_edge"` (the default) writes `SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE`:
-//! each edge is limited by the difference between its own two nodes only, which does not bound the reconstruction by
-//! the other neighbours of the node. `"venkatakrishnan"` writes `SLOPE_LIMITER_FLOW= VENKATAKRISHNAN` with
+//! leading edge of the Basic Finner). `"venkatakrishnan"` (the default) writes `SLOPE_LIMITER_FLOW= VENKATAKRISHNAN` with
 //! `VENKAT_LIMITER_COEFF= 0.05`: a node-based limiter that keeps the reconstructed value at an edge essentially within
-//! the range of the values at all neighbours of the node (a smooth function: a small excursion remains possible). With
-//! the default the sample rocket at M 0.8 and the cone at M 2 converge; with `"venkatakrishnan"` the sample rocket
-//! stalls and the first attempt of the cone trips the divergence rule (the density residual chatters). The first-order
-//! startup stage has no limiter. Roe writes `USE_ACCURATE_FLUX_JACOBIANS= YES`; SU2 8.3 reads that flag in the
+//! the range of the values at all neighbours of the node (a smooth function: a small excursion remains possible).
+//! `"van_albada_edge"` writes `SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE`: each edge is limited by the difference between its own
+//! two nodes only, which does not bound the reconstruction by the other neighbours of the node. In SI units
+//! (`nondimensional = false`) the sample rocket at M 0.8 and the cone at M 2 converge with the edge-based limiter; with
+//! `"venkatakrishnan"` the sample rocket stalls and the first attempt of the cone trips the divergence rule (the density
+//! residual chatters). The first-order startup stage has no limiter. Roe writes `USE_ACCURATE_FLUX_JACOBIANS= YES`; SU2 8.3 reads that flag in the
 //! AUSM+up(2) and SLAU(2) fluxes only, so it does not change the Roe flux, and HLLC does not get it. HLLC takes no
 //! entropy-fix parameter either (`ENTROPY_FIX_COEFF` is read by the Roe flux, not by HLLC). Green-Gauss gradients for
 //! the viscous and turbulence terms, weighted-least-squares reconstruction gradients (also for HLLC), first-order
 //! upwind SA (`SCALAR_UPWIND`), FGMRES + ILU(0) at a relative tolerance of 0.05 with at most 25 iterations (the loose
 //! solve is what lets the CFL reach its cap), CFL between `0.2 cfl` and `40 cfl`.
-//! `aero.cfd.nondimensional = true` writes `REF_DIMENSIONALIZATION= FREESTREAM_PRESS_EQ_ONE` instead of `DIMENSIONAL` in every
-//! stage of every case (the startup, the second-order stage and the conservative retry of both) and changes nothing else:
+//! The formulation of a RANS case follows `aero.cfd.nondimensional`, which is `true` when it is not set (`scheme = "jst"` and
+//! Euler: SI units): `REF_DIMENSIONALIZATION= FREESTREAM_PRESS_EQ_ONE` in every stage of every case (the startup, the
+//! second-order stage and the conservative retry of both), `DIMENSIONAL` with `false`; nothing else in the file depends on it.
 //! SU2 then solves with the freestream pressure, density and temperature equal to 1. Its Venkatakrishnan threshold
 //! (`(VENKAT_LIMITER_COEFF * 1 m)^3` in the square of each limited variable) is then a neighbour difference of about 1 % of the
 //! freestream value of each variable, where in SI units it is negligible against any difference of the pressure, the velocity
@@ -317,7 +318,7 @@ pub fn su2_config_case(opt: &CfdOptions, spec: &CaseSpec, dims: &RefDims, atm: &
             c.kv("MUSCL_FLOW", "NO");
         } else {
             c.kv("MUSCL_FLOW", "YES");
-            // The edge-based Van Albada limiter (the RANS default), or the node-based Venkatakrishnan limiter (Euler; RANS on
+            // The node-based Venkatakrishnan limiter (Euler; the RANS default), or the edge-based Van Albada limiter (RANS on
             // request).
             match opt.effective_limiter() {
                 Some(Limiter::VanAlbadaEdge) => c.kv("SLOPE_LIMITER_FLOW", "VAN_ALBADA_EDGE"),
@@ -580,6 +581,7 @@ mod tests {
             "SA_OPTIONS= ( NEGATIVE, WITHFT2 )",
             "VISCOSITY_MODEL= SUTHERLAND",
             "FREESTREAM_NU_FACTOR= 3.0",
+            "REF_DIMENSIONALIZATION= FREESTREAM_PRESS_EQ_ONE",
             "MARKER_HEATFLUX= ( wall, 0.0, base, 0.0 )",
             "MARKER_MONITORING= ( wall, base )",
             "MARKER_SYM= ( symmetry )",
@@ -627,7 +629,8 @@ mod tests {
             "RESTART_SOL= YES",
             "SOLUTION_FILENAME= restart.dat",
             "MUSCL_FLOW= YES",
-            "SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE",
+            "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN",
+            "VENKAT_LIMITER_COEFF= 0.05",
             "ITER= 4000",
             "CONV_FIELD= ( RMS_DENSITY, RMS_NU_TILDE )",
             "CONV_RESIDUAL_MINVAL= -14",
@@ -671,16 +674,18 @@ mod tests {
     }
 
     /// The RANS texts of the frozen set, in this order: startup, final stage (cold, own restart, warm), each with the retry,
-    /// a wall function, the full model, a sideslip case, multigrid with another CFL, and `scheme = "jst"` (final, startup,
-    /// retry; left out of the non-dimensional set, which `scheme = "jst"` does not allow).
-    fn rans_text_set(limiter: Option<Limiter>, nondimensional: bool) -> Vec<String> {
+    /// a wall function, the full model, a sideslip case, multigrid with another CFL (11 texts), and `scheme = "jst"` (final,
+    /// startup, retry: 3 texts, always in SI units and without a limiter; `nondimensional = Some(true)` is an error for it and
+    /// gives the unset key here). `limiter` and `nondimensional` are the keys as written: `None` is the key left out.
+    fn rans_text_set(limiter: Option<Limiter>, nondimensional: Option<bool>) -> Vec<String> {
         let (own, warm) = rans_files();
         let startup = CaseFiles { stage: Stage::Startup, ..Default::default() };
         let cons = |f: &CaseFiles| CaseFiles { conservative: true, ..f.clone() };
         let set = |o: CfdOptions| CfdOptions { limiter, nondimensional, ..o };
         let rans = set(CfdOptions::rans());
         let full = set(CfdOptions { symmetry: false, ..CfdOptions::rans() });
-        let mut texts = vec![
+        let jst = CfdOptions { scheme: Scheme::Jst, limiter: None, nondimensional: nondimensional.filter(|&v| !v), ..CfdOptions::rans() };
+        vec![
             su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &startup),
             su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &own),
             su2_config(&rans, 0.8, 4.0, &dims(), &atm(), &CaseFiles::default()),
@@ -692,68 +697,134 @@ mod tests {
             su2_config(&full, 1.5, 2.0, &dims(), &atm(), &own),
             su2_config_case(&full, &CaseSpec { mach: 1.1, alpha_deg: 2.0, beta_deg: 4.0, roll_hat: 0.0 }, &dims(), &atm(), &warm),
             su2_config(&set(CfdOptions { multigrid: Some(2), cfl: 3.0, iterations: 1500, ..CfdOptions::rans() }), 3.1, 0.0, &dims(), &atm(), &own),
-        ];
-        if !nondimensional {
-            let jst = CfdOptions { scheme: Scheme::Jst, limiter: None, ..CfdOptions::rans() };
-            texts.extend([
-                su2_config(&jst, 0.8, 4.0, &dims(), &atm(), &own),
-                su2_config(&jst, 0.8, 4.0, &dims(), &atm(), &startup),
-                su2_config(&jst, 0.8, 4.0, &dims(), &atm(), &cons(&own)),
-            ]);
-        }
-        texts
+            su2_config(&jst, 0.8, 4.0, &dims(), &atm(), &own),
+            su2_config(&jst, 0.8, 4.0, &dims(), &atm(), &startup),
+            su2_config(&jst, 0.8, 4.0, &dims(), &atm(), &cons(&own)),
+        ]
     }
 
-    /// The RANS texts (stage by stage, first attempt and retry, warm and cold start, wall function, full model, multigrid,
-    /// a sideslip case, and `scheme = "jst"`) are fixed: the case hashes of caches made with them stay valid. The default
-    /// limiter and a spelled-out `"van_albada_edge"` give the same texts, and so does `nondimensional = false`.
-    #[test]
-    fn rans_default_and_jst_config_texts_are_frozen() {
-        let default = rans_text_set(None, false);
-        assert_eq!(default.len(), 14);
-        let default = default.concat();
-        assert_eq!(crate::case::hash_parts(&[default.as_bytes()]), "2f24f1c145e7bf0b", "{default}");
-        assert_eq!(default, rans_text_set(Some(Limiter::VanAlbadaEdge), false).concat());
-    }
+    /// The texts of the 11 non-`jst` entries of [`rans_text_set`] and of its 3 `jst` entries.
+    const NON_JST_TEXTS: usize = 11;
 
     const SI_LINE: &str = "REF_DIMENSIONALIZATION= DIMENSIONAL";
     const ND_LINE: &str = "REF_DIMENSIONALIZATION= FREESTREAM_PRESS_EQ_ONE";
+    const EDGE_LINE: &str = "SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE";
+    const VENKAT_LINES: &str = "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN\nVENKAT_LIMITER_COEFF= 0.05";
 
-    /// `nondimensional = true` changes the units line and nothing else, in every stage of every case: the startup, the
-    /// second-order stage (cold, own restart, warm) and the conservative retry of both. With `limiter = "venkatakrishnan"` the
-    /// limiter lines of the second-order stage differ as well.
+    /// The RANS texts of the explicit Van Albada edge limiter in SI units (stage by stage, first attempt and retry, warm and
+    /// cold start, wall function, full model, multigrid, a sideslip case, and `scheme = "jst"`) are fixed: the case hashes of
+    /// caches made with them stay valid. The hash is that of the texts the RANS default wrote before the defaults followed the
+    /// non-dimensional Venkatakrishnan setting.
     #[test]
-    fn nondimensional_differs_from_the_default_in_the_units_line_only() {
-        let default = rans_text_set(None, false);
-        for limiter in [None, Some(Limiter::VanAlbadaEdge), Some(Limiter::Venkatakrishnan)] {
-            let nd = rans_text_set(limiter, true);
-            assert_eq!(nd.len(), 11);
-            for (k, (si, nd)) in default.iter().zip(&nd).enumerate() {
-                let count = |t: &str, line: &str| t.lines().filter(|l| *l == line).count();
-                assert_eq!((count(si, SI_LINE), count(si, ND_LINE)), (1, 0), "text {k}");
-                assert_eq!((count(nd, SI_LINE), count(nd, ND_LINE)), (0, 1), "text {k} {limiter:?}");
-                let mut want = si.replace(SI_LINE, ND_LINE);
-                if limiter == Some(Limiter::Venkatakrishnan) {
-                    want = want.replace("SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE", "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN\nVENKAT_LIMITER_COEFF= 0.05");
+    fn rans_explicit_van_albada_si_config_texts_are_frozen() {
+        let old = rans_text_set(Some(Limiter::VanAlbadaEdge), Some(false));
+        assert_eq!(old.len(), 14);
+        let old = old.concat();
+        assert_eq!(crate::case::hash_parts(&[old.as_bytes()]), "2f24f1c145e7bf0b", "{old}");
+    }
+
+    /// The RANS default texts (the keys left out) are fixed. They are the texts of `limiter = "venkatakrishnan"` with
+    /// `nondimensional = true` written out, and differ from the explicit old settings in the limiter lines and the units line
+    /// of the cases with a second-order stage and in nothing else; the `scheme = "jst"` texts are the old ones.
+    #[test]
+    fn rans_default_config_texts_are_frozen_and_are_the_old_text_with_the_venkatakrishnan_and_units_lines() {
+        let default = rans_text_set(None, None);
+        assert_eq!(default.len(), 14);
+        let written = rans_text_set(Some(Limiter::Venkatakrishnan), Some(true));
+        assert_eq!(default, written, "the default is the written-out Venkatakrishnan non-dimensional setting");
+        assert_eq!(crate::case::hash_parts(&[default.concat().as_bytes()]), "c1c25f259a4396b9", "{}", default.concat());
+        let old = rans_text_set(Some(Limiter::VanAlbadaEdge), Some(false));
+        for (k, (new, old)) in default.iter().zip(&old).enumerate() {
+            if k >= NON_JST_TEXTS {
+                assert_eq!(new, old, "the jst text {k} does not depend on the defaults");
+                assert!(has(new, SI_LINE) && !new.contains("LIMITER"));
+                continue;
+            }
+            // Old text + the units line + the Venkatakrishnan lines in place of the edge line (the startup stage has no limiter).
+            let want = old.replace(SI_LINE, ND_LINE).replace(EDGE_LINE, VENKAT_LINES);
+            assert_eq!(*new, want, "text {k}");
+            assert_eq!((new.lines().filter(|l| *l == ND_LINE).count(), new.lines().filter(|l| *l == SI_LINE).count()), (1, 0), "text {k}");
+            let second_order = has(new, "MUSCL_FLOW= YES");
+            assert_eq!(has(new, "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN") && has(new, "VENKAT_LIMITER_COEFF= 0.05"), second_order, "text {k}");
+            assert!(!new.contains("VAN_ALBADA") && !new.contains("LIMITER_ITER"), "text {k}");
+        }
+    }
+
+    /// The two keys are independent: each explicit value gives the old texts on its own axis. `nondimensional` changes the units
+    /// line and nothing else, in every stage of every case (the startup, the second-order stage in its cold, own-restart and warm
+    /// forms, and the conservative retry of both); `limiter` changes the limiter lines of the second-order stage and nothing
+    /// else. All four combinations are fixed, for Roe and for HLLC.
+    #[test]
+    fn the_limiter_and_the_formulation_are_independent_axes_of_the_text() {
+        use Limiter::{VanAlbadaEdge as E, Venkatakrishnan as V};
+        let base = rans_text_set(Some(E), Some(false));
+        for (limiter, nd) in [(Some(E), Some(false)), (Some(E), Some(true)), (Some(V), Some(false)), (Some(V), Some(true))] {
+            let t = rans_text_set(limiter, nd);
+            for (k, (t, b)) in t.iter().zip(&base).enumerate().take(NON_JST_TEXTS) {
+                let mut want = b.clone();
+                if nd == Some(true) {
+                    want = want.replace(SI_LINE, ND_LINE);
                 }
-                assert_eq!(*nd, want, "text {k} {limiter:?}");
+                if limiter == Some(V) {
+                    want = want.replace(EDGE_LINE, VENKAT_LINES);
+                }
+                assert_eq!(*t, want, "text {k} {limiter:?} {nd:?}");
+            }
+            // The key unset on one axis is the default of that axis, written out.
+            let (v_default, nd_default) = (limiter == Some(V), nd == Some(true));
+            if v_default {
+                assert_eq!(rans_text_set(None, nd)[..NON_JST_TEXTS], t[..NON_JST_TEXTS]);
+            }
+            if nd_default {
+                assert_eq!(rans_text_set(limiter, None)[..NON_JST_TEXTS], t[..NON_JST_TEXTS]);
             }
         }
-        // The stages named: the startup and its retry, the second-order stage and its retry all carry the line.
+        // The same for HLLC, whose second-order stage differs from the Roe one in the flux line (and the Jacobian flag) only.
         let (own, warm) = rans_files();
+        for scheme in [Scheme::Roe, Scheme::Hllc] {
+            let text = |limiter, nd, f: &CaseFiles| {
+                su2_config(&CfdOptions { scheme, limiter, nondimensional: nd, ..CfdOptions::rans() }, 2.0, 4.0, &dims(), &atm(), f)
+            };
+            for f in [&own, &warm, &CaseFiles { conservative: true, ..own.clone() }] {
+                let base = text(Some(E), Some(false), f);
+                assert!(
+                    has(&base, SI_LINE)
+                        && has(&base, EDGE_LINE)
+                        && has(&base, &format!("CONV_NUM_METHOD_FLOW= {}", if scheme == Scheme::Roe { "ROE" } else { "HLLC" }))
+                );
+                for (limiter, nd) in [(Some(E), Some(true)), (Some(V), Some(false)), (Some(V), Some(true)), (None, None)] {
+                    let mut want = base.clone();
+                    if nd.unwrap_or(true) {
+                        want = want.replace(SI_LINE, ND_LINE);
+                    }
+                    if limiter.unwrap_or(V) == V {
+                        want = want.replace(EDGE_LINE, VENKAT_LINES);
+                    }
+                    assert_eq!(text(limiter, nd, f), want, "{scheme:?} {limiter:?} {nd:?} {f:?}");
+                }
+            }
+        }
+        // The stages named: the startup and its retry, the second-order stage and its retry all carry the units line.
         let startup = CaseFiles { stage: Stage::Startup, ..Default::default() };
-        let o = CfdOptions { nondimensional: true, limiter: Some(Limiter::Venkatakrishnan), ..CfdOptions::rans() };
-        for f in [
-            startup.clone(),
-            CaseFiles { conservative: true, ..startup },
-            CaseFiles::default(),
-            own.clone(),
-            CaseFiles { conservative: true, ..own },
-            warm.clone(),
-            CaseFiles { conservative: true, ..warm },
-        ] {
-            let t = su2_config(&o, 2.0, 4.0, &dims(), &atm(), &f);
-            assert!(has(&t, ND_LINE) && !t.contains("REF_DIMENSIONALIZATION= DIMENSIONAL"), "{f:?}\n{t}");
+        for scheme in [Scheme::Roe, Scheme::Hllc] {
+            for nd in [None, Some(true)] {
+                let o = CfdOptions { scheme, nondimensional: nd, ..CfdOptions::rans() };
+                for f in [
+                    startup.clone(),
+                    CaseFiles { conservative: true, ..startup.clone() },
+                    CaseFiles::default(),
+                    own.clone(),
+                    CaseFiles { conservative: true, ..own.clone() },
+                    warm.clone(),
+                    CaseFiles { conservative: true, ..warm.clone() },
+                ] {
+                    let t = su2_config(&o, 2.0, 4.0, &dims(), &atm(), &f);
+                    assert!(has(&t, ND_LINE) && !t.contains("REF_DIMENSIONALIZATION= DIMENSIONAL"), "{f:?}\n{t}");
+                    let si = su2_config(&CfdOptions { nondimensional: Some(false), ..o.clone() }, 2.0, 4.0, &dims(), &atm(), &f);
+                    assert!(has(&si, SI_LINE) && !si.contains("FREESTREAM_PRESS_EQ_ONE"), "{f:?}\n{si}");
+                    assert_eq!(si.replace(SI_LINE, ND_LINE), t);
+                }
+            }
         }
     }
 
@@ -762,11 +833,25 @@ mod tests {
         let (_, warm) = rans_files();
         for o in [CfdOptions::default(), CfdOptions { scheme: Scheme::Hllc, ..Default::default() }] {
             let si = su2_config(&o, 0.8, 4.0, &dims(), &atm(), &warm);
-            // The key is refused for Euler; whatever reached the writer, the Euler file stays in SI units.
-            let keyed = su2_config(&CfdOptions { nondimensional: true, ..o.clone() }, 0.8, 4.0, &dims(), &atm(), &warm);
-            assert_eq!(si, keyed);
+            // An explicit `true` is refused for Euler; whatever reached the writer, the Euler file stays in SI units.
+            for key in [Some(true), Some(false)] {
+                let keyed = su2_config(&CfdOptions { nondimensional: key, ..o.clone() }, 0.8, 4.0, &dims(), &atm(), &warm);
+                assert_eq!(si, keyed);
+            }
             assert!(has(&si, SI_LINE));
         }
+    }
+
+    /// `scheme = "jst"` has no limiter and no reconstruction: the defaults of the two keys do not turn it into an error, and its
+    /// texts are in SI units.
+    #[test]
+    fn rans_jst_with_the_keys_left_out_is_valid_and_in_si_units() {
+        let (own, _) = rans_files();
+        let o = CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() };
+        o.validate().unwrap();
+        let t = su2_config(&o, 0.8, 4.0, &dims(), &atm(), &own);
+        assert!(has(&t, SI_LINE) && has(&t, "CONV_NUM_METHOD_FLOW= JST") && !t.contains("LIMITER") && !t.contains("FREESTREAM_PRESS_EQ_ONE"), "{t}");
+        assert_eq!(t, su2_config(&CfdOptions { nondimensional: Some(false), ..o }, 0.8, 4.0, &dims(), &atm(), &own));
     }
 
     /// Only the lines of the pseudo-time path may differ between the first attempt and the retry.
@@ -780,8 +865,8 @@ mod tests {
         let mut checked = 0;
         for scheme in [Scheme::Roe, Scheme::Hllc, Scheme::Jst] {
             for limiter in [None, Some(Limiter::Venkatakrishnan), Some(Limiter::VanAlbadaEdge)] {
-                for nondimensional in [false, true] {
-                    if scheme == Scheme::Jst && (limiter.is_some() || nondimensional) {
+                for nondimensional in [None, Some(false), Some(true)] {
+                    if scheme == Scheme::Jst && (limiter.is_some() || nondimensional == Some(true)) {
                         continue;
                     }
                     let o = CfdOptions { scheme, limiter, nondimensional, ..CfdOptions::rans() };
@@ -790,7 +875,7 @@ mod tests {
                             let first = su2_config(&o, 2.0, 4.0, &dims(), &atm(), &CaseFiles { stage, conservative: false, ..base.clone() });
                             let retry = su2_config(&o, 2.0, 4.0, &dims(), &atm(), &CaseFiles { stage, conservative: true, ..base.clone() });
                             assert_ne!(first, retry);
-                            assert_eq!(without_cfl_lines(&first), without_cfl_lines(&retry), "{scheme:?} {limiter:?} {nondimensional} {stage:?}");
+                            assert_eq!(without_cfl_lines(&first), without_cfl_lines(&retry), "{scheme:?} {limiter:?} {nondimensional:?} {stage:?}");
                             assert!(has(&retry, "CFL_ADAPT_PARAM= ( 0.5, 1.2, 1.000, 20.0 )") && has(&retry, "CFL_REDUCTION_TURB= 0.2"), "{retry}");
                             checked += 1;
                         }
@@ -798,26 +883,26 @@ mod tests {
                 }
             }
         }
-        assert_eq!(checked, (7 + 6) * 2 * 3);
+        assert_eq!(checked, (9 + 9 + 2) * 2 * 3);
     }
 
     #[test]
     fn rans_second_order_stage_limiter_lines() {
         let (own, _) = rans_files();
         let line = |o: &CfdOptions| su2_config(o, 0.8, 4.0, &dims(), &atm(), &own);
-        // Unset: the edge-based Van Albada limiter, its line only and no LIMITER_ITER (never frozen).
+        // Unset: the node-based Venkatakrishnan limiter with K = 0.05, not frozen: two lines and no LIMITER_ITER.
         let d = line(&CfdOptions::rans());
-        assert!(has(&d, "MUSCL_FLOW= YES") && has(&d, "SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE"), "{d}");
-        assert!(!d.contains("LIMITER_ITER") && !d.contains("VENKAT"), "{d}");
-        // Spelled out: the same text.
-        assert_eq!(d, line(&CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), ..CfdOptions::rans() }));
-        // Venkatakrishnan with K = 0.05, not frozen: two lines instead of one.
-        let v = line(&CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..CfdOptions::rans() });
         for l in ["MUSCL_FLOW= YES", "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN", "VENKAT_LIMITER_COEFF= 0.05"] {
-            assert!(has(&v, l), "missing {l:?} in\n{v}");
+            assert!(has(&d, l), "missing {l:?} in\n{d}");
         }
-        assert!(!v.contains("LIMITER_ITER") && !v.contains("VAN_ALBADA"), "{v}");
-        assert_eq!(d.replace("SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE", "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN\nVENKAT_LIMITER_COEFF= 0.05"), v);
+        assert!(!d.contains("LIMITER_ITER") && !d.contains("VAN_ALBADA"), "{d}");
+        // Spelled out: the same text.
+        assert_eq!(d, line(&CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..CfdOptions::rans() }));
+        // The edge-based Van Albada limiter, not frozen: its line only.
+        let v = line(&CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), ..CfdOptions::rans() });
+        assert!(has(&v, "MUSCL_FLOW= YES") && has(&v, EDGE_LINE), "{v}");
+        assert!(!v.contains("LIMITER_ITER") && !v.contains("VENKAT"), "{v}");
+        assert_eq!(d.replace(VENKAT_LINES, EDGE_LINE), v);
         // The first-order startup stage has no limiter whichever is set.
         let startup = CaseFiles { stage: Stage::Startup, ..Default::default() };
         for limiter in [None, Some(Limiter::Venkatakrishnan), Some(Limiter::VanAlbadaEdge)] {
@@ -859,25 +944,24 @@ mod tests {
             "MUSCL_FLOW= YES",
             "NUM_METHOD_GRAD= GREEN_GAUSS",
             "NUM_METHOD_GRAD_RECON= WEIGHTED_LEAST_SQUARES",
-            "SLOPE_LIMITER_FLOW= VAN_ALBADA_EDGE",
+            "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN",
+            "VENKAT_LIMITER_COEFF= 0.05",
         ] {
             assert!(has(&rans_hllc, l), "missing {l:?} in\n{rans_hllc}");
         }
         assert!(
             !rans_hllc.contains("LIMITER_ITER")
-                && !rans_hllc.contains("VENKAT")
+                && !rans_hllc.contains("VAN_ALBADA")
                 && !rans_hllc.contains("ENTROPY")
                 && !rans_hllc.contains("USE_ACCURATE_FLUX_JACOBIANS"),
             "{rans_hllc}"
         );
         assert_eq!(rans_roe.replace("CONV_NUM_METHOD_FLOW= ROE", "CONV_NUM_METHOD_FLOW= HLLC").replace("USE_ACCURATE_FLUX_JACOBIANS= YES\n", ""), rans_hllc);
-        // The Venkatakrishnan limiter works with HLLC the same way.
-        let both = at(&CfdOptions { scheme: Scheme::Hllc, limiter: Some(Limiter::Venkatakrishnan), ..CfdOptions::rans() }, &own);
-        assert!(
-            has(&both, "CONV_NUM_METHOD_FLOW= HLLC") && has(&both, "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN") && has(&both, "VENKAT_LIMITER_COEFF= 0.05"),
-            "{both}"
-        );
-        assert!(!both.contains("VAN_ALBADA") && !both.contains("LIMITER_ITER"), "{both}");
+        // The Van Albada edge limiter works with HLLC the same way.
+        let both = at(&CfdOptions { scheme: Scheme::Hllc, limiter: Some(Limiter::VanAlbadaEdge), ..CfdOptions::rans() }, &own);
+        assert!(has(&both, "CONV_NUM_METHOD_FLOW= HLLC") && has(&both, EDGE_LINE), "{both}");
+        assert!(!both.contains("VENKAT") && !both.contains("LIMITER_ITER"), "{both}");
+        assert_eq!(rans_hllc.replace(VENKAT_LINES, EDGE_LINE), both);
         // The RANS startup stage is the same first-order Roe text whichever scheme the second-order stage uses.
         let startup = CaseFiles { stage: Stage::Startup, ..Default::default() };
         let a = at(&CfdOptions::rans(), &startup);

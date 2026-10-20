@@ -162,7 +162,8 @@ pub fn check_case_outputs(dir: &Path, required: bool) -> Result<(), String> {
 
 /// [`check_case_outputs`] for the restart file `restart` (`restart.dat`, or `restart_startup.dat` of a RANS startup stage).
 pub fn check_outputs(dir: &Path, restart: &str, required: bool) -> Result<(), String> {
-    const AFTER: &str = "SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run";
+    const AFTER: &str = "SU2 was stopped while it was writing the file, or the disk is full. The case is solved again when the table is built again \
+                         (`ignisyeet aero --force` if the run wrote a table)";
     let path = dir.join(restart);
     if path.exists() {
         if let Some(why) = restart_incomplete(&path) {
@@ -301,7 +302,10 @@ mod tests {
         // each of them, cut, is an error with its own code
         let whole = restart_bytes(2, 3);
         std::fs::write(dir.join("restart.dat"), &whole[..whole.len() - 3]).unwrap();
-        assert!(check_case_outputs(&dir, false).unwrap_err().starts_with("[IY-F124] restart.dat is incomplete"));
+        let e = check_case_outputs(&dir, false).unwrap_err();
+        assert!(e.starts_with("[IY-F124] restart.dat is incomplete"), "{e}");
+        // A table built from the run is reused by a plain `aero`: the case is solved again only when the table is built again.
+        assert!(e.ends_with("solved again when the table is built again (`ignisyeet aero --force` if the run wrote a table)"), "{e}");
         std::fs::write(dir.join("restart.dat"), &whole).unwrap();
         std::fs::write(dir.join("surface_flow.vtk"), &vtk_text()[..60]).unwrap();
         assert!(check_case_outputs(&dir, false).unwrap_err().starts_with("[IY-F125] surface_flow.vtk is incomplete"));

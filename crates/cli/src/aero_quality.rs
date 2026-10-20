@@ -267,7 +267,8 @@ pub fn findings(stats: &QualityStats, table: &AeroTable) -> Findings {
             range_text(stats, &stats.unconverged),
             failed(
                 &stats.bridged_unconverged,
-                "failed.json in the directory of the case says why it failed, and cfd_cases.csv lists it with the status failed; run aero again after the cause is fixed"
+                "failed.json in the directory of the case says why it failed, and cfd_cases.csv lists it with the status failed; after the cause is fixed, \
+                 `ignisyeet aero --force` solves it again (without --force an unchanged configuration reuses the table)"
             )
         );
         f.warnings.push(format!("[IY-O550] {body} (exit status 3, IY-O034)"));
@@ -287,12 +288,12 @@ pub fn findings(stats: &QualityStats, table: &AeroTable) -> Findings {
         let n = stats.unverified.lookups;
         f.warnings.push(format!(
             "[IY-O552] {n} of {total} aero lookups used table nodes of CFD cases whose convergence is unknown ({}): a case whose stored result has no \
-             convergence classification, or with too little history to judge it; delete their done.json in the CFD working directory and run aero again to \
-             solve and classify them{}",
+             convergence classification, or with too little history to judge it; delete their done.json in the CFD working directory and run \
+             `ignisyeet aero --force` to solve and classify them{}",
             range_text(stats, &stats.unverified),
             failed(
                 &stats.bridged_unverified,
-                "a case that failed has no done.json: failed.json in its directory says why it failed, and aero solves it again when it is run again"
+                "a case that failed has no done.json: failed.json in its directory says why it failed, and `ignisyeet aero --force` solves it again"
             )
         ));
     }
@@ -417,7 +418,7 @@ mod tests {
         assert_eq!(w.len(), 3, "{w:?}");
         assert!(w[0].starts_with("[IY-O550] 3 of 4 ") && w[0].ends_with("(exit status 3, IY-O034)"), "{}", w[0]);
         assert!(w[1].starts_with("[IY-O551] 2 of 4 aero lookups used table nodes outside the Mach range of the CFD cases (Mach 2.50 to 3.00"), "{}", w[1]);
-        assert!(w[2].starts_with("[IY-O552] 1 of 4 "), "{}", w[2]);
+        assert!(w[2].starts_with("[IY-O552] 1 of 4 ") && w[2].contains("run `ignisyeet aero --force` to solve and classify them"), "{}", w[2]);
         let j = json(&s, &t, "cfd");
         assert_eq!((j["nodes_converged"].as_bool(), j["within_mach_range"].as_bool(), j["known"].as_bool()), (Some(false), Some(false), Some(true)));
         assert_eq!(j["lookups"], 4);
@@ -460,8 +461,11 @@ mod tests {
         let why = f.not_usable.as_deref().unwrap();
         assert!(why.contains("(1 stalled, 1 diverged;") && why.contains("; 1 of them used nodes that rest on a case that failed (Mach 1.00 to 1.00"), "{why}");
         assert!(why.contains("failed.json") && why.contains("status failed"), "{why}");
+        // A plain `aero` reuses the cached table: the remedy names --force.
+        assert!(why.contains("after the cause is fixed, `ignisyeet aero --force` solves it again"), "{why}");
         let w = f.warnings.iter().find(|w| w.starts_with("[IY-O552]")).unwrap();
         assert!(w.contains("; 1 of them used nodes that rest on a case that failed (Mach 3.00 to 3.00") && w.contains("has no done.json"), "{w}");
+        assert!(w.contains("says why it failed, and `ignisyeet aero --force` solves it again"), "{w}");
         // A table that has no such node says null, and the messages carry no clause and no remark about failed cases.
         let plain = table(|_| NodeQuality::new(Origin::Interpolated, Some(Convergence::Stalled)));
         plain.lookup(0.5, 0.02);

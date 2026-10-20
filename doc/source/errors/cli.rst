@@ -745,7 +745,7 @@ IY-O045
 
 メッセージ::
 
-    error[IY-O045]: cfd-gci: <DIR> records no size_factor of the mesh (neither a mesh_stats.json of the mesh directories nor `mesh_stats` or `mach_meshes` of cfd_report.json): the output has no size_factor record; run `ignisyeet aero` again for this level
+    error[IY-O045]: cfd-gci: <DIR> records no size_factor of the mesh (neither a mesh_stats.json of the mesh directories nor `mesh_stats` or `mach_meshes` of cfd_report.json): the output has no size_factor record; rebuild this level with `ignisyeet aero --force`
 
 意味
     ディレクトリの結果に、メッシュの細かさの倍率（``size_factor``）が記録されていない。段の順序と細かさの比が決まらないので、格子収束指標を求めない。

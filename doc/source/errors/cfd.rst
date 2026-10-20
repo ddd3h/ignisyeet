@@ -1999,8 +1999,8 @@ IY-F124
 
 メッセージ::
 
-    error[IY-F124]: <restart.dat|restart_startup.dat> is incomplete: <reason>; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run
-    error[IY-F124]: <restart.dat|restart_startup.dat> is missing: SU2 writes it when it finishes; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run
+    error[IY-F124]: <restart.dat|restart_startup.dat> is incomplete: <reason>; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again when the table is built again (`ignisyeet aero --force` if the run wrote a table)
+    error[IY-F124]: <restart.dat|restart_startup.dat> is missing: SU2 writes it when it finishes; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again when the table is built again (`ignisyeet aero --force` if the run wrote a table)
 
 意味
     ケースの最後に SU2 が残したリスタートファイル（``restart.dat``、RANS の初期段階では ``restart_startup.dat``）が途中で切れている。ファイルは、変数の数と点の数が先頭に書かれ、それから決まる大きさと一致しなければならない。2 行目は、終わるよう頼んだ（または止めた）SU2 が、最後の書き込みでこのファイルを残さなかったときである。切れたファイルも欠けたファイルも、次のケースの初期値にも、再開にも使わない。ケースは失敗扱いで、結果の表は周囲のケースで補われる。大きさの確認は、書き込みの途中で止められたファイルが、大きさだけ満たして中に書かれなかった部分を持つ場合は見つけられない（SU2 は各プロセスが自分の位置に書く）。そのため SU2 は、書き込みの途中で止めずに、終わるのを待つ。
@@ -2023,8 +2023,8 @@ IY-F125
 
 メッセージ::
 
-    error[IY-F125]: <surface_flow.vtk|surface_flow.csv> is incomplete: <reason>; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run
-    error[IY-F125]: <surface_flow.vtk|surface_flow.csv> is missing: SU2 writes it when it finishes; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again on the next run
+    error[IY-F125]: <surface_flow.vtk|surface_flow.csv> is incomplete: <reason>; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again when the table is built again (`ignisyeet aero --force` if the run wrote a table)
+    error[IY-F125]: <surface_flow.vtk|surface_flow.csv> is missing: SU2 writes it when it finishes; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again when the table is built again (`ignisyeet aero --force` if the run wrote a table)
 
 意味
     ケースの最後に SU2 が残した壁面の出力（``surface_flow.vtk`` または ``surface_flow.csv``）が途中で切れている。2 行目は、終わるよう頼んだ（または止めた）SU2 が、最後の書き込みでこのファイルを残さなかったときである。VTK は点、セル、各量の値の数が先頭に書かれ、それと実際の数が一致しなければならない。CSV は VTK の点の数だけの行を持ち、最後が改行で終わらなければならない。切れたファイルは壁面の :math:`y^+` の確認にも、:math:`C_p` の読み取りにも使わない。ケースは失敗扱いで、結果の表は周囲のケースで補われる。

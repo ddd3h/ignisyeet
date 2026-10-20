@@ -12,7 +12,8 @@ defaults: CAD wall, half domain, wall_size 1.5 mm, yplus 1, fin-tip edges refine
 non-dimensional formulation, mirror angle treatment), run A without and run C with aero.cfd.wake_refinement = true, both at
 the same Mach numbers. Read from each: cfd_report.json (axial_breakdown, mach_meshes, base_crosscheck of run C),
 cfd_cases.csv (status, rans_verdict and convergence of the cases at alpha 0 and +-1, raw CN and nose moment at +-1) and
-aero_table.json (version and commit of the build in its provenance).
+aero_table.json (build, numerics and wall size of its provenance). The header of the CSV describes each run from these records
+(build, numerics, angles, ranks, the tip-edge and near-wake refinement of its meshes, the gmsh retries of the tip edges).
 
 Per Mach number, at alpha 0:
   model_base   the model base of the table: barrowman_base + fin_te_base_increment of the axial_breakdown of run A; the
@@ -72,6 +73,27 @@ def pct(new, old):
     return 100.0 * (new / old - 1.0)
 
 
+def describe(name, rep, prov, cases):
+    """One header line of a run, from its records: build, numerics, mesh, angles, ranks, tip-edge and near-wake refinement."""
+    c, m = prov["cfd"], prov["cfd"]["mesh"]
+    alphas = sorted({abs(float(x["alpha_deg"])) for x in cases})
+    angles = ", ".join("0" if a == 0 else f"+-{a:g}" for a in alphas)
+    tips = []
+    for mm in rep["mach_meshes"]:
+        t = mm["stats"].get("tip_refinement") or {}
+        if t.get("status") == "applied" and t["size"] != t["requested_size"]:
+            tips.append(f"M {mm['mach']:g} {t['size'] / t['requested_size'] - 1.0:+.0e}")
+    sizes = sorted({(mm["stats"].get("tip_refinement") or {}).get("requested_size") for mm in rep["mach_meshes"]} - {None})
+    tip = ("fin-tip edges " + "/".join(f"{1e3 * s:g}" for s in sizes) + " mm") if sizes else "fin-tip edges not refined"
+    if tips:
+        tip += " (made on a gmsh retry with the edge size changed by " + ", ".join(tips) + " relative: the wall mesh differs slightly there)"
+    wake = {(mm["stats"].get("wake_refinement") or {}).get("status", "none") for mm in rep["mach_meshes"]}
+    return (f"{name}: IgnisYeet commit {prov['ignisyeet_commit']} (the table records version {prov['ignisyeet_version']}), {c['solver_version'].split(',')[0]}, "
+            f"{c['model']} {c['turbulence_model']}, surface {c['surface']}, domain {rep['domain']}, wall_size {1e3 * m['wall_size']:g} mm, scheme {c['scheme']}, "
+            f"limiter {c['limiter']}, non-dimensional {str(c['nondimensional']).lower()}, alpha_mode {rep['alpha_mode']}, alpha {angles} deg, "
+            f"{rep['ranks_per_case']} ranks per case, near-wake box {'/'.join(sorted(wake))}, {tip}.")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("run_a")
@@ -88,10 +110,11 @@ def main():
     machs = sorted(rec)
     if sorted(ab_a) != machs or sorted(ab_c) != machs:
         sys.exit("the runs do not have the same Mach numbers")
-    out = []
+    out, ratio = [], set()
     for m in machs:
         r, x, y = rec[m], ab_a[m], ab_c[m]
         model = x["barrowman_base"] + x["fin_te_base_increment"]
+        ratio.add(round(model * m / 0.25, 5))
         if abs(model / r["model_base"] - 1.0) > 1e-9:
             sys.exit(f"M {m}: model base {model} of run A differs from {r['model_base']} of the record of run C")
         if abs(y["cfd_base_ca"] / r["cfd_base"] - 1.0) > 1e-8:
@@ -123,19 +146,19 @@ def main():
             "status_pm1", "status_pm1_wake", "cells", "cells_wake", "cells_change_pct", "nodes", "nodes_wake", "nodes_change_pct",
             "h_ref_mm", "h_cap_mm", "disk_cp_wake", "love_lo", "love_hi", "love_extrapolated",
             "gate_converged", "gate_wake_refined", "gate_love_band", "gate_grid_sensitivity", "gate_closure_sensitivity"]
+    ratio = sorted(ratio)
+    stalled_a = [r[0] for r in out if r[3] != "converged"]
+    stalled_c = [r[0] for r in out if r[5] != "converged"]
     note = [
         "CFD base force CFx(base) of the Basic Finner at angle of attack 0 against the model base of the table (the default rans_base = \"model\"):",
         "a cross-check between models, two single runs, no grid or closure sensitivity evaluated (doc/scripts/base_crosscheck.py; columns in its docstring).",
-        "RANS (Spalart-Allmaras), CAD wall, half domain, wall_size 1.5 mm, yplus 1, fin-tip edges refined (0.14 mm), Roe with the Venkatakrishnan limiter,",
-        "non-dimensional formulation, mirror angle treatment, 24 ranks per case. Run A: no near-wake box, alpha 0, +-1, +-2, +-4 deg, IgnisYeet "
-        f"{prov_a['ignisyeet_version']} commit {prov_a['ignisyeet_commit']}.",
-        "Run C (suffix _wake): aero.cfd.wake_refinement = true (box 2.5 d behind the base plane, radius 1.5 d, cap h_cap = h_ref / 1.5 with h_ref estimated",
-        f"from the size rule of the mesh without the box), alpha 0 and +-1 deg, IgnisYeet {prov_c['ignisyeet_version']} commit {prov_c['ignisyeet_commit']}. "
-        "At M 1.077, 1.293 and 2.718 the tip-refined mesh of run C was",
-        "made on a retry with the tip edge size changed by 2e-6 (relative), so its wall mesh differs slightly from that of run A.",
-        "status: converged, or the convergence class of the alpha-0 case; a stalled value is the average over the last two windows of 200 iterations, not",
-        "a steady value. Which Mach numbers stall differs between the two meshes. model_base: 0.25 / M x 1.40753 (base area plus the trailing-edge faces",
-        "over the reference area, from the extracted geometry), the same in both runs.",
+        describe("Run A (no suffix)", rep_a, prov_a, cases_a),
+        describe("Run C (suffix _wake, aero.cfd.wake_refinement = true: box 2.5 d behind the base plane, radius 1.5 d, cap h_ref / 1.5, h_ref estimated "
+                 "from the size rule of the mesh without the box)", rep_c, prov_c, cases_c),
+        "status: converged, or the convergence class of the alpha-0 case; a value that is not converged is the average over the last two windows, not a "
+        f"steady value. Not converged at alpha 0: run A M {', '.join(stalled_a) or 'none'}; run C M {', '.join(stalled_c) or 'none'}.",
+        "model_base: 0.25 / M x " + "/".join(f"{x:.5f}" for x in ratio) + " (base area plus the trailing-edge faces over the reference area, from the "
+        "extracted geometry), the same in both runs.",
     ]
     with open(a.out, "w", newline="") as f:
         for line in note:

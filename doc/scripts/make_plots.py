@@ -1115,37 +1115,34 @@ def rans_study(f, data):
         f.save(fig, "rans_mesh_study")
 
     if (data / "rans_table.csv").exists():
-        t = pd.read_csv(data / "rans_table.csv", comment="#")
-        rc = pd.read_csv(data / "rans_table_roughness.csv", comment="#") if (data / "rans_table_roughness.csv").exists() else None
-        ve = pd.read_csv(data / "rans_vs_euler.csv", comment="#") if (data / "rans_vs_euler.csv").exists() else None
-        a4 = t[t.alpha_deg == 4].sort_values("mach")
-        a0 = t[t.alpha_deg == 0].sort_values("mach")
-        fig, axs = plt.subplots(1, 3, figsize=(9.6, 3.4))
-        sty_e = dict(color=SERIES[0], marker="o", markersize=6, linewidth=1.2)
-        sty_r = dict(color=SERIES[1], marker="s", markersize=6, linewidth=1.2)
-        axs[0].plot(a4.mach, a4.euler_cn, label="Euler（2 mm）", **sty_e)
-        axs[0].plot(a4.mach, a4.rans_cn, label="RANS（5 mm）", **sty_r)
-        axs[1].plot(a4.mach, a4.euler_xcp_m, **sty_e)
-        axs[1].plot(a4.mach, a4.rans_xcp_m, **sty_r)
-        if ve is not None:
-            axs[0].plot(ve.mach, ve.rans_cn_a4, "^", color=SERIES[2], markersize=7, label="RANS（3 mm）")
-            axs[1].plot(ve.mach, ve.rans_xcp_m, "^", color=SERIES[2], markersize=7)
-        axs[2].plot(a0.mach, a0.euler_ca_off, **sty_e)
-        axs[2].plot(a0.mach, a0.rans_ca_off, color=SERIES[1], marker="s", markersize=6, linewidth=1.0, linestyle="--", markerfacecolor="white", label="RANS（5 mm、粗さとフィンの縁の増分なし）")
-        if rc is not None:
-            r0 = rc[rc.alpha_deg == 0].sort_values("mach")
-            axs[2].plot(r0.mach, r0.rans_ca_off_corrected, label="RANS（5 mm、増分を加えた再計算）", **sty_r)
-        axs[0].set_ylabel("$C_N$（$\\alpha=4^\\circ$）")
-        axs[1].set_ylabel("$x_{cp}$（$\\alpha=4^\\circ$）[m]")
-        axs[2].set_ylabel("軸力係数 $C_A$（$\\alpha=0$、燃焼後）")
-        for ax in axs:
-            ax.set_xlabel("Mach 数 $M$")
-            ax.set_xlim(0, 2.2)
-        h0, l0 = axs[0].get_legend_handles_labels()
-        h2, l2 = axs[2].get_legend_handles_labels()
-        fig.legend(h0 + h2, l0 + l2, loc="lower center", ncol=5, bbox_to_anchor=(0.5, 0.0))
-        fig.tight_layout(rect=(0, 0.08, 1, 1))
-        f.save(fig, "rans_vs_euler")
+        rans_table_figure(f, data)
+
+
+def rans_table_figure(f, data):
+    """The RANS table of the sample rocket (doc/data/cfd/rans_table.csv) against the Euler CFD table: CN and xcp at alpha 4,
+    the power-off axial force at alpha 0 (the table's value, roughness and fin-edge increments included)."""
+    t = pd.read_csv(data / "rans_table.csv", comment="#")
+    a4 = t[t.alpha_deg == 4].sort_values("mach")
+    a0 = t[t.alpha_deg == 0].sort_values("mach")
+    fig, axs = plt.subplots(1, 3, figsize=(9.6, 3.4))
+    sty_e = dict(color=SERIES[0], marker="o", markersize=6, linewidth=1.2)
+    sty_r = dict(color=SERIES[1], marker="s", markersize=6, linewidth=1.2)
+    axs[0].plot(a4.mach, a4.euler_cn, label="Euler（2 mm）", **sty_e)
+    axs[0].plot(a4.mach, a4.rans_cn, label="RANS（5 mm）", **sty_r)
+    axs[1].plot(a4.mach, a4.euler_xcp_m, **sty_e)
+    axs[1].plot(a4.mach, a4.rans_xcp_m, **sty_r)
+    axs[2].plot(a0.mach, a0.euler_ca_off, **sty_e)
+    axs[2].plot(a0.mach, a0.rans_ca_off, **sty_r)
+    axs[0].set_ylabel("$C_N$（$\\alpha=4^\\circ$）")
+    axs[1].set_ylabel("$x_{cp}$（$\\alpha=4^\\circ$）[m]")
+    axs[2].set_ylabel("軸力係数 $C_A$（$\\alpha=0$、燃焼後）")
+    for ax in axs:
+        ax.set_xlabel("Mach 数 $M$")
+        ax.set_xlim(0, 2.2)
+    h0, l0 = axs[0].get_legend_handles_labels()
+    fig.legend(h0, l0, loc="lower center", ncol=2, bbox_to_anchor=(0.5, 0.0))
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    f.save(fig, "rans_vs_euler")
 
 
 def read_stl(path):
@@ -1601,7 +1598,7 @@ def basic_finner_validation(f, vdir):
     meas = pd.read_csv(vdir / "measured.csv", comment="#")
     regan = meas[(meas.table == "2 (converted)") & (meas.quantity == "Clp")]
     sty = [("barrowman", "部品積み上げ法", SERIES[0], "-", None), ("panel", "パネル法", SERIES[2], "--", None),
-           ("euler", "CFD（Euler）", SERIES[1], "none", "o"), ("rans", "CFD（RANS）", SERIES[6], "none", "s")]
+           ("euler", "CFD（Euler）", SERIES[1], "none", "o")]
     panels = [("CNa", "$C_{N\\alpha}$ [1/rad]"), ("Cma", "$C_{m\\alpha}$（5.5 口径まわり）[1/rad]"),
               ("CX0", "$C_{X0}$"), ("Clp", "$C_{lp}$（$pd/(2V)$ あたり）")]
     fig, axs = plt.subplots(2, 2, figsize=(9.6, 7.0))
@@ -1620,8 +1617,15 @@ def basic_finner_validation(f, vdir):
             if mk is None:
                 ax.plot(d.mach, v, ls=ls, marker=".", ms=6, color=col, lw=1.6, label=name)
             else:
-                ax.plot(d.mach, v, marker=mk, ls="none", color=col, ms=7, mfc=col if key == "euler" else "white",
-                        mew=1.6, label=name)
+                ax.plot(d.mach, v, marker=mk, ls="none", color=col, ms=7, mew=1.6, label=name)
+        # RANS: the protocol values; open squares rest on a case that is not converged (invalid points of the protocol)
+        if "rans_valid" in d and pd.to_numeric(d.rans, errors="coerce").notna().any():
+            for ok, name in ((True, "CFD（RANS）"), (False, "CFD（RANS、収束していないケースを含む値）")):
+                s = d[(d.rans_valid == "valid") == ok]
+                s = s[pd.to_numeric(s.rans, errors="coerce").notna()]
+                if len(s):
+                    ax.plot(s.mach, s.rans, marker="s", ls="none", color=SERIES[6], ms=7, mew=1.6,
+                            mfc=SERIES[6] if ok else "white", label=name, zorder=6)
         ax.set_xlabel("Mach 数")
         ax.set_ylabel(label)
     handles, labels = [], []
@@ -1630,9 +1634,46 @@ def basic_finner_validation(f, vdir):
             if lab not in labels:
                 handles.append(h)
                 labels.append(lab)
-    fig.legend(handles, labels, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.06), fontsize=9)
-    fig.tight_layout()
+    fig.legend(handles, labels, loc="lower center", ncol=4, bbox_to_anchor=(0.5, 0.0), fontsize=9)
+    fig.tight_layout(rect=(0, 0.075, 1, 1))
     f.save(fig, "validation_basic_finner")
+    if (vdir / "cfd_rans_evaluation.csv").exists():
+        basic_finner_rans_error(f, vdir)
+
+
+def basic_finner_rans_error(f, vdir):
+    """RANS against the measurement by the evaluation protocol (cfd_rans_evaluation.csv): the difference per Mach number and
+    coefficient; open markers rest on a case that is not converged; grey bars the probable error of the measured value."""
+    e = pd.read_csv(vdir / "cfd_rans_evaluation.csv", comment="#")
+    e = e[e.coefficient.isin(["CNa", "Cma", "xcp", "CX0"]) & e.error_pct.notna()]
+    panels = [("CNa", "$C_{N\\alpha}$"), ("Cma", "$C_{m\\alpha}$"), ("xcp", "$x_{cp}$"), ("CX0", "$C_{X0}$")]
+    fig, axs = plt.subplots(2, 2, figsize=(9.6, 6.4), sharex=True)
+    for ax, (q, lab) in zip(axs.flat, panels):
+        d = e[e.coefficient == q].sort_values("mach")
+        ax.axhspan(-1, 1, color=SERIES[2], alpha=0.14, lw=0, label="±1 %")
+        ax.axhline(0, color=INK2, lw=0.8)
+        pe = pd.to_numeric(d.pe_pct, errors="coerce")
+        has = pe.notna() & (pe > 0)
+        ax.errorbar(d.mach[has], np.zeros(has.sum()), yerr=pe[has], fmt="none", ecolor="#9a9994", elinewidth=5, alpha=0.55,
+                    capsize=0, label="実測の確率誤差（±）", zorder=2)
+        for ok, name in ((True, "RANS（有効な点）"), (False, "RANS（収束していないケースを含む点）")):
+            s = d[(d.within_1pct != "invalid") == ok]
+            ax.plot(s.mach, s.error_pct, "s", color=SERIES[6], ms=7, mew=1.6, mfc=SERIES[6] if ok else "white",
+                    label=name, zorder=5)
+        pmax = float(pe[has].max()) if has.any() else 0.0
+        lo, hi = min(d.error_pct.min(), -1.5, -pmax), max(d.error_pct.max(), 1.5, pmax)
+        pad = 0.08 * (hi - lo)
+        ax.set_ylim(lo - pad, hi + pad)
+        ax.set_ylabel(f"{lab} の差 [%]")
+    for ax in axs[1]:
+        ax.set_xlabel("Mach 数")
+    for ax in axs.flat:
+        ax.set_xticks([1.077, 1.293, 1.832, 2.375, 2.718, 3.147, 3.734, 4.3])
+        ax.set_xticklabels(["1.077", "1.293", "1.832", "2.375", "2.718", "3.147", "3.734", "4.3"], fontsize=8, rotation=45)
+    h, lab = axs[0, 0].get_legend_handles_labels()
+    fig.legend(h, lab, loc="lower center", ncol=4, bbox_to_anchor=(0.5, -0.04), fontsize=9)
+    fig.tight_layout()
+    f.save(fig, "validation_basic_finner_rans")
 
 
 def aero_cost_accuracy(f, data):
@@ -1991,8 +2032,8 @@ def cost_stages(f, d, cfd):
         ("形状の抽出（geom）", t("geom", "-"), "m"),
         ("係数表：部品積み上げ法", t("aero", "barrowman"), "m"),
         ("係数表：パネル法", t("aero", "panel"), "m"),
-        ("係数表：CFD（Euler、16 ケース）", float(q.loc["euler_matrix_16_cases", "wall_s"]), "q"),
-        ("係数表：CFD（RANS、20 ケース）", float(q.loc["rans_table_20_cases", "wall_s"]), "q"),
+        ("係数表：CFD（Euler、16 ケース、4 ランク）", float(q.loc["euler_matrix_16_cases", "wall_s"]), "q"),
+        ("係数表：CFD（RANS、20 ケース、8 ランク × 2）", float(q.loc["rans_table_20_cases", "wall_s"]), "q"),
         ("飛翔 1 回（rk4）", t("sim", "rk4"), "m"),
         ("飛翔 1 回（rk45）", t("sim", "rk45"), "m"),
         ("落下分散：風の格子 112 飛翔（rk4）", t("dispersion", "wind_grid 112 flights, rk4"), "m"),
@@ -2014,7 +2055,7 @@ def cost_stages(f, d, cfd):
     ax.xaxis.set_minor_locator(matplotlib.ticker.NullLocator())
     ax.grid(axis="y", visible=False)
     from matplotlib.patches import Patch
-    ax.legend(handles=[Patch(color=SERIES[0], label="この章で測定（4 スレッド）"), Patch(color=SERIES[1], label="保存した計測の引用（SU2、4 ランク）")], loc="upper right")
+    ax.legend(handles=[Patch(color=SERIES[0], label="この章で測定（4 スレッド）"), Patch(color=SERIES[1], label="保存した計測の引用（SU2）")], loc="upper right")
     fig.tight_layout()
     f.save(fig, "cost_stages")
 

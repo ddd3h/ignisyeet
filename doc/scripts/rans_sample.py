@@ -60,10 +60,12 @@ def setup(a):
         ("aero.cfd", "parallel_cases"): a.parallel,
     }
     if a.model == "rans":
-        # The documented RANS data (doc/data/cfd/rans_*.csv, rans_table_run.json, rans_mesh_study.*) were produced with the Van Albada
-        # edge limiter in SI units, the settings the RANS mode had before its defaults followed the non-dimensional Venkatakrishnan
-        # setting. They are written out so that a rerun reproduces those data; `--set aero.cfd.limiter=...` or
-        # `--set aero.cfd.nondimensional=...` change them.
+        # The documented RANS verification data made with this script (doc/data/cfd/rans_flatplate*, rans_cone*, rans_body*,
+        # rans_memory*, rans_mesh_sweep*, rans_mesh_study.*, rans_vs_euler.*) were produced with the Van Albada edge limiter in SI
+        # units, which differs from the RANS defaults (the non-dimensional Venkatakrishnan setting). They are written out so that a
+        # rerun reproduces those data; `--set aero.cfd.limiter=...` or `--set aero.cfd.nondimensional=...` change them. The
+        # sample-rocket table (rans_table*.csv, rans_table_run.json) is an `ignisyeet aero` run of examples/sample_rans.toml under
+        # the defaults.
         sets[("aero.cfd", "limiter")] = "van_albada_edge"
         sets[("aero.cfd", "nondimensional")] = False
     if a.cg is not None:

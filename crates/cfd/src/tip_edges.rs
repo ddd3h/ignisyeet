@@ -366,6 +366,8 @@ pub fn run_chain<T>(
 ) -> ChainEnd<T> {
     let all = attempts(size);
     let mut crashed = Vec::new();
+    // The attempts that crashed before the one that ends the chain, for its reason.
+    let before = |crashed: &Vec<String>| if crashed.is_empty() { String::new() } else { format!("gmsh crashed with {}; then ", crashed.join(", ")) };
     for a in &all {
         let record = |outcome: String| AttemptRecord { size: a.size, algorithm3d: a.algorithm3d, outcome };
         match run(a) {
@@ -377,30 +379,42 @@ pub fn run_chain<T>(
                     }
                     Err(why) => {
                         log.push(record(format!("rejected: {why}")));
-                        ChainEnd::Fallback(format!("the refined mesh ({}) fails the quality rule: {why}", a.describe()))
+                        ChainEnd::Fallback(format!("{}the refined mesh ({}) fails the quality rule: {why}", before(&crashed), a.describe()))
                     }
                 };
             }
             Err(msg) => {
-                let head = msg.lines().next().unwrap_or("").trim().to_string();
+                let what = failure_summary(&msg);
                 match classify_failure(&msg) {
                     Failure::Crash => {
-                        log.push(record(format!("crashed: {head}")));
+                        log.push(record(format!("crashed: {what}")));
                         crashed.push(a.describe());
                     }
                     Failure::OutOfMemory => {
-                        log.push(record(format!("out of memory: {head}")));
-                        return ChainEnd::Fallback(format!("gmsh ran out of memory on the refined mesh ({})", a.describe()));
+                        log.push(record(format!("out of memory: {what}")));
+                        return ChainEnd::Fallback(format!("{}gmsh ran out of memory on the refined mesh ({})", before(&crashed), a.describe()));
                     }
                     Failure::Other => {
-                        log.push(record(format!("failed: {head}")));
-                        return ChainEnd::Fallback(format!("the refined mesh ({}) failed: {head}", a.describe()));
+                        log.push(record(format!("failed: {what}")));
+                        return ChainEnd::Fallback(format!("{}the refined mesh ({}) failed: {what}", before(&crashed), a.describe()));
                     }
                 }
             }
         }
     }
     ChainEnd::Fallback(format!("gmsh crashed in all {} attempts ({})", all.len(), crashed.join(", ")))
+}
+
+/// The headline of a failed run of the mesher with the line that says why: the last line with a code of the script's own
+/// errors (cut before the advice that follows it), else the last line of the log tail.
+pub fn failure_summary(msg: &str) -> String {
+    let mut lines = msg.lines().map(str::trim).filter(|l| !l.is_empty());
+    let head = lines.next().unwrap_or("").trim_end_matches(':').to_string();
+    let rest: Vec<&str> = lines.collect();
+    match rest.iter().rev().find(|l| l.contains("[IY-F")).or(rest.last()) {
+        Some(d) => format!("{head}: {}", d.split("; ").next().unwrap_or(d)),
+        None => head,
+    }
 }
 
 // ---- record ------------------------------------------------------------------------------------------------------------
@@ -773,6 +787,25 @@ mod tests {
         assert_eq!(classify_failure(layer), Failure::Other);
         let (end, _, calls) = chain(&[Err(layer), Ok(1.0)], ok);
         assert!(calls == 1 && matches!(end, ChainEnd::Fallback(r) if r.contains("failed")));
+        // Crashes before another failure are named in its reason, with the line of the log that says why.
+        let (end, log, calls) = chain(&[Err(abort), Err(abort), Err(abort), Err(layer)], ok);
+        assert_eq!(calls, 4);
+        match end {
+            ChainEnd::Fallback(r) => {
+                assert!(
+                    r.starts_with(
+                        "gmsh crashed with HXT with 1.40000000e-4 m, HXT with 1.40000140e-4 m, HXT with 1.40000280e-4 m; then the refined mesh (Delaunay"
+                    ),
+                    "{r}"
+                );
+                assert!(r.ends_with("[IY-F038] mesh error: the prismatic boundary layer is invalid"), "{r}");
+            }
+            e => panic!("{e:?}"),
+        }
+        assert!(log[0].outcome.ends_with("(log: m.log): corrupted size vs. prev_size"), "{}", log[0].outcome);
+        let advice = "gmsh meshing failed (log: m.log):\nInfo : x\n[IY-F038] mesh error: 245 inverted prisms; use model = \"euler\"";
+        assert_eq!(failure_summary(advice), "gmsh meshing failed (log: m.log): [IY-F038] mesh error: 245 inverted prisms");
+        assert_eq!(failure_summary("[IY-F010] failed (log: x)"), "[IY-F010] failed (log: x)");
         assert_eq!(classify_failure(abort), Failure::Crash);
         assert_eq!(classify_failure(tet), Failure::Crash);
         assert_eq!(classify_failure("[IY-F010] gmsh meshing failed (log: x):\nTraceback"), Failure::Crash);

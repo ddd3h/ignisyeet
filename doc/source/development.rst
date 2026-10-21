@@ -433,7 +433,7 @@ Basic Finner の :math:`C_{N\alpha}`、:math:`C_{m\alpha}`、:math:`x_{cp}`、:m
 **新しい点。**
 
 * 収束の分類：Euler と RANS の各ケースを、すべての方程式の残差と係数の履歴から ``converged``、``unfinished``、``stalled``、``limit_cycle``、``diverged``、``unknown`` に分類し、``cfd_cases.csv``\ （列 ``convergence``、``worst_equation``、``worst_equation_drop``、``coefficient_half_range_max``）と ``cfd_report.json`` に記録する。収束しなかったケースは、分類ごとに実行の最後の警告（:ref:`IY-F528 <IY-F528>`）に並ぶ（:ref:`sec-cfd-int-classification`）。
-* 係数表の出所と品質：係数表の付随ファイル（形式 5）に、表の出所（手法、バージョンとコミット、CFD の解法、流れのモデル、制限関数、定式化、Mach 数ごとのメッシュ）、CFD のケースが覆う範囲、ノードごとの由来と収束の状態を記録する。
+* 係数表の出所と品質：係数表の付随ファイル（形式 5）に、表の出所（手法、バージョンとコミット、CFD の解法、流れのモデル、制限関数、定式化、Mach 数ごとのメッシュ）、CFD のケースが覆う範囲、ノードごとの由来と収束の状態を記録する。ノードが収束しているのは、依存するすべてのケースで、履歴の分類も受け入れの判定（``cfd_cases.csv`` の ``status``）も収束のときだけである。
   ``sim`` と ``dispersion`` は、使ったノードの集計を ``aero_quality`` に書く。収束していない CFD のケースに依存するノードを、動圧が最大の 5 % 以上の引き出しで使うと、終了ステータス 3 で終わる（:ref:`IY-O034`）。CFD の Mach 数の範囲の外のノードは警告にする。``ignisyeet report`` は表の出所と、ノードの由来の図を示す（:ref:`sec-aero-quality`）。
   CFD の係数表は、軸力の CFD の部分と経験式の増分の内訳 ``aero_drag_cfd.csv`` も書く（:ref:`sec-file-drag-cfd`）。
 * CFD のケースの記録と再開：失敗したケースは理由と分類を ``failed.json`` に残し、表が作れずに終わる実行でも ``cfd_cases.csv`` と ``cfd_report.json`` を書く。一つのケースだけを解き直すには、その ``done.json`` を消して ``aero --force`` を実行する（:ref:`sec-cfd-resume`）。

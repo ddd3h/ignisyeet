@@ -202,11 +202,11 @@ RANS では、Mach 数を足して実行し直すと、足した Mach 数のメ�
    * - 値
      - 意味と対処
    * - ``converged``
-     - 残差が下がり、係数も落ち着いた。そのまま使える
+     - 残差が下がり、係数も落ち着いた。そのまま使える。収束したケースは、この値のケースだけである
    * - ``accepted``
-     - 残差の目標には達しないが受け入れた。Euler で、密度の残差が 3 桁下がり、係数が落ち着き、分類が ``converged`` になって止めたか、反復の上限や時間の上限まで走って、分類が ``converged``、``unfinished``、``stalled``、``limit_cycle`` のいずれかだった。RANS で、受け入れの条件を満たさないまま反復の上限まで走ったケースもこうなる。使えるが、``convergence`` の列と ``cfd_report.json`` の警告（``IY-F529``）を読む。``converged`` 以外の分類は、係数に反復の誤差が残る
+     - 残差の目標には達しないが受け入れた。Euler で、密度の残差が 3 桁下がり、係数が落ち着き、分類が ``converged`` になって止めたか、反復の上限や時間の上限まで走って、分類が ``converged``、``unfinished``、``stalled``、``limit_cycle`` のいずれかだった。RANS で、受け入れの条件を満たさないまま反復の上限まで走ったケースもこうなる。表はこのケースの係数で作るが、収束したケースとは数えない。依存するノードは ``unfinished``\ （分類がそれより悪ければその分類）の状態を持ち、飛翔の空力の効く引き出しで使うと結果を使えないものとして扱う（:ref:`sec-aero-quality`）。``convergence`` の列と警告（``IY-F529``）を読む。係数に反復の誤差が残る
    * - ``unconverged``
-     - RANS で、係数の振動か残差の停滞のまま、直近の窓の平均を受け入れた。係数のばらつきを確かめてから使う
+     - RANS で、係数の振動か残差の停滞のまま、直近の窓の平均を受け入れた。収束したケースとは数えず、依存するノードは ``limit_cycle`` か ``stalled``\ （``rans_verdict`` の判定と分類のうち悪いほう）の状態を持つ。係数のばらつきを確かめる
    * - ``failed``
      - SU2 のエラー、履歴の分類が ``diverged`` か ``unknown``（RANS では、停滞や振動の判定で終わったケースも含む）、出力ファイルの途中での切れや欠け。表の作成では、失敗したケースを飛ばして補間し、補間した値に依存するノードは、そのケースの分類を状態として持つ（:ref:`sec-aero-quality`）。原因は実行の最後の ``error[IY-F1nn]`` の行と、ケースの ``failed.json`` にある
 
@@ -738,13 +738,13 @@ CFD の実行の要約である。項目は次のとおりである。
    * - ``cases``
      - ケース数
    * - ``failed`` / ``unconverged``
-     - 失敗したケース、未収束のケースの ``[Mach 数, 迎角]`` の一覧
+     - 失敗したケース、未収束のケース（結果の表の ``status`` が ``accepted`` か ``unconverged`` のケース。分類が ``converged`` でも入る）の ``[Mach 数, 迎角]`` の一覧
    * - ``failed_cases`` / ``unconverged_cases``
      - それぞれのケースのディレクトリ
    * - ``stalled_cases``
      - RANS で残差が停滞したまま受け入れたケース。``case``\ （ディレクトリ名）と ``residual_drop``\ （密度の残差の下がり [桁]）の組の一覧
    * - ``convergence``
-     - 収束の分類（:ref:`sec-cfd-int-classification`）。``counts`` に状態ごとのケース数（``converged``、``unfinished``、``stalled``、``limit_cycle``、``diverged``、``unknown``）、``cases`` にケースごとの ``case``\ （ディレクトリ名）、``status``、下がりが最も足りない方程式 ``worst_equation`` とその下がり ``worst_drop`` [桁]、係数の幅の半分の最大値 ``half_range_max``、判断の理由 ``reason``。失敗したケースも含む
+     - 収束の分類（:ref:`sec-cfd-int-classification`）。分類だけの記録で、受け入れの判定は ``unconverged`` と ``stalled_cases`` にある。``counts`` に状態ごとのケース数（``converged``、``unfinished``、``stalled``、``limit_cycle``、``diverged``、``unknown``）、``cases`` にケースごとの ``case``\ （ディレクトリ名）、``status``、下がりが最も足りない方程式 ``worst_equation`` とその下がり ``worst_drop`` [桁]、係数の幅の半分の最大値 ``half_range_max``、判断の理由 ``reason``。失敗したケースも含む
    * - ``filled``
      - 失敗して補間で埋めたケースの一覧
    * - ``zero_angle``

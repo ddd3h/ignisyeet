@@ -2211,7 +2211,7 @@ IY-F508
     warning[IY-F508]: <n> RANS case(s) accepted with a stalled residual, not converged (coefficients averaged over two windows; a stalled residual needs only <x> orders below the reference, convergence <y>): <cases>; check them in cfd_cases.csv (rans_verdict, residual_drop)
 
 意味
-    残差が止まったまま受け入れた RANS ケースがある。
+    残差が止まったまま受け入れた RANS ケースがある。係数は二つの窓の平均である。このケースは、履歴の分類が ``converged`` でも収束したケースとは数えず、依存する係数表のノードは ``stalled`` の状態を持つ（:ref:`sec-aero-quality`）。
 
 主な原因
     残差が基準まで下がりきらなかった。
@@ -2425,7 +2425,7 @@ IY-F520
     warning[IY-F520]: unconverged: <reason>; coefficients averaged over the last <n> iterations
 
 意味
-    残差が止まったままケースを受け入れた。
+    残差が止まったままケースを受け入れた。このケースは、履歴の分類が ``converged`` でも収束したケースとは数えず、依存する係数表のノードは ``stalled`` の状態を持つ（:ref:`sec-aero-quality`）。
 
 主な原因
     残差が基準まで下がらなかった。
@@ -2448,13 +2448,13 @@ IY-F521
     warning[IY-F521]: limit cycle: coefficients averaged over the last <n> iterations
 
 意味
-    係数が周期的に振動するため、窓で平均した。
+    係数が周期的に振動するため、窓で平均した。このケースは、履歴の分類が ``converged`` でも収束したケースとは数えず、依存する係数表のノードは ``limit_cycle`` の状態を持つ（:ref:`sec-aero-quality`）。
 
 主な原因
     底面後流などの非定常性。
 
 対処
-    対応は不要である。
+    cfd_cases.csv で係数のばらつきを確かめる。飛翔で空力の効く範囲にあるケースなら、そのノードを使った ``sim`` と ``dispersion`` は終了ステータス 3 で終わる（:ref:`IY-O034 <IY-O034>`）。
 
 関連
     :ref:`sec-cfd-int-rans-accept`
@@ -2609,7 +2609,8 @@ IY-F528
     warning[IY-F528]: <n> of <total> cases are not converged: <k> unfinished (<cases>); <k> stalled (<cases>); <k> limit_cycle (<cases>); <k> diverged (<cases>); their coefficients carry an iterative error, see convergence, worst_equation and worst_equation_drop in cfd_cases.csv and convergence in cfd_report.json
 
 意味
-    収束していないケースがある。残差がまだ下がっていた（unfinished）、収束の手前で残差が止まった（stalled）、残差が止まって係数が周期的に振動している（limit_cycle）、解が発散した（diverged）のいずれかである。括弧の中はケースのディレクトリ名で、6 件を超えると残りは件数で示す。
+    履歴の分類が収束していないケースがある。残差がまだ下がっていた（unfinished）、収束の手前で残差が止まった（stalled）、残差が止まって係数が周期的に振動している（limit_cycle）、解が発散した（diverged）のいずれかである。括弧の中はケースのディレクトリ名で、6 件を超えると残りは件数で示す。
+    このワーニングが数えるのは分類だけである。分類が ``converged`` でも、停滞（:ref:`IY-F508 <IY-F508>`）、振動、早期終了、受け入れ（未収束）で受け入れたケースは収束していないケースで、係数表のノードにもそう引き継がれるが、この一覧には入らない。その数は実行の最後の ``CFD`` の完了の行の ``unconverged`` に、名前は ``cfd_report.json`` の ``unconverged_cases`` にある（:ref:`sec-aero-quality`）。
 
 主な原因
     反復の上限か時間の上限に達した。残差が下がりきらないまま止まった。底面の後流などの非定常な流れで係数が振動している。メッシュの品質や条件が厳しく、解が発散した。
@@ -2632,7 +2633,7 @@ IY-F529
     warning[IY-F529]: not converged at the end of the run (<iteration limit|timeout|SU2 convergence stop>): classified <unfinished|stalled|limit_cycle|converged>: <reason>; coefficients averaged over the last <n> iterations
 
 意味
-    反復の上限、時間の上限、または SU2 自身の停止まで、早期終了の条件を満たさなかったが、履歴の分類が ``converged``、``unfinished``、``stalled``、``limit_cycle`` のいずれかだったので、ケースを受け入れた。係数は最後の反復の平均で（Euler は反復数の 1/4、2 以上 100 以下。RANS は ``stable_window`` 反復）、``done.json`` の ``convergence`` に分類の根拠が残る。係数表の該当するノードは、その分類を持つ。
+    反復の上限、時間の上限、または SU2 自身の停止まで、早期終了の条件を満たさなかったが、履歴の分類が ``converged``、``unfinished``、``stalled``、``limit_cycle`` のいずれかだったので、ケースを受け入れた。係数は最後の反復の平均で（Euler は反復数の 1/4、2 以上 100 以下。RANS は ``stable_window`` 反復）、``done.json`` の ``convergence`` に分類の根拠が残る。このケースは収束したケースとは数えず、係数表の該当するノードは、分類が ``converged`` なら ``unfinished``、それ以外ならその分類の状態を持つ（:ref:`sec-aero-quality`）。
 
 主な原因
     反復が足りない。残差が下がりきらないまま止まった。係数が周期的に振動している。収束と分類されても、残差の目標に達していない、または係数がまだ動いている。

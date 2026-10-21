@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke)
 /* Search dialog for the top bar of the landing page and the research page.
    Uses Sphinx's own search index and scoring, so the results match search.html. */
 (function () {

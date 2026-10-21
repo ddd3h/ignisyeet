@@ -771,6 +771,32 @@ fn provenance_rows(a: &Value) -> Vec<(&'static str, String)> {
             if !per_mach.is_empty() {
                 rows.push(("CFD meshes by Mach number", t(per_mach.join(", "))));
             }
+            // The fin-tip edge refinement of each RANS mesh: applied with the edge size, not applied with the reason (a fallback
+            // to the mesh without it, IY-F516, or a shape it does not apply to), or not requested (no record).
+            let entries = m.get("per_mach").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+            if get_str(c, "model") == Some("rans") || entries.iter().any(|e| e.get("tip_refinement").is_some()) {
+                let tips: Vec<String> = entries
+                    .iter()
+                    .filter_map(|e| {
+                        let what = match e.get("tip_refinement") {
+                            None => "not requested".to_string(),
+                            Some(r) => {
+                                let reason = get_str(r, "reason").map_or(String::new(), |why| format!(": {why}"));
+                                match get_str(r, "status") {
+                                    Some("applied") => get(r, "size").map_or("applied".to_string(), |s| format!("applied, edge size {:.3} mm", s * 1e3)),
+                                    Some("fallback") => format!("not applied, the mesh is made without it (IY-F516){reason}"),
+                                    Some(s) => format!("not applied ({}){reason}", s.replace('_', " ")),
+                                    None => format!("not recorded{reason}"),
+                                }
+                            }
+                        };
+                        Some(format!("Mach {} {what}", get(e, "mach")?))
+                    })
+                    .collect();
+                if !tips.is_empty() {
+                    rows.push(("CFD fin-tip edge refinement", t(tips.join("; "))));
+                }
+            }
             // The near-wake box of each mesh, when the configuration asked for it.
             let wake: Vec<String> = m
                 .get("per_mach")
@@ -2057,8 +2083,8 @@ mod tests {
         );
         // Without an aero_quality object in the results there is no notice.
         assert!(!r.html.contains("Aerodynamics of doubtful quality"));
-        // An Euler table has no base record and no near-wake row.
-        assert!(!r.html.contains("Base drag") && !r.html.contains("CFD near-wake refinement"));
+        // An Euler table has no base record, no near-wake row and no fin-tip row.
+        assert!(!r.html.contains("Base drag") && !r.html.contains("CFD near-wake refinement") && !r.html.contains("CFD fin-tip edge refinement"));
     }
 
     #[test]
@@ -2078,7 +2104,11 @@ mod tests {
                 .replace(r#""model":"euler","turbulence_model":null"#, r#""model":"rans","turbulence_model":"Spalart-Allmaras (SA-neg, FT2)""#)
                 .replace(
                     r#"{"mach":1,"mesh_hash":"a1","cells":1265515,"nodes":533985}"#,
-                    r#"{"mach":1,"mesh_hash":"a1","cells":1265515,"nodes":533985,"wake_refinement":{"status":"applied","cap":0.001421}}"#,
+                    r#"{"mach":1,"mesh_hash":"a1","cells":1265515,"nodes":533985,"tip_refinement":{"status":"applied","size":0.00014},"wake_refinement":{"status":"applied","cap":0.001421}}"#,
+                )
+                .replace(
+                    r#"{"mach":2,"mesh_hash":"b2","cells":1349315,"nodes":562900}"#,
+                    r#"{"mach":2,"mesh_hash":"b2","cells":1349315,"nodes":562900,"tip_refinement":{"status":"fallback","reason":"gmsh crashed in all 4 attempts"}}"#,
                 )
                 .replace(r#""unknown":1}}}"#, &format!(r#""unknown":1}}{}}}}}"#, base(source, label)))
         };
@@ -2092,6 +2122,8 @@ mod tests {
             "Mach 1.293: 0.6283 against the model 0.2513 (+150.0 %); converged pass, wake_refined fail, love_band fail, grid_sensitivity not_evaluated",
             "CFD near-wake refinement",
             "Mach 1 target size at most 1.421 mm (tetrahedra about 1.27 times the target)",
+            "CFD fin-tip edge refinement",
+            "Mach 1 applied, edge size 0.140 mm; Mach 2 not applied, the mesh is made without it (IY-F516): gmsh crashed in all 4 attempts",
         ] {
             assert!(r.html.contains(needle), "missing {needle}");
         }
@@ -2099,6 +2131,18 @@ mod tests {
         std::fs::write(d.join("aero_table.json"), side("cfd", "CFD base: unqualified cross-check")).unwrap();
         let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
         assert!(r.html.contains("<span class=\"bad\">CFD base: unqualified cross-check</span>"));
+        // A RANS table of a shape the refinement does not apply to, and one whose configuration did not ask for it.
+        let other = |tip: &str| {
+            side("model", "model base (default)")
+                .replace(r#""tip_refinement":{"status":"applied","size":0.00014},"#, tip)
+                .replace(r#","tip_refinement":{"status":"fallback","reason":"gmsh crashed in all 4 attempts"}"#, "")
+        };
+        std::fs::write(d.join("aero_table.json"), other(r#""tip_refinement":{"status":"not_applicable","reason":"the rocket has no fins"},"#)).unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        assert!(r.html.contains("Mach 1 not applied (not applicable): the rocket has no fins; Mach 2 not requested"), "{}", r.html);
+        std::fs::write(d.join("aero_table.json"), other("")).unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        assert!(r.html.contains("Mach 1 not requested; Mach 2 not requested"), "{}", r.html);
     }
 
     #[test]

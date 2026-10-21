@@ -202,9 +202,12 @@ RANS では、Mach 数を足して実行し直すと、足した Mach 数のメ�
    * - 値
      - 意味と対処
    * - ``converged``
-     - 残差が下がり、係数も落ち着いた。そのまま使える。収束したケースは、この値のケースだけである
+     - 残差が下がり、係数も落ち着いた。そのまま使える
    * - ``accepted``
-     - 残差の目標には達しないが受け入れた。Euler で、密度の残差が 3 桁下がり、係数が落ち着き、分類が ``converged`` になって止めたか、反復の上限や時間の上限まで走って、分類が ``converged``、``unfinished``、``stalled``、``limit_cycle`` のいずれかだった。RANS で、受け入れの条件を満たさないまま反復の上限まで走ったケースもこうなる。表はこのケースの係数で作るが、収束したケースとは数えない。依存するノードは ``unfinished``\ （分類がそれより悪ければその分類）の状態を持ち、飛翔の空力の効く引き出しで使うと結果を使えないものとして扱う（:ref:`sec-aero-quality`）。``convergence`` の列と警告（``IY-F529``）を読む。係数に反復の誤差が残る
+     - 残差の目標には達しないが受け入れた。Euler で、密度の残差が 3 桁下がり、係数が落ち着き、分類が ``converged`` になって止めたか、反復の上限や時間の上限まで走って、分類が ``converged``、``unfinished``、``stalled``、``limit_cycle`` のいずれかだった。RANS で、受け入れの条件を満たさないまま反復の上限まで走ったケース（``rans_verdict`` が ``not_converged``）もこうなる。
+       Euler のケースは、分類が ``converged`` なら収束したケースで、依存するノードも収束している。早期終了は分類が ``converged`` のときにだけ止めるので、早期終了したケースはそうである。分類がほかの値なら、ノードはその分類の状態を持つ。
+       RANS のケースは、分類が ``converged`` でも収束したケースとは数えず、依存するノードは ``unfinished``\ （分類がそれより悪ければその分類）の状態を持ち、飛翔の空力の効く引き出しで使うと結果を使えないものとして扱う（:ref:`sec-aero-quality`）。
+       ``convergence`` の列と警告（``IY-F529``）を読む。``converged`` 以外の分類は、係数に反復の誤差が残る
    * - ``unconverged``
      - RANS で、係数の振動か残差の停滞のまま、直近の窓の平均を受け入れた。収束したケースとは数えず、依存するノードは ``limit_cycle`` か ``stalled``\ （``rans_verdict`` の判定と分類のうち悪いほう）の状態を持つ。係数のばらつきを確かめる
    * - ``failed``
@@ -431,7 +434,7 @@ Basic Finner の層の外側の帯は、倍率の 4 % 以内である。層の�
 作業ディレクトリを消した出力先では、反復の不確かさや遠方境界を確かめられず、その条件（G4、G2）は ``not_tested`` になって GCI は出ない。
 出力先に ``size_factor`` の記録がないと、:ref:`IY-O045 <IY-O045>` で止まる。その段を作り直す。
 ``cfd_cases.csv`` に収束の分類（``convergence`` の列）がないケースは ``unclassified`` として扱われ、G4 を満たさないので、終了ステータスは 3 になる。
-分類が ``converged`` でも、``status`` が ``unconverged`` か ``accepted`` のケース（停滞、振動、早期終了、受け入れ（未収束））は収束していないケースで、G4 を満たさない。係数表のノードの状態と同じ扱いである（:ref:`sec-aero-quality`）。
+分類が ``converged`` でも、``rans_verdict`` が ``stalled``、``limit_cycle``、``not_converged`` の RANS のケースは収束していないケースで、G4 を満たさない。``rans_verdict`` のない Euler のケースは分類で決まり、``status`` が ``accepted``\ （早期終了など）でも分類が ``converged`` なら G4 の収束の条件を満たす。係数表のノードの状態と同じ扱いである（:ref:`sec-aero-quality`）。
 
 画面には、段（``size_factor``、セル数）、細かさの比（公称と実測）、段の条件の結果、量ごとの表が出る。表の列は、量、ケース、最も細かい段の値 ``f1``、次数 ``p``\ （公称の比と実測の比）、外挿値 ``f_ext``、報告する GCI ``GCI_fine``\ （%。保守的な規則）と、その絶対値 ``GCI_fine abs``\ （量の単位）、Celik らの GCI ``GCI_Celik``\ （%。観測された次数が 0.5 から 3 の外では ``not computed (G6)``）、結果 ``result`` である。
 結果は ``computed``、``computed (asymptotic range not tested)``、``not computed: G5 monotone (oscillatory)`` のような形で、求められなかった量は、条件の説明が表の後ろにまとめて出る。
@@ -739,7 +742,7 @@ CFD の実行の要約である。項目は次のとおりである。
    * - ``cases``
      - ケース数
    * - ``failed`` / ``unconverged``
-     - 失敗したケース、未収束のケース（結果の表の ``status`` が ``accepted`` か ``unconverged`` のケース。分類が ``converged`` でも入る）の ``[Mach 数, 迎角]`` の一覧
+     - 失敗したケース、係数表のノードにとって収束していないケース（分類が収束でないケースと、``rans_verdict`` が収束でない RANS のケース。:ref:`sec-aero-quality`）の ``[Mach 数, 迎角]`` の一覧。分類が ``converged`` の Euler のケースは、``status`` が ``accepted`` でも入らない
    * - ``failed_cases`` / ``unconverged_cases``
      - それぞれのケースのディレクトリ
    * - ``stalled_cases``

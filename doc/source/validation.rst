@@ -202,7 +202,7 @@ IgnisYeet の飛翔計算の結果を、OpenRocket と RocketPy が同じ機体�
 比べるプログラムと入力
 ~~~~~~~~~~~~~~~~~~~~~~
 
-比べたのは、IgnisYeet 0.4.0（部品積み上げ法、``aero.method = "barrowman"``）、OpenRocket 24.12 :cite:`niskanen,niskanentech`\ （Java 25 上で、画面なしに Java の API から実行）、RocketPy 1.13.0 :cite:`ceotto2021rocketpy`\ （Python 3.12）である。
+比べたのは、IgnisYeet（部品積み上げ法、``aero.method = "barrowman"``。サンプル機体の比較は 0.4.0、Basic Finner の小節（:ref:`sec-vv-tools-bf`）は 0.5.0）、OpenRocket 24.12 :cite:`niskanen,niskanentech`\ （Java 25 上で、画面なしに Java の API から実行）、RocketPy 1.13.0 :cite:`ceotto2021rocketpy`\ （Python 3.12）である。
 OpenRocket は Barrowman 法による空力（抗力を含む）と 6 自由度の飛翔計算を持つ。RocketPy は 6 自由度の飛翔計算を持ち、法線力と圧力中心は Barrowman 法で求めるが、抗力は計算せず、抗力係数の曲線を入力に取る。
 機体と条件は、三つで共通に与えた（:numref:`tbl-vv-tools-inputs`）。
 
@@ -391,6 +391,7 @@ Basic Finner の静的な係数
 
 Basic Finner（:ref:`sec-validation`）の :math:`C_{N\alpha}`、圧力中心、:math:`C_{X0}` を、OpenRocket と RocketPy でも求めて、実測と IgnisYeet の部品積み上げ法に並べた（:numref:`tbl-vv-tools-bf`、:numref:`fig-vv-tools-bf`）。
 形状は :numref:`tbl-validation-geometry` と同じで、フィンの厚さは取り出した 1.3 mm、粗さは 2 :math:`\mu`\ m、大気は標準大気の海面である。OpenRocket のノーズは半頂角 10° の円すい（長さ 2.84 口径）、フィンは rounded、RocketPy はノーズを円すいにした。:math:`C_{X0}` は IgnisYeet と OpenRocket のみである（RocketPy は抗力を計算しない）。
+表の IgnisYeet の列は 0.5.0（commit c782c9f）の部品積み上げ法の値で、OpenRocket と RocketPy の列は、上の節と同じ実行（OpenRocket 24.12、RocketPy 1.13.0）の値である。
 ここは実測との比較を含む。ただし、これは OpenRocket と RocketPy の評価ではない。Basic Finner の前縁のとがったくさび形のフィンは、OpenRocket のフィンの断面の選択肢（square、rounded、airfoil）にそのままはなく、:math:`C_{X0}` には丸い前縁の抗力が入る。
 
 .. _tbl-vv-tools-bf:

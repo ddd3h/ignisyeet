@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use IgnisYeet in your work, please cite it using the metadata in this file. IgnisYeet を使用した場合は、このファイルの情報を用いて引用してください。"
 type: software
 title: IgnisYeet
-abstract: "STL-based rocket aerodynamics, 6-DoF trajectory and landing dispersion simulator."
+abstract: "A rocket simulator that estimates aerodynamics from the rocket's CAD data, flies the rocket in 6 degrees of freedom, and computes the landing dispersion."
 authors:
   - family-names: Nishihama
     given-names: Daisuke

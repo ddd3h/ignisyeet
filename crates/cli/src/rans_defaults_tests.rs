@@ -2,7 +2,7 @@
 // Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke)
 //! The RANS defaults against the case files of a stored run.
 //!
-//! `tests/data/rans_4f/` holds the input of a RANS run of the Basic Finner with the limiter and the formulation written out
+//! `tests/data/rans_basic_finner/` holds the input of a RANS run of the Basic Finner with the limiter and the formulation written out
 //! (`limiter = "venkatakrishnan"`, `nondimensional = true`, `alpha_mode = "mirror"`) and some of the SU2 files that run wrote:
 //! a cold-start case, a startup stage, the warm-started cases of an alpha chain and the lowest and the highest Mach number.
 //! A configuration that leaves the two keys out must write those files byte for byte (the paths aside: the mesh file is the one
@@ -16,7 +16,7 @@ use cfd::su2cfg::{su2_config_case, CaseFiles, Stage};
 use std::path::{Path, PathBuf};
 
 fn data() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/rans_4f")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/rans_basic_finner")
 }
 
 /// The input of the stored run with `extra` lines in `[aero.cfd]` and the settings the run was started with on the command line

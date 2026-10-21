@@ -4,6 +4,7 @@
 /examples/out/
 /examples/out_cfd/
 /examples/out_rans/
+/examples/out_step/
 /runs/
 .venv/
 __pycache__/

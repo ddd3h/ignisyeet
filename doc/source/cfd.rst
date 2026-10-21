@@ -161,7 +161,7 @@ CFD の :math:`x` は後ろ向きなので、機体軸の正のロール角速�
 
    p=\frac{2V}{d}\,\hat p,\qquad V=M\,a
 
-で決める。:math:`a` は基準高度（``aero.reference_altitude``）の音速、:math:`\hat p` は ``roll_rate_hat``\ （既定 0.01）である。
+で決める。:math:`a` は射点の標高（``launch.altitude``）の大気の音速、:math:`\hat p` は ``roll_rate_hat``\ （既定 0.01）である。
 Mach 数ごとに :math:`V` を決めるので、:math:`C_{lp}=\partial C_l/\partial\hat p` は飛翔計算の正規化（:eq:`eq-cl-total`）と同じ意味を持つ。
 ロール減衰は回転座標系の Euler の解で、粘性の寄与（フィンの摩擦）は含まない。RANS では解かない。
 
@@ -184,6 +184,7 @@ RANS を使うとき
 ``z_mirror_mesh`` は効かず、``alpha_mode = "mirror"`` では負の迎角も解く（メッシュが :math:`z` について厳密に対称でないため）。底面は常に平らで、尾部フェアリングは置かない。
 ``examples/sample_rans.toml`` は、これらを設定せず RANS の既定のままにしたサンプル機体の設定である（半モデル、:math:`M=0.3,0.8,1.2,2`\ 、:math:`\alpha=0,\pm4,\pm8^\circ` の 20 ケース）。
 メッシュは Mach 数ごとに作るので、この設定は 4 つのメッシュを作る（:ref:`sec-cfd-prism-per-mach`）。
+この設定の表は RANS の手順と費用を示す作例で、飛翔計算には使えない（停滞したケースがあり、飛翔は :ref:`IY-O034` で終わる。:ref:`sec-cfd-rans-table`）。
 
 軸力は、壁面（``wall``）の力の積分（圧力と摩擦）に、底面の項、追加抗力、二つの増分を足したものである（:eq:`eq-cfd-ca-rans`）。
 底面の項は ``rans_base`` で選ぶ。``"model"``\ （既定）は部品積み上げ法の底面抗力、``"cfd"`` は CFD が底面に積分した力である。
@@ -516,7 +517,7 @@ STL と CAD のモデルのフィンの縁の面も、``fin_size`` を細かく�
 
 RANS のメッシュは、壁面（``wall`` と ``base``）の近くをプリズムの層で、その外側を四面体で埋める。``yplus`` が壁のすぐ上の層の高さを決める。
 最初の層の高さ :math:`h_1` は、ノーズ先端から全長の 5 % の位置で壁面の :math:`y^+` が ``yplus`` になるように、平板の乱流の摩擦の式から決める。
-そのメッシュで解く Mach 数 :math:`M` と基準高度の大気で :math:`U=Ma`、:math:`x=0.05L` として
+そのメッシュで解く Mach 数 :math:`M` と射点の標高（``launch.altitude``）の大気で :math:`U=Ma`、:math:`x=0.05L` として
 
 .. math::
    :label: eq-cfd-first-height

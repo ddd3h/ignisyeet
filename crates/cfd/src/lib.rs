@@ -509,7 +509,9 @@ pub fn plan_resources_with(
     RunPlan { ranks, parallel, bytes_per_case: per, notes, memory, over_budget }
 }
 
-/// Some RANS case has no per-marker `CFx` columns: its axial coefficient is the monitored total, base cap included.
+/// Some RANS case has no per-marker `CFx` columns: its axial coefficient is the monitored total, base cap included (the
+/// tests build their tables with it; the run takes [`marker_columns`]).
+#[cfg(test)]
 pub(crate) fn rans_markers_missing<'a>(results: impl Iterator<Item = &'a case::CaseResult>) -> bool {
     marker_columns(results) != MarkerColumns::Present
 }

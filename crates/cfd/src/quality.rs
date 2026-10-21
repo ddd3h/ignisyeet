@@ -36,9 +36,10 @@
 //! over several sizes of the change: the builders are not linear). The status of a node is the worst status of the cases
 //! it depends on. A node that no case reaches has no status.
 //!
-//! The status of a case with coefficients is the worse of the classification of its history and the acceptance of the
-//! runner ([`case_status`]): a case accepted with a stalled residual, as a limit cycle or kept without converging is not
-//! `converged` for its nodes, whatever its history was classified. The counts of the record follow the same status.
+//! The status of a RANS case with coefficients is the worse of the classification of its history and its RANS verdict
+//! ([`case_status`]): a case accepted with a stalled residual, as a limit cycle or kept without meeting the acceptance rule is
+//! not `converged` for its nodes, whatever its history was classified. The status of an Euler case is the classification of
+//! its history. The counts of the record follow the same status.
 //!
 //! The roll pairs (`roll_damping`) enter the roll damping `clp` only; they are not cases of the table's coefficients and
 //! are not part of the dependence.
@@ -133,34 +134,45 @@ impl RawCase {
     }
 }
 
-/// What the acceptance of the runner made of a case with coefficients, as a status: `stalled` (accepted with a stalled
-/// residual), `limit_cycle` (accepted as a limit cycle), `unfinished` (kept without converging: `accepted` in `cfd_cases.csv`,
-/// `not_converged` for RANS) or `converged`. A stalled result carries `limit_cycle` as well (its coefficients are averaged), so
-/// `stalled` is asked first.
-pub fn acceptance_of(r: &crate::case::CaseResult) -> Convergence {
-    if r.stalled {
-        Convergence::Stalled
-    } else if r.limit_cycle {
-        Convergence::LimitCycle
-    } else if !r.converged {
-        Convergence::Unfinished
-    } else {
-        Convergence::Converged
+/// The RANS verdict of a case with coefficients as a status (`rans_verdict` of `cfd_cases.csv`): `stalled` (accepted with a
+/// stalled residual), `limit_cycle` (accepted as a limit cycle), `unfinished` (`not_converged`: kept without meeting the
+/// acceptance rule) or `converged`. A stalled result carries `limit_cycle` as well (its coefficients are averaged), so `stalled`
+/// is asked first. `None` for a result without a RANS verdict (Euler, whose acceptance is not a verdict on the history: a case
+/// that stops practically converged has a history classified `converged`).
+pub fn rans_acceptance(r: &crate::case::CaseResult) -> Option<Convergence> {
+    verdict_status(crate::runner::rans_verdict_name(Some(r)))
+}
+
+/// A `rans_verdict` of `cfd_cases.csv` as a status (see [`rans_acceptance`]); `None` for an empty one (Euler, a failed case).
+pub fn verdict_status(verdict: &str) -> Option<Convergence> {
+    match verdict {
+        "" => None,
+        "converged" => Some(Convergence::Converged),
+        "stalled" => Some(Convergence::Stalled),
+        "limit_cycle" => Some(Convergence::LimitCycle),
+        _ => Some(Convergence::Unfinished),
     }
 }
 
-/// The status a case gives the nodes that depend on it, and the status every count of converged cases takes: the worse (by
-/// [`Convergence::rank`]) of the classification of its history and the acceptance of the runner ([`acceptance_of`]). A case
-/// with coefficients is converged only when both say so, so it is unconverged exactly when `cfd_cases.csv` lists it as
-/// `unconverged` or `accepted` (the runner counts a case converged only with a `converged` classification). A failed case
-/// has no acceptance and keeps the classification of the history it left ([`RawCase::hole_rank`] raises it for the nodes
-/// bridged over it).
-pub fn case_status(r: &crate::runner::CaseOutcome) -> Convergence {
-    let class = convergence_of(r.convergence().status);
-    match r.result.as_ref().map(acceptance_of) {
-        Some(a) if a.rank() > class.rank() => a,
+/// The status of a case from the classification of its history and its RANS verdict (`None`: none, Euler): the worse of the
+/// two by [`Convergence::rank`], the classification alone without a verdict. [`case_status`] of a run and the G4 gate of
+/// `cfd-gci` (from `cfd_cases.csv`) both take it.
+pub fn combined_status(class: Convergence, verdict: Option<Convergence>) -> Convergence {
+    match verdict {
+        Some(v) if v.rank() > class.rank() => v,
         _ => class,
     }
+}
+
+/// The status a case gives the nodes that depend on it, and the status every count of converged cases takes. A RANS case:
+/// the worse (by [`Convergence::rank`]) of the classification of its history and its RANS verdict ([`rans_acceptance`]), so it
+/// is converged only when both say so (a stalled, limit-cycle or `not_converged` verdict is not converged whatever the
+/// history was classified). Any other case (Euler): the classification of its history, so an Euler case kept as practically
+/// converged (`accepted` in `cfd_cases.csv`) with a history classified `converged` is converged. A failed case has no
+/// verdict and keeps the classification of the history it left ([`RawCase::hole_rank`] raises it for the nodes bridged over
+/// it).
+pub fn case_status(r: &crate::runner::CaseOutcome) -> Convergence {
+    combined_status(convergence_of(r.convergence().status), r.result.as_ref().and_then(rans_acceptance))
 }
 
 /// The cases of the matrix as the table builders see them: the roll cases (alpha = beta = 0 at a roll rate) leave the
@@ -2076,11 +2088,21 @@ mod tests {
         assert_eq!((counts.total, counts.failed, counts.converged, counts.limit_cycle, counts.diverged), (4, 1, 2, 1, 1));
     }
 
-    /// A case with coefficients as the runner leaves it: the classification `class` and the acceptance flags of `done.json`.
+    /// A RANS case with coefficients as the runner leaves it: the classification `class` and the acceptance flags of
+    /// `done.json` (with the reference peak of its verdict).
     fn kept(class: Status, converged: bool, limit_cycle: bool, stalled: bool) -> crate::runner::CaseOutcome {
         let mut o = outcome(2.375, 4.0, 0.0, Some(class));
         let r = o.result.as_mut().unwrap();
         (r.converged, r.limit_cycle, r.stalled) = (converged, limit_cycle, stalled);
+        r.reference_peak = Some(crate::case::ResidualPeak { rho: -1.0, nu: -4.0 });
+        o
+    }
+
+    /// An Euler case with coefficients: no RANS verdict; `converged = false` is a case kept without reaching the residual
+    /// target (practically converged, `accepted` in `cfd_cases.csv`).
+    fn euler(class: Status, converged: bool) -> crate::runner::CaseOutcome {
+        let mut o = outcome(2.375, 4.0, 0.0, Some(class));
+        o.result.as_mut().unwrap().converged = converged;
         o
     }
 
@@ -2090,10 +2112,19 @@ mod tests {
         assert_eq!(case_status(&kept(Status::Converged, false, true, true)), Convergence::Stalled);
         // Class converged, accepted as a limit cycle: limit_cycle.
         assert_eq!(case_status(&kept(Status::Converged, false, true, false)), Convergence::LimitCycle);
-        // Class converged, kept without converging (Euler `accepted`, RANS `not_converged`): unfinished.
+        // Class converged, kept without meeting the acceptance rule (rans_verdict = not_converged, status = accepted): unfinished.
         assert_eq!(case_status(&kept(Status::Converged, false, false, false)), Convergence::Unfinished);
         // Converged by both: converged.
         assert_eq!(case_status(&kept(Status::Converged, true, false, false)), Convergence::Converged);
+        // An Euler case has no verdict: the classification of its history decides. Kept as practically converged
+        // (status = accepted) with a history classified converged, it is converged; kept with a history classified unfinished,
+        // it is unfinished.
+        assert_eq!(crate::runner::csv_status(euler(Status::Converged, false).result.as_ref()), "accepted");
+        assert_eq!(crate::runner::rans_verdict_name(euler(Status::Converged, false).result.as_ref()), "");
+        assert_eq!(case_status(&euler(Status::Converged, false)), Convergence::Converged);
+        assert_eq!(case_status(&euler(Status::Converged, true)), Convergence::Converged);
+        assert_eq!(case_status(&euler(Status::Unfinished, false)), Convergence::Unfinished);
+        assert_eq!(case_status(&euler(Status::LimitCycle, false)), Convergence::LimitCycle);
         // A class worse than the acceptance stays.
         assert_eq!(case_status(&kept(Status::LimitCycle, false, true, true)), Convergence::LimitCycle);
         assert_eq!(case_status(&kept(Status::Stalled, false, false, false)), Convergence::Stalled);
@@ -2112,7 +2143,7 @@ mod tests {
     }
 
     #[test]
-    fn a_case_is_unconverged_for_its_nodes_exactly_when_the_runner_did_not_count_it_converged() {
+    fn a_rans_case_is_unconverged_for_its_nodes_exactly_when_its_verdict_is_not_converged_and_an_euler_case_by_its_class() {
         // Every classification with every set of acceptance flags the runner writes (converged; kept; a limit cycle; a stalled
         // residual, which is averaged like a limit cycle). The runner counts a case converged only with a `converged`
         // classification.
@@ -2126,8 +2157,22 @@ mod tests {
                 assert!(s.rank() >= convergence_of(class).rank(), "{class:?} {converged} {limit_cycle} {stalled}: {s:?}");
                 assert_eq!(s.is_unconverged(), !converged, "{class:?} {converged} {limit_cycle} {stalled}: {s:?}");
                 assert_eq!(crate::runner::csv_status(o.result.as_ref()) == "converged", converged);
+                assert_eq!(crate::runner::rans_verdict_name(o.result.as_ref()) == "converged", converged);
                 let c = run_case_counts(std::slice::from_ref(&o));
                 assert_eq!((c.total, c.get(s), c.unconverged()), (1, 1, usize::from(s.is_unconverged())));
+            }
+        }
+        // Euler (no verdict; the runner keeps no limit cycle or stalled residual): the status is the classification, converged
+        // by the runner or not.
+        for class in Status::ALL {
+            for converged in [true, false] {
+                if converged && class != Status::Converged {
+                    continue;
+                }
+                let o = euler(class, converged);
+                assert_eq!(case_status(&o), convergence_of(class), "{class:?} {converged}");
+                let c = run_case_counts(std::slice::from_ref(&o));
+                assert_eq!(c.get(convergence_of(class)), 1);
             }
         }
     }

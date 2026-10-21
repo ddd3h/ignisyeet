@@ -1695,9 +1695,10 @@ fn cfd_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std::t
 }
 
 /// The summary line of a CFD table in plain output. The failed cases are those with no result; the unconverged ones are the cases
-/// with a result that are not converged for the nodes of the table (`unconverged` of the report, [`cfd::unconverged_result`]): the
-/// worse of the classification and the acceptance of the runner, the status `aero_quality` and exit status 3 of `sim` and
-/// `dispersion` read. The `CFD convergence` line that follows it counts the classification alone.
+/// with a result that are not converged for the nodes of the table (`unconverged` of the report, [`cfd::unconverged_result`]):
+/// for a RANS case the worse of the classification and the RANS verdict, for an Euler case the classification; the status
+/// `aero_quality` and exit status 3 of `sim` and `dispersion` read. The `CFD convergence` line that follows it counts the
+/// classification alone.
 fn cfd_table_line(report: &cfd::CfdReport, elapsed: std::time::Duration, path: &Path) -> String {
     format!(
         "Aero table: CFD, {} cases ({} failed, {} unconverged), {} cells, {:.1?} -> {}",
@@ -3602,8 +3603,9 @@ mod tests {
         use cfd::convergence::{Classification, ConvergenceSummary, Status};
         let line = |report: &cfd::CfdReport| cfd_table_line(report, std::time::Duration::from_secs(5), Path::new("out/aero_table.csv"));
         // A case of Mach 2.35 with the classification `class` and, when it has a result, the acceptance flags of `done.json`
-        // (converged, limit_cycle, stalled); without a result it failed with a history classified `class`.
-        let case = |alpha: f64, class: Status, flags: Option<(bool, bool, bool)>| {
+        // (converged, limit_cycle, stalled) and a RANS verdict when `rans`; without a result it failed with a history classified
+        // `class`.
+        let case = |alpha: f64, class: Status, flags: Option<(bool, bool, bool)>, rans: bool| {
             let class = Classification { status: class, ..Default::default() };
             let result = flags.map(|(converged, limit_cycle, stalled)| {
                 let mut r: cfd::case::CaseResult = serde_json::from_value(serde_json::json!({
@@ -3613,6 +3615,7 @@ mod tests {
                 }))
                 .unwrap();
                 r.convergence = class.clone();
+                r.reference_peak = rans.then_some(cfd::case::ResidualPeak { rho: -1.0, nu: -4.0 });
                 r
             });
             let assessment = if result.is_none() { class } else { Classification::default() };
@@ -3632,28 +3635,34 @@ mod tests {
                 ..Default::default()
             }
         };
-        // Classified converged and converged by the runner: converged.
-        let r = report(&[case(0.0, Status::Converged, Some((true, false, false))), case(4.0, Status::Converged, Some((true, false, false)))]);
-        assert!(line(&r).starts_with("Aero table: CFD, 2 cases (0 failed, 0 unconverged), 209052 cells"), "{}", line(&r));
-        // Classified converged, but not converged by the runner: an Euler case that stopped short of the residual target (status
-        // `accepted`) and a RANS case accepted with a stalled residual. Both are unconverged for the nodes, and so for the line; the
-        // `CFD convergence` line counts the classification alone. A failed case is failed, not unconverged as well, whatever its
-        // history was classified; a kept `unfinished` case is unconverged.
+        // Classified converged and converged by the runner: converged; an Euler case that stopped practically converged (status
+        // `accepted`) with a history classified converged: converged as well.
+        let r = report(&[
+            case(0.0, Status::Converged, Some((true, false, false)), true),
+            case(4.0, Status::Converged, Some((true, false, false)), true),
+            case(2.0, Status::Converged, Some((false, false, false)), false),
+        ]);
+        assert!(line(&r).starts_with("Aero table: CFD, 3 cases (0 failed, 0 unconverged), 209052 cells"), "{}", line(&r));
+        // Classified converged, but a RANS verdict that is not: a case kept without meeting the acceptance rule (`not_converged`)
+        // and one accepted with a stalled residual. Both are unconverged for the nodes, and so for the line; the `CFD convergence`
+        // line counts the classification alone. A kept Euler case classified `unfinished` is unconverged, one classified
+        // `converged` is not. A failed case is failed, not unconverged as well, whatever its history was classified.
         let cases = [
-            case(0.0, Status::Converged, Some((true, false, false))),
-            case(2.0, Status::Converged, Some((false, false, false))),
-            case(4.0, Status::Converged, Some((false, true, true))),
-            case(6.0, Status::Unfinished, Some((false, false, false))),
-            case(8.0, Status::Stalled, None),
+            case(0.0, Status::Converged, Some((true, false, false)), true),
+            case(1.0, Status::Converged, Some((false, false, false)), false),
+            case(2.0, Status::Converged, Some((false, false, false)), true),
+            case(4.0, Status::Converged, Some((false, true, true)), true),
+            case(6.0, Status::Unfinished, Some((false, false, false)), false),
+            case(8.0, Status::Stalled, None, true),
         ];
         let r = report(&cases);
-        assert!(line(&r).starts_with("Aero table: CFD, 5 cases (1 failed, 3 unconverged),"), "{}", line(&r));
+        assert!(line(&r).starts_with("Aero table: CFD, 6 cases (1 failed, 3 unconverged),"), "{}", line(&r));
         assert_eq!(r.unconverged_cases, ["m2.350_a02.00", "m2.350_a04.00", "m2.350_a06.00"]);
-        assert_eq!(r.convergence.counts.line(), "3 converged, 1 unfinished, 1 stalled, 0 limit_cycle, 0 diverged, 0 unknown");
-        // The counts of the table record take the same status: 1 converged, 4 not converged (the 3 of the line and the failed case,
+        assert_eq!(r.convergence.counts.line(), "4 converged, 1 unfinished, 1 stalled, 0 limit_cycle, 0 diverged, 0 unknown");
+        // The counts of the table record take the same status: 2 converged, 4 not converged (the 3 of the line and the failed case,
         // by the history it left), 1 of them failed.
         let c = cfd::quality::run_case_counts(&cases);
-        assert_eq!((c.converged, c.unfinished, c.stalled, c.failed, c.unconverged()), (1, 2, 2, 1, 4));
+        assert_eq!((c.converged, c.unfinished, c.stalled, c.failed, c.unconverged()), (2, 2, 2, 1, 4));
     }
 
     #[test]

@@ -262,7 +262,7 @@ pub fn findings(stats: &QualityStats, table: &AeroTable) -> Findings {
         let body = format!(
             "{n} of {total} aero lookups used table nodes that depend on CFD cases that did not converge ({}; {}): the coefficients there carry an iterative \
              error the table does not bound; rerun those cases to convergence (more iterations, a smoother mesh) or keep the flight away from them, see \
-             status and convergence in cfd_cases.csv (a case is converged only when both say so) and unconverged_cases in cfd_report.json{}",
+             convergence and rans_verdict in cfd_cases.csv (a RANS case is converged only when both say so) and unconverged_cases in cfd_report.json{}",
             classes.join(", "),
             range_text(stats, &stats.unconverged),
             failed(
@@ -586,11 +586,11 @@ mod tests {
         assert_eq!(findings(&t.quality_stats(), &t), Findings::default());
     }
 
-    /// The quality map of a RANS table as the CFD stage makes it, from the cases as the runner leaves them: Mach 0.5, 1.0, 2.0 x
-    /// alpha 0, 4, 8, 12, every history classified `converged`, the case at Mach 2.0 and 4 deg accepted with a stalled residual
-    /// (`status = unconverged`, `rans_verdict = stalled` in `cfd_cases.csv`). `pure_class`: the status of a case is its
-    /// classification alone.
-    fn rans_table_with_a_stalled_case(pure_class: bool) -> AeroTable {
+    /// The quality map of a CFD table as the CFD stage makes it, from the cases as the runner leaves them: Mach 0.5, 1.0, 2.0 x
+    /// alpha 0, 4, 8, 12, every history classified `converged`. RANS (`rans`): the case at Mach 2.0 and 4 deg accepted with a
+    /// stalled residual (`status = unconverged`, `rans_verdict = stalled` in `cfd_cases.csv`). Euler: that case stopped
+    /// practically converged (`status = accepted`, no verdict). `pure_class`: the status of a case is its classification alone.
+    fn table_with_a_kept_case(rans: bool, pure_class: bool) -> AeroTable {
         use cfd::convergence::{Classification, Status};
         use cfd::quality::{axial_parts, axisym_columns, axisym_map, axisym_status, raw_cases};
         use cfd::table::SolvedPoint;
@@ -601,14 +601,16 @@ mod tests {
         for m in [0.5, 1.0, 2.0] {
             for a in [0.0_f64, 4.0, 8.0, 12.0] {
                 let cn = (2.0 + 0.3 * m) * (2.0 * a.to_radians()).sin();
-                let stalled = (m, a) == (2.0, 4.0);
+                let kept = (m, a) == (2.0, 4.0);
+                let stalled = kept && rans;
                 let mut r: cfd::case::CaseResult = serde_json::from_value(json!({
                     "input_hash": "h", "mach": m, "alpha_deg": a, "coeffs": {"cn": cn, "ca": 0.2 + 0.1 * m + 0.002 * a * a, "mom": cn * (1.0 + 0.05 * m)},
-                    "iterations": 4000, "converged": !stalled, "limit_cycle": stalled, "stalled": stalled, "residual_first": -1.0,
-                    "residual_last": -3.0, "wall_seconds": 1.0, "reference_peak": {"rho": -1.0, "nu": -4.0}
+                    "iterations": 4000, "converged": !kept, "limit_cycle": stalled, "stalled": stalled, "residual_first": -1.0,
+                    "residual_last": -3.0, "wall_seconds": 1.0
                 }))
                 .unwrap();
                 r.convergence = Classification { status: Status::Converged, ..Default::default() };
+                r.reference_peak = rans.then_some(cfd::case::ResidualPeak { rho: -1.0, nu: -4.0 });
                 outcomes.push(cfd::runner::CaseOutcome {
                     spec: cfd::case::CaseSpec::new(m, a),
                     result: Some(r),
@@ -621,9 +623,9 @@ mod tests {
         }
         let points: Vec<SolvedPoint> =
             outcomes.iter().map(|o| SolvedPoint { mach: o.spec.mach, alpha_deg: o.spec.alpha_deg, coeffs: o.result.as_ref().map(|r| r.coeffs) }).collect();
-        let build = |p: &[SolvedPoint]| {
-            cfd::table::build_from_points_roll(p, &model, cfd::config::FlowModel::Rans, String::new(), aero::Extrapolation::Linear, &[], false, false)
-        };
+        // RANS with the model base, Euler with the base from the CFD axial force (as the CFD stage builds them).
+        let flow = if rans { cfd::config::FlowModel::Rans } else { cfd::config::FlowModel::Euler };
+        let build = |p: &[SolvedPoint]| cfd::table::build_from_points_roll(p, &model, flow, String::new(), aero::Extrapolation::Linear, &[], !rans, false);
         let (mut tab, fill) = build(&points).unwrap();
         let mut cases = raw_cases(&outcomes);
         if pure_class {
@@ -631,7 +633,7 @@ mod tests {
                 c.status = cfd::quality::convergence_of(o.convergence().status);
             }
         }
-        let parts = |mach: f64, alpha_rad: f64| axial_parts(cfd::config::FlowModel::Rans, false, false, &model, mach, alpha_rad);
+        let parts = |mach: f64, alpha_rad: f64| axial_parts(flow, false, !rans, &model, mach, alpha_rad);
         let status = axisym_status(&tab, &points, &cases, cfd::config::AlphaMode::Single, &parts, &|p: &[SolvedPoint]| build(p).ok().map(|r| r.0));
         let usable: Vec<f64> = fill.slopes.iter().map(|s| s.0).collect();
         let (q, hull) = axisym_map(&tab.meta.machs, &tab.meta.alphas_deg, &axisym_columns(&points, &usable), &status);
@@ -647,7 +649,7 @@ mod tests {
 
     #[test]
     fn nodes_of_a_case_accepted_with_a_stalled_residual_are_unconverged_although_its_history_is_classified_converged() {
-        let t = rans_table_with_a_stalled_case(false);
+        let t = table_with_a_kept_case(true, false);
         let node = |m: f64, a: f64| {
             let i = t.meta.machs.iter().position(|&x| (x - m).abs() < 1e-9).unwrap();
             let j = t.meta.alphas_deg.iter().position(|&x| (x - a).abs() < 1e-9).unwrap();
@@ -671,13 +673,34 @@ mod tests {
             f.not_usable.as_deref().is_some_and(|w| w.starts_with("RESULTS NOT USABLE: [IY-O034] 1 of 2 aero lookups") && w.contains("1 stalled")),
             "{f:?}"
         );
-        assert!(f.warnings[0].starts_with("[IY-O550] 1 of 2 ") && f.warnings[0].contains("see status and convergence in cfd_cases.csv"), "{f:?}");
+        assert!(f.warnings[0].starts_with("[IY-O550] 1 of 2 ") && f.warnings[0].contains("see convergence and rans_verdict in cfd_cases.csv"), "{f:?}");
         assert_eq!(json(&s, &t, "cfd")["nodes_converged"].as_bool(), Some(false));
         // With the classification alone the same flight would pass as converged: the case the cases table lists as unconverged.
-        let old = rans_table_with_a_stalled_case(true);
+        let old = table_with_a_kept_case(true, true);
         old.lookup(2.0, 4f64.to_radians());
         old.lookup(0.5, 4f64.to_radians());
         assert_eq!(findings(&old.quality_stats(), &old), Findings::default());
+    }
+
+    #[test]
+    fn nodes_of_an_euler_case_kept_as_practically_converged_with_a_history_classified_converged_are_converged() {
+        // The Euler case at Mach 2.0 and 4 deg stopped short of the residual target (status = accepted, no RANS verdict); its
+        // history is classified converged, and so are its nodes: the counts, the lookups and the run say converged.
+        let t = table_with_a_kept_case(false, false);
+        let i = t.meta.machs.iter().position(|&x| (x - 2.0).abs() < 1e-9).unwrap();
+        let j = t.meta.alphas_deg.iter().position(|&x| (x - 4.0).abs() < 1e-9).unwrap();
+        assert_eq!(
+            t.meta.quality.as_ref().unwrap().node(i * t.meta.alphas_deg.len() + j),
+            Some(NodeQuality::new(Origin::Computed, Some(Convergence::Converged)))
+        );
+        let cases = &recorded(&t).unwrap().cfd.as_ref().unwrap().cases;
+        assert_eq!((cases.total, cases.converged, cases.unconverged()), (12, 12, 0));
+        t.lookup(2.0, 4f64.to_radians());
+        t.lookup(0.5, 4f64.to_radians());
+        let s = t.quality_stats();
+        assert_eq!((s.lookups, s.unconverged.lookups), (2, 0));
+        assert_eq!(findings(&s, &t), Findings::default(), "no IY-O550, no IY-O034");
+        assert_eq!(json(&s, &t, "cfd")["nodes_converged"].as_bool(), Some(true));
     }
 
     // ---- the whole run: sim and dispersion on a table whose quality map is known

@@ -122,9 +122,8 @@ pub struct MachMesh {
 pub struct CfdReport {
     pub cases: usize,
     pub failed: Vec<(f64, f64)>,
-    /// (Mach, alpha) of the cases with coefficients that are not converged ([`unconverged_result`]: accepted with a stalled
-    /// residual or as a limit cycle, or kept without converging); `unconverged_cases` names their directories (with sideslip
-    /// and roll).
+    /// (Mach, alpha) of the cases with coefficients that are not converged for the nodes of the table ([`unconverged_result`]);
+    /// `unconverged_cases` names their directories (with sideslip and roll).
     pub unconverged: Vec<(f64, f64)>,
     pub unconverged_cases: Vec<String>,
     /// RANS cases accepted with a stalled residual and the drop of their density residual below the reference \[orders\].
@@ -556,8 +555,9 @@ pub(crate) fn marker_warnings(markers: MarkerColumns) -> Vec<String> {
     }
 }
 
-/// A case that has coefficients and is not converged for the nodes of the table ([`quality::case_status`]): accepted with a
-/// stalled residual or as a limit cycle, kept without converging, or classified as not converged.
+/// A case that has coefficients and is not converged for the nodes of the table ([`quality::case_status`]): a RANS case
+/// accepted with a stalled residual, as a limit cycle or kept without meeting the acceptance rule, or any case whose history is
+/// classified as not converged (an Euler case kept as practically converged with a history classified `converged` is not one).
 pub fn unconverged_result(r: &runner::CaseOutcome) -> bool {
     r.result.is_some() && quality::case_status(r).is_unconverged()
 }

@@ -204,9 +204,12 @@ RANS では、Mach 数を足して実行し直すと、足した Mach 数のメ�
    * - ``converged``
      - 残差が下がり、係数も落ち着いた。そのまま使える
    * - ``accepted``
-     - 残差の目標には達しないが受け入れた。Euler で、密度の残差が 3 桁下がり、係数が落ち着き、分類が ``converged`` になって止めたか、反復の上限や時間の上限まで走って、分類が ``converged``、``unfinished``、``stalled``、``limit_cycle`` のいずれかだった。RANS で、受け入れの条件を満たさないまま反復の上限まで走ったケースもこうなる。使えるが、``convergence`` の列と ``cfd_report.json`` の警告（``IY-F529``）を読む。``converged`` 以外の分類は、係数に反復の誤差が残る
+     - 残差の目標には達しないが受け入れた。Euler で、密度の残差が 3 桁下がり、係数が落ち着き、分類が ``converged`` になって止めたか、反復の上限や時間の上限まで走って、分類が ``converged``、``unfinished``、``stalled``、``limit_cycle`` のいずれかだった。RANS で、受け入れの条件を満たさないまま反復の上限まで走ったケース（``rans_verdict`` が ``not_converged``）もこうなる。
+       Euler のケースは、分類が ``converged`` なら収束したケースで、依存するノードも収束している。早期終了は分類が ``converged`` のときにだけ止めるので、早期終了したケースはそうである。分類がほかの値なら、ノードはその分類の状態を持つ。
+       RANS のケースは、分類が ``converged`` でも収束したケースとは数えず、依存するノードは ``unfinished``\ （分類がそれより悪ければその分類）の状態を持ち、飛翔の空力の効く引き出しで使うと結果を使えないものとして扱う（:ref:`sec-aero-quality`）。
+       ``convergence`` の列と警告（``IY-F529``）を読む。``converged`` 以外の分類は、係数に反復の誤差が残る
    * - ``unconverged``
-     - RANS で、係数の振動か残差の停滞のまま、直近の窓の平均を受け入れた。係数のばらつきを確かめてから使う
+     - RANS で、係数の振動か残差の停滞のまま、直近の窓の平均を受け入れた。収束したケースとは数えず、依存するノードは ``limit_cycle`` か ``stalled``\ （``rans_verdict`` の判定と分類のうち悪いほう）の状態を持つ。係数のばらつきを確かめる
    * - ``failed``
      - SU2 のエラー、履歴の分類が ``diverged`` か ``unknown``（RANS では、停滞や振動の判定で終わったケースも含む）、出力ファイルの途中での切れや欠け。表の作成では、失敗したケースを飛ばして補間し、補間した値に依存するノードは、そのケースの分類を状態として持つ（:ref:`sec-aero-quality`）。原因は実行の最後の ``error[IY-F1nn]`` の行と、ケースの ``failed.json`` にある
 
@@ -250,7 +253,9 @@ RANS で解く
 1 ケースのメモリと時間は Euler よりずっと大きい（:ref:`sec-cost-cfd`）。4 mm より細かくすると、メモリの目安を示す警告が出る。
 
 ``sample_rans.toml`` の 20 ケース（:math:`M=0.3, 0.8, 1.2, 2`、:math:`\alpha=0, \pm4, \pm8^\circ`）を既定の設定のまま、8 ランク、2 ケースずつ同時に解くと、17 ケースが ``converged``、:math:`M=0.3`、0.8、2 の :math:`\alpha=0` の 3 ケースが ``unconverged``\ （``rans_verdict`` は ``stalled``）で、失敗したケースはなかった。全体で 2.2 時間、1 ケースは 568〜1334 s であった（``doc/data/cfd/rans_table_run.json``。計算機と設定は同ファイルの ``machine`` と ``settings`` の欄。:ref:`sec-cfd-rans-table`）。
-``unconverged`` が出たら、実行の最後の警告 ``warning[IY-F508]`` と ``warning[IY-F528]``、``cfd_cases.csv`` の ``rans_verdict``、``residual_drop``、``convergence``、``worst_equation`` を読む。
+収束していないケースの数は、実行の最後の ``CFD`` の完了の行（プレーンモードでは ``Aero table: CFD`` の行）の ``unconverged`` に出て、名前は ``cfd_report.json`` の ``unconverged_cases`` にある。
+そのケースの ``cfd_cases.csv`` の ``rans_verdict``、``residual_drop``、``convergence``、``worst_equation`` を読む。
+警告は判定ごとに違う。停滞したケースは実行の最後の ``warning[IY-F508]`` に並ぶ。振動と受け入れ（未収束）のケースは、そのケースを解いたときの行（``warning[IY-F521]``、``warning[IY-F529]``）にだけ出て、前の実行の結果を再利用したケースには出ない。``warning[IY-F528]`` は分類が収束していないケースだけを並べる（:ref:`sec-cfd-int-rans-accept`）。
 係数表に使う前に、RANS の検証の範囲を確かめる（:ref:`page-vv-rans-verification`）。
 
 この表は RANS の手順と費用を示す作例で、飛翔計算には使えない。
@@ -436,6 +441,7 @@ Basic Finner の層の外側の帯は、倍率の 4 % 以内である。層の�
 作業ディレクトリを消した出力先では、反復の不確かさや遠方境界を確かめられず、その条件（G4、G2）は ``not_tested`` になって GCI は出ない。
 出力先に ``size_factor`` の記録がないと、:ref:`IY-O045 <IY-O045>` で止まる。その段を作り直す。
 ``cfd_cases.csv`` に収束の分類（``convergence`` の列）がないケースは ``unclassified`` として扱われ、G4 を満たさないので、終了ステータスは 3 になる。
+分類が ``converged`` でも、``rans_verdict`` が ``stalled``、``limit_cycle``、``not_converged`` の RANS のケースは収束していないケースで、G4 を満たさない。``rans_verdict`` のない Euler のケースは分類で決まり、``status`` が ``accepted``\ （早期終了など）でも分類が ``converged`` なら G4 の収束の条件を満たす。係数表のノードの状態と同じ扱いである（:ref:`sec-aero-quality`）。
 
 画面には、段（``size_factor``、セル数）、細かさの比（公称と実測）、段の条件の結果、量ごとの表が出る。表の列は、量、ケース、最も細かい段の値 ``f1``、次数 ``p``\ （公称の比と実測の比）、外挿値 ``f_ext``、報告する GCI ``GCI_fine``\ （%。保守的な規則）と、その絶対値 ``GCI_fine abs``\ （量の単位）、Celik らの GCI ``GCI_Celik``\ （%。観測された次数が 0.5 から 3 の外では ``not computed (G6)``）、結果 ``result`` である。
 結果は ``computed``、``computed (asymptotic range not tested)``、``not computed: G5 monotone (oscillatory)`` のような形で、求められなかった量は、条件の説明が表の後ろにまとめて出る。
@@ -743,13 +749,13 @@ CFD の実行の要約である。項目は次のとおりである。
    * - ``cases``
      - ケース数
    * - ``failed`` / ``unconverged``
-     - 失敗したケース、未収束のケースの ``[Mach 数, 迎角]`` の一覧
+     - 失敗したケース、係数表のノードにとって収束していないケース（分類が収束でないケースと、``rans_verdict`` が収束でない RANS のケース。:ref:`sec-aero-quality`）の ``[Mach 数, 迎角]`` の一覧。分類が ``converged`` の Euler のケースは、``status`` が ``accepted`` でも入らない
    * - ``failed_cases`` / ``unconverged_cases``
      - それぞれのケースのディレクトリ
    * - ``stalled_cases``
      - RANS で残差が停滞したまま受け入れたケース。``case``\ （ディレクトリ名）と ``residual_drop``\ （密度の残差の下がり [桁]）の組の一覧
    * - ``convergence``
-     - 収束の分類（:ref:`sec-cfd-int-classification`）。``counts`` に状態ごとのケース数（``converged``、``unfinished``、``stalled``、``limit_cycle``、``diverged``、``unknown``）、``cases`` にケースごとの ``case``\ （ディレクトリ名）、``status``、下がりが最も足りない方程式 ``worst_equation`` とその下がり ``worst_drop`` [桁]、係数の幅の半分の最大値 ``half_range_max``、判断の理由 ``reason``。失敗したケースも含む
+     - 収束の分類（:ref:`sec-cfd-int-classification`）。分類だけの記録で、受け入れの判定は ``unconverged`` と ``stalled_cases`` にある。``counts`` に状態ごとのケース数（``converged``、``unfinished``、``stalled``、``limit_cycle``、``diverged``、``unknown``）、``cases`` にケースごとの ``case``\ （ディレクトリ名）、``status``、下がりが最も足りない方程式 ``worst_equation`` とその下がり ``worst_drop`` [桁]、係数の幅の半分の最大値 ``half_range_max``、判断の理由 ``reason``。失敗したケースも含む
    * - ``filled``
      - 失敗して補間で埋めたケースの一覧
    * - ``zero_angle``
@@ -817,7 +823,7 @@ CFD の実行の要約である。項目は次のとおりである。
        ``barrowman_friction`` と ``barrowman_base``\ （その Mach 数の部品積み上げ法の摩擦と底面の抗力。比べるための値で、摩擦は表に足さない）、
        ``roughness_increment``\ （表に足す、設定の粗さによる摩擦の増分。:eq:`eq-cfd-rans-rough`）、``fin_edge_increment``\ （表に足す、設定のフィンの縁の増分。:eq:`eq-cfd-rans-fin`。``stl`` と ``step`` では 0）、``fin_te_base_increment``\ （表に足す、底面にそろったフィンの後縁の底面抗力。後縁の面の幅（抽出した後縁の厚さ）から求める。:eq:`eq-cfd-te-flush`。``stl`` と ``step`` で底面をモデルから取るときだけ。それ以外は 0）、``base_from_cfd``\ （表の底面の項が CFD の値か）を持つ。Euler では空
    * - ``base_crosscheck``
-     - RANS のとき、底面抗力の出どころとラベル、CFD の底面の力の相互比較（:ref:`sec-cfd-base-check`）。``source``\ （``model`` または ``cfd``）、``label``\ （``model base (default)`` または ``CFD base: unqualified cross-check``）、``crosscheck_label``\ （CFD の底面の力のラベル）、``source`` が ``cfd`` のときはその理由 ``cause``\ （``rans_base = "cfd"``、または履歴に部品ごとの ``CFx`` の列がない。:ref:`IY-F505`）、
+     - RANS のとき、底面抗力の出どころとラベル、CFD の底面の力の相互比較（:ref:`sec-cfd-base-check`）。``source``\ （``model`` または ``cfd``）、``label``\ （``model base (default)`` または ``CFD base: unqualified cross-check``）、``crosscheck_label``\ （CFD の底面の力のラベル）、``source`` が ``cfd`` のときはその理由 ``cause``\ （``rans_base = "cfd"``、または履歴に部品ごとの ``CFx`` の列がない。一部のケースだけなら :ref:`IY-F505`、すべてのケースなら :ref:`IY-F506`）、
        Mach 数ごとの ``per_mach``\ （``mach``、モデルの底面抗力 ``model_base``、迎角 0 のケースの CFD の底面の力 ``cfd_base``\ （履歴に列がなければ ``null``）、差 ``relative_difference``\ （:eq:`eq-cfd-base-check`）、近い後流の箱 ``wake_refinement``\ （``applied``、``not_applicable``、``not_requested``）、底面の円の :math:`|\overline{C_p}|` ``disk_cp``、公表された帯 ``love_band`` とその外挿の印 ``love_band_extrapolated``、条件 ``gates``\ （``name``、``verdict``、``detail``））を持つ。係数表の ``provenance`` の ``cfd.base`` と同じ内容である。Euler では入らない
 
 .. _sec-file-mesh:

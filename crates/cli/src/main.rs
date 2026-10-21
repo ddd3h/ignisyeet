@@ -46,9 +46,9 @@ const LONG_VERSION: &str = concat!(
     display_name = "IgnisYeet",
     version,
     long_version = LONG_VERSION,
-    about = "IgnisYeet by 西濱大将 (NISHIHAMA Daisuke): STL-based rocket aerodynamics, 6-DoF trajectory and landing dispersion",
+    about = "IgnisYeet by 西濱大将 (NISHIHAMA Daisuke): a rocket simulator that estimates aerodynamics from the rocket's CAD data, flies the rocket in 6 degrees of freedom, and computes the landing dispersion",
     after_help = "Exit status: 0 success; 1 error (invalid configuration, missing input, failed step); 2 usage error; \
-3 the run finished and wrote its outputs but the results are incomplete or not usable (a flight did not land within sim.max_time, dispersion cases/samples failed or did not land, or the rocket is statically UNSTABLE: smallest static margin below 0 cal, or its static stability could not be evaluated; see `stable` (null when unknown), `static_margin_min_cal` and `stability_unknown` in summary.json; for `cfd-gci`: a quantity has neither a GCI nor, with four or more levels, a least-squares uncertainty, because a gate failed; for `cfd-uncertainty`: a Mach number has no row).\n\n\
+3 the run finished and wrote its outputs but the results are incomplete or not usable (a flight did not land within sim.max_time, dispersion cases/samples failed or did not land, or the rocket is statically UNSTABLE: smallest static margin below 0 cal, or its static stability could not be evaluated, see `stable` (null when unknown), `static_margin_min_cal` and `stability_unknown` in summary.json; a flight looked up the aero table beyond its Mach range (above or below) or its angle-of-attack range; a flight used, at 5 % of the maximum dynamic pressure or more, table nodes that depend on CFD cases that did not converge, see `aero_quality` in summary.json; for `cfd-gci`: a quantity has neither a GCI nor, with four or more levels, a least-squares uncertainty, because a gate failed; for `cfd-uncertainty`: a Mach number has no row). The last line on stderr names the reason with its code (IY-O0nn).\n\n\
 Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke). License GPL-3.0-or-later: <https://www.gnu.org/licenses/>. This is free software; there is NO WARRANTY."
 )]
 struct Cli {
@@ -81,7 +81,7 @@ enum Cmd {
         #[command(flatten)]
         table: TableArg,
     },
-    /// Run one 6-DoF flight with the configured wind (writes trajectory.csv, summary.json). Exits with status 3 when the rocket did not land within sim.max_time, is statically unstable (negative static margin) or its static stability could not be evaluated.
+    /// Run one 6-DoF flight with the configured wind (writes trajectory.csv, summary.json). Exits with status 3 when the rocket did not land within sim.max_time, is statically unstable (negative static margin) or its static stability could not be evaluated, the flight looked up the aero table beyond its Mach or angle-of-attack range, or it used table nodes of CFD cases that did not converge where the aerodynamics matter.
     Sim {
         config: PathBuf,
         /// Override the descent mode.
@@ -92,7 +92,7 @@ enum Cmd {
         #[command(flatten)]
         table: TableArg,
     },
-    /// Landing dispersion: wind speed x direction grid (dispersion.csv) or Monte Carlo (dispersion_mc.csv, dispersion_summary.json). Exits with status 3 when any case or sample failed or did not land, or the nominal flight is statically unstable or its static stability could not be evaluated.
+    /// Landing dispersion: wind speed x direction grid (dispersion.csv) or Monte Carlo (dispersion_mc.csv, dispersion_summary.json). Exits with status 3 when any case or sample failed or did not land, the nominal flight or any case or sample is statically unstable or its static stability could not be evaluated, any run looked up the aero table beyond its Mach or angle-of-attack range, or any run used table nodes of CFD cases that did not converge where the aerodynamics matter.
     Dispersion {
         config: PathBuf,
         #[command(flatten)]
@@ -1675,7 +1675,11 @@ fn cfd_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std::t
     if u.plain() {
         println!("{}", cfd_table_line(&report, start.elapsed(), path));
     }
-    u.done_line("CFD", &format!("{} cases, {} failed, {} cells", report.cases, report.failed.len(), report.mesh_cells), start.elapsed());
+    u.done_line(
+        "CFD",
+        &format!("{} cases, {} failed, {} unconverged, {} cells", report.cases, report.failed.len(), report.unconverged.len(), report.mesh_cells),
+        start.elapsed(),
+    );
     u.info_line("CFD convergence", &report.convergence.counts.line());
     print_warnings(&cfd::stalled_warning(&report.stalled_cases).into_iter().collect::<Vec<_>>());
     print_warnings(&cfd::convergence::not_converged_warning(&report.convergence).into_iter().collect::<Vec<_>>());
@@ -1691,14 +1695,17 @@ fn cfd_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std::t
 }
 
 /// The summary line of a CFD table in plain output. The failed cases are those with no result; the unconverged ones are the cases
-/// that were kept although their classification says they are not converged, counted from the same classification as the
-/// `CFD convergence` line that follows it (a case that stopped short of the residual target is not unconverged on that account).
+/// with a result whose status is not converged (`unconverged` of the report, [`cfd::unconverged_result`]). The status is the one
+/// a case gives the nodes that depend on it ([`cfd::quality::case_status`]: for a RANS case the worse of the classification and
+/// the RANS verdict, for an Euler case the classification), which `aero_quality` and exit status 3 of `sim` and `dispersion`
+/// read. Both counts take every case of the run, the roll cases of `roll_damping` included, although no node of the table
+/// depends on those (they set the roll damping only). The `CFD convergence` line that follows it counts the classification alone.
 fn cfd_table_line(report: &cfd::CfdReport, elapsed: std::time::Duration, path: &Path) -> String {
     format!(
         "Aero table: CFD, {} cases ({} failed, {} unconverged), {} cells, {:.1?} -> {}",
         report.cases,
         report.failed.len(),
-        report.convergence.kept_unconverged(&report.failed_cases),
+        report.unconverged.len(),
         report.mesh_cells,
         elapsed,
         path.display()
@@ -3593,57 +3600,70 @@ mod tests {
     }
 
     #[test]
-    fn the_unconverged_count_of_the_cfd_summary_line_comes_from_the_classification_like_the_line_after_it() {
+    fn the_unconverged_count_of_the_cfd_summary_line_is_that_of_the_nodes_of_the_table() {
         use cfd::convergence::{Classification, ConvergenceSummary, Status};
-        let class = |s| Classification { status: s, ..Default::default() };
         let line = |report: &cfd::CfdReport| cfd_table_line(report, std::time::Duration::from_secs(5), Path::new("out/aero_table.csv"));
-        // A case that stopped as practically converged: classified `converged`, but the residual target was not reached (`unconverged`
-        // of the report lists it by that target). The classification is the source of both lines: no unconverged case.
-        let (c1, c2) = (class(Status::Converged), class(Status::Converged));
-        let report = cfd::CfdReport {
-            cases: 2,
-            unconverged: vec![(2.35, 4.0)],
-            unconverged_cases: vec!["m2.350_a04.00".into()],
-            convergence: ConvergenceSummary::from_cases([("m2.350_a00.00".to_string(), &c1), ("m2.350_a04.00".to_string(), &c2)]),
-            mesh_cells: 209_052,
-            ..Default::default()
+        // A case of Mach 2.35 with the classification `class` and, when it has a result, the acceptance flags of `done.json`
+        // (converged, limit_cycle, stalled) and a RANS verdict when `rans`; without a result it failed with a history classified
+        // `class`.
+        let case = |alpha: f64, class: Status, flags: Option<(bool, bool, bool)>, rans: bool| {
+            let class = Classification { status: class, ..Default::default() };
+            let result = flags.map(|(converged, limit_cycle, stalled)| {
+                let mut r: cfd::case::CaseResult = serde_json::from_value(serde_json::json!({
+                    "input_hash": "h", "mach": 2.35, "alpha_deg": alpha, "coeffs": {"cn": 0.1, "ca": 0.3, "mom": 0.1}, "iterations": 500,
+                    "converged": converged, "limit_cycle": limit_cycle, "stalled": stalled, "residual_first": -1.0, "residual_last": -8.0,
+                    "wall_seconds": 1.0
+                }))
+                .unwrap();
+                r.convergence = class.clone();
+                r.reference_peak = rans.then_some(cfd::case::ResidualPeak { rho: -1.0, nu: -4.0 });
+                r
+            });
+            let assessment = if result.is_none() { class } else { Classification::default() };
+            cfd::runner::CaseOutcome { spec: cfd::case::CaseSpec::new(2.35, alpha), result, error: None, cached: false, warm: false, assessment }
         };
-        assert!(line(&report).starts_with("Aero table: CFD, 2 cases (0 failed, 0 unconverged), 209052 cells"), "{}", line(&report));
-        assert_eq!(report.convergence.counts.line(), "2 converged, 0 unfinished, 0 stalled, 0 limit_cycle, 0 diverged, 0 unknown");
-        // A kept stalled case is unconverged; a failed case that is classified diverged is failed, not unconverged as well.
-        let (ok, stalled, diverged) = (class(Status::Converged), class(Status::Stalled), class(Status::Diverged));
-        let report = cfd::CfdReport {
-            cases: 3,
-            failed: vec![(2.35, 8.0)],
-            failed_cases: vec!["m2.350_a08.00".into()],
-            convergence: ConvergenceSummary::from_cases([
-                ("m2.350_a00.00".to_string(), &ok),
-                ("m2.350_a04.00".to_string(), &stalled),
-                ("m2.350_a08.00".to_string(), &diverged),
-            ]),
-            ..Default::default()
+        let report = |cases: &[cfd::runner::CaseOutcome]| {
+            let failed: Vec<&cfd::runner::CaseOutcome> = cases.iter().filter(|c| c.result.is_none()).collect();
+            let unconverged: Vec<&cfd::runner::CaseOutcome> = cases.iter().filter(|c| cfd::unconverged_result(c)).collect();
+            cfd::CfdReport {
+                cases: cases.len(),
+                failed: failed.iter().map(|c| (c.spec.mach, c.spec.alpha_deg)).collect(),
+                failed_cases: failed.iter().map(|c| c.spec.dir_name()).collect(),
+                unconverged: unconverged.iter().map(|c| (c.spec.mach, c.spec.alpha_deg)).collect(),
+                unconverged_cases: unconverged.iter().map(|c| c.spec.dir_name()).collect(),
+                convergence: ConvergenceSummary::from_cases(cases.iter().map(|c| (c.spec.dir_name(), c.convergence()))),
+                mesh_cells: 209_052,
+                ..Default::default()
+            }
         };
-        assert!(line(&report).starts_with("Aero table: CFD, 3 cases (1 failed, 1 unconverged),"), "{}", line(&report));
-        assert_eq!(report.convergence.counts.line(), "1 converged, 0 unfinished, 1 stalled, 0 limit_cycle, 1 diverged, 0 unknown");
-        // A case that failed with a history classified `stalled` (its output file was cut, say) is failed and not counted as unconverged
-        // as well: only the name in `failed_cases` keeps it out, the classification alone would count it. The kept `limit_cycle` and
-        // `unfinished` cases are the unconverged ones.
-        let (lc, unfinished, stalled_failed) = (class(Status::LimitCycle), class(Status::Unfinished), class(Status::Stalled));
-        let report = cfd::CfdReport {
-            cases: 4,
-            failed: vec![(2.35, 8.0)],
-            failed_cases: vec!["m2.350_a08.00".into()],
-            convergence: ConvergenceSummary::from_cases([
-                ("m2.350_a00.00".to_string(), &ok),
-                ("m2.350_a02.00".to_string(), &lc),
-                ("m2.350_a04.00".to_string(), &unfinished),
-                ("m2.350_a08.00".to_string(), &stalled_failed),
-            ]),
-            ..Default::default()
-        };
-        assert!(line(&report).starts_with("Aero table: CFD, 4 cases (1 failed, 2 unconverged),"), "{}", line(&report));
-        let without_name = cfd::CfdReport { failed_cases: vec![], ..report.clone() };
-        assert!(line(&without_name).contains("(1 failed, 3 unconverged)"), "the failed-case name is what excludes it: {}", line(&without_name));
+        // Classified converged and converged by the runner: converged; an Euler case that stopped practically converged (status
+        // `accepted`) with a history classified converged: converged as well.
+        let r = report(&[
+            case(0.0, Status::Converged, Some((true, false, false)), true),
+            case(4.0, Status::Converged, Some((true, false, false)), true),
+            case(2.0, Status::Converged, Some((false, false, false)), false),
+        ]);
+        assert!(line(&r).starts_with("Aero table: CFD, 3 cases (0 failed, 0 unconverged), 209052 cells"), "{}", line(&r));
+        // Classified converged, but a RANS verdict that is not: a case kept without meeting the acceptance rule (`not_converged`)
+        // and one accepted with a stalled residual. Both are unconverged for the nodes, and so for the line; the `CFD convergence`
+        // line counts the classification alone. A kept Euler case classified `unfinished` is unconverged, one classified
+        // `converged` is not. A failed case is failed, not unconverged as well, whatever its history was classified.
+        let cases = [
+            case(0.0, Status::Converged, Some((true, false, false)), true),
+            case(1.0, Status::Converged, Some((false, false, false)), false),
+            case(2.0, Status::Converged, Some((false, false, false)), true),
+            case(4.0, Status::Converged, Some((false, true, true)), true),
+            case(6.0, Status::Unfinished, Some((false, false, false)), false),
+            case(8.0, Status::Stalled, None, true),
+        ];
+        let r = report(&cases);
+        assert!(line(&r).starts_with("Aero table: CFD, 6 cases (1 failed, 3 unconverged),"), "{}", line(&r));
+        assert_eq!(r.unconverged_cases, ["m2.350_a02.00", "m2.350_a04.00", "m2.350_a06.00"]);
+        assert_eq!(r.convergence.counts.line(), "4 converged, 1 unfinished, 1 stalled, 0 limit_cycle, 0 diverged, 0 unknown");
+        // The counts of the table record take the same status: 2 converged, 4 not converged (the 3 of the line and the failed case,
+        // by the history it left), 1 of them failed.
+        let c = cfd::quality::run_case_counts(&cases);
+        assert_eq!((c.converged, c.unfinished, c.stalled, c.failed, c.unconverged()), (2, 2, 2, 1, 4));
     }
 
     #[test]

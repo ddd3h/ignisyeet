@@ -7,6 +7,7 @@ CFD（SU2 によるテーブル作成、``cfd-check``）のエラーとワーニ
 メッシャーのスクリプトが出すエラーはログの末尾に ``[IY-F0nn] mesh error: ...`` の形で現れ、:ref:`IY-F010` のコードは付かない。
 画面には ``error[IY-F118]: aero.cfd: case m0.500_a00.00 failed: …`` や ``warning[IY-F523]: aero.cfd: case m0.500_a00.00: …`` のように、コードの後ろに ``aero.cfd:`` とケース名が続く形で出る。
 ``cfd_cases.csv`` と ``cfd_report.json`` などの機械出力の文字列には、``[IY-F118] …`` のままコードを先頭に付けて書く。
+表を作り終えたときのワーニングには、画面に出ず ``cfd_report.json`` の ``warnings`` にだけ入るものがある。そのコードのページに、そう書いてある。
 CFD の設定値の検査で出るコード（``IY-C``）は設定のエラー一覧にある。
 
 .. _IY-F001:
@@ -2119,7 +2120,7 @@ IY-F504
     warning[IY-F504]: roll damping at M=<M>: using the Barrowman Clp (<value>): <reason>
 
 意味
-    そのマッハ数のロール減衰を CFD から得られず、Barrowman の値を使う。
+    そのマッハ数のロール減衰を CFD から得られず、Barrowman の値を使う。このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` に入る（Mach 数ごとの採用元は ``clp``）。
 
 主な原因
     ロール用ケースが失敗した。
@@ -2142,7 +2143,8 @@ IY-F505
     warning[IY-F505]: RANS: some cases have no per-marker CFx columns; the table takes the base from CFD for all of them
 
 意味
-    RANS のケースの履歴に、境界ごとの軸力の列（壁面の ``CFx(wall)`` と底面の ``CFx(base)``\ 。``CFx@wall`` の形も読む）がないケースがある。そのケースの軸力は底面を含む全体の力なので、モデルの底面抗力を足すと底面を二重に数える。そこで、すべてのケースで底面抗力を CFD から取る。``rans_base = "model"`` でも表の底面抗力は CFD の底面の力になり、表を作るときに :ref:`IY-F548 <IY-F548>` が出る。
+    RANS のケースの履歴に、境界ごとの軸力の列（壁面の ``CFx(wall)`` と底面の ``CFx(base)``\ 。``CFx@wall`` の形も読む）がないケースがある。そのケースの軸力は底面を含む全体の力なので、モデルの底面抗力を足すと底面を二重に数える。そこで、すべてのケースで底面抗力を CFD から取る。``rans_base = "model"`` でも表の底面抗力は CFD の底面の力になり、表を作るときに :ref:`IY-F548 <IY-F548>` が出て、その理由にこのコードが示される。列のないケースについては :ref:`IY-F506 <IY-F506>` も出る。すべてのケースで列がないときは、このワーニングは出ず、IY-F506 だけが出る。
+    このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` に入る。
 
 主な原因
     SU2 が境界ごとの空力係数を履歴に書かなかった。RANS のケースは、壁面と底面の境界ごとの空力係数を履歴に書くように SU2 を設定する。その列を上の名前で書くのは、インストーラが入れる SU2 8.3.0 である。別の版の SU2（``aero.cfd.su2``、``aero.cfd.prefix``、環境変数で指定したもの）では、列の名前や有無が変わることがある。
@@ -2165,16 +2167,19 @@ IY-F506
     warning[IY-F506]: RANS: the history has no per-marker CFx(wall) column; the axial force is the monitored total, which includes the base cap
 
 意味
-    壁面の CFx 列がないため、軸力は底面を含む合計である。
+    RANS のケースの履歴に、壁面の ``CFx(wall)`` の列（境界ごとの軸力の列）がない。そのケースの軸力は、底面を含む全体の力である。すべてのケースで列がないときはこのワーニングだけが出て、一部のケースだけのときは :ref:`IY-F505 <IY-F505>` も出る。
+    底面抗力は、どちらの設定でも CFD が底面に積分した力になる。``rans_base = "model"``\ （既定）では、モデルの底面抗力を足すと底面を二重に数えるので足さず、表の底面抗力は CFD の底面の力になり、表を作るときに :ref:`IY-F548 <IY-F548>` が、その表を使う飛翔では :ref:`IY-O553 <IY-O553>` が出る。その理由には、すべてのケースで列がないときはこのコードが、一部のケースだけのときは IY-F505 が示される。
+    ``rans_base = "cfd"`` では、表の底面抗力は設定どおり CFD の底面の力である。ただし、壁面と底面の力が分かれていないので、``cfd_report.json`` の ``axial_breakdown`` の ``cfd_wall_ca`` と ``cfd_base_ca`` は ``null`` で、底面の力の相互比較（:ref:`sec-cfd-base-check`）には CFD の底面の力の値がなく、``cfd-gci`` は壁面と底面の軸力（``ca_wall``、``ca_base``）を求めない。
+    このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` に入る。
 
 主な原因
-    SU2 の出力列がない。
+    SU2 が境界ごとの空力係数を履歴に書かなかった。インストーラの SU2 8.3.0 以外の版の SU2 では、列の名前や有無が変わることがある（:ref:`IY-F505 <IY-F505>`）。
 
 対処
-    対応は不要である。
+    :ref:`IY-F505 <IY-F505>` と同じである。インストーラの SU2 8.3.0 を使い、列のなかったケース（``axial_breakdown`` で ``cfd_wall_ca`` が ``null`` の行。すべてのケースで列がないときは全ケース）のディレクトリの ``done.json`` を削除して ``ignisyeet aero --force`` を実行する。列が書かれれば、底面抗力は ``rans_base`` の設定どおりになる。
 
 関連
-    :ref:`sec-cfd-rans-use`
+    :ref:`sec-cfd-rans-use`、:ref:`sec-cfd-base-check`
 
 .. _IY-F507:
 
@@ -2188,7 +2193,7 @@ IY-F507
     warning[IY-F507]: the table is held at its M = <M> values above | below M = <M> (no Mach extrapolation of the CFD data)
 
 意味
-    CFD の最大（最小）マッハ数の外側では、端の値を保持する。
+    CFD の最大（最小）マッハ数の外側では、端の値を保持する。このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` に入る（境界の Mach 数は ``mach_clamped_above`` と ``mach_clamped_below``）。
 
 主な原因
     計算したマッハ数の範囲がテーブルの範囲より狭い。
@@ -2211,7 +2216,7 @@ IY-F508
     warning[IY-F508]: <n> RANS case(s) accepted with a stalled residual, not converged (coefficients averaged over two windows; a stalled residual needs only <x> orders below the reference, convergence <y>): <cases>; check them in cfd_cases.csv (rans_verdict, residual_drop)
 
 意味
-    残差が止まったまま受け入れた RANS ケースがある。
+    残差が止まったまま受け入れた RANS ケースがある。係数は二つの窓の平均である。このケースは、履歴の分類が ``converged`` でも収束したケースとは数えず、依存する係数表のノードは ``stalled`` の状態を持つ（:ref:`sec-aero-quality`）。
 
 主な原因
     残差が基準まで下がりきらなかった。
@@ -2234,7 +2239,7 @@ IY-F509
     warning[IY-F509]: zero-angle asymmetry at M=<M>: <force> at alpha = beta = 0 (<x> % of CN at <a> deg = <cn>)<hint>; <fate>
 
 意味
-    迎角 0 度で、対称な機体なら 0 になる横力が出ている。
+    迎角 0 度で、対称な機体なら 0 になる横力が出ている。このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` に入る（Mach 数ごとの値は ``zero_angle``）。
 
 主な原因
     フィンの分解能不足、底面の非対称な後流、メッシュの非対称。
@@ -2303,7 +2308,7 @@ IY-F512
     warning[IY-F512]: the CAD file holds <n> disjoint solids; all of them are walls of the CFD mesh
 
 意味
-    CAD ファイルに離れた複数のソリッドがあり、すべてが壁になる。
+    CAD ファイルに離れた複数のソリッドがあり、すべてが壁になる。``aero`` では画面に出ず、``cfd_report.json`` の ``warnings`` と ``step`` の ``warnings`` に入る。``cfd-check --mesh`` では、CAD の壁面の報告の中に出る。
 
 主な原因
     別部品を含んだまま書き出した。
@@ -2326,7 +2331,7 @@ IY-F513
     warning[IY-F513]: geometry error <e> m exceeds half the wall size (<w> m)
 
 意味
-    壁面の形状誤差が wall_size の半分を超えている（失敗の閾値は max_geometry_error）。
+    壁面の形状誤差が wall_size の半分を超えている（失敗の閾値は max_geometry_error）。このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` と、``fidelity`` の ``fidelity``\ （``stl_fidelity.json`` と同じ内容）の ``warnings`` に入る。``cfd-check --mesh`` の形状の忠実度の報告には、誤差の値が出る。
 
 主な原因
     wall_size に対して形状が細かい。
@@ -2408,7 +2413,7 @@ IY-F516
     翼端の面の縁の要素が層の上面の四面体に比べて小さすぎ、層の上面で大きさが急に変わった。または gmsh の四面体の生成が、細かくした縁のまわりで異常終了した。
 
 対処
-    警告が出た Mach 数の法線力は、細かくしたメッシュより翼端の解像度の誤差が大きいものとして扱う。係数表の ``provenance`` と ``cfd_report.json`` の Mach 数ごとのメッシュの記録に、どの Mach 数で細かくしなかったかが残る。``wall_size`` を少し変えると、gmsh の結果が変わってメッシュができることがある。``size_factor`` の段の列で一部の段だけに出たときは、``cfd-gci`` はその Mach 数の段の組を同じ問題とみなさない（:ref:`IY-F547 <IY-F547>`。段の列での対処もそこにある）。
+    警告が出た Mach 数の法線力は、細かくしたメッシュより翼端の解像度の誤差が大きいものとして扱う。係数表の ``provenance`` と ``cfd_report.json`` の Mach 数ごとのメッシュの記録に、どの Mach 数で細かくしなかったかが残り、``ignisyeet report`` のレポートの空力の節にも示される。``wall_size`` を少し変えると、gmsh の結果が変わってメッシュができることがある。``size_factor`` の段の列で一部の段だけに出たときは、``cfd-gci`` はその Mach 数の段の組を同じ問題とみなさない（:ref:`IY-F547 <IY-F547>`。段の列での対処もそこにある）。
 
 関連
     :ref:`sec-cfd-tip-edges`
@@ -2425,7 +2430,7 @@ IY-F520
     warning[IY-F520]: unconverged: <reason>; coefficients averaged over the last <n> iterations
 
 意味
-    残差が止まったままケースを受け入れた。
+    残差が止まったままケースを受け入れた。このケースは、履歴の分類が ``converged`` でも収束したケースとは数えず、依存する係数表のノードは ``stalled`` の状態を持つ（:ref:`sec-aero-quality`）。
 
 主な原因
     残差が基準まで下がらなかった。
@@ -2448,13 +2453,13 @@ IY-F521
     warning[IY-F521]: limit cycle: coefficients averaged over the last <n> iterations
 
 意味
-    係数が周期的に振動するため、窓で平均した。
+    係数が周期的に振動するため、窓で平均した。このケースは、履歴の分類が ``converged`` でも収束したケースとは数えず、依存する係数表のノードは ``limit_cycle`` の状態を持つ（:ref:`sec-aero-quality`）。
 
 主な原因
     底面後流などの非定常性。
 
 対処
-    対応は不要である。
+    cfd_cases.csv で係数のばらつきを確かめる。飛翔で空力の効く範囲にあるケースなら、そのノードを使った ``sim`` と ``dispersion`` は終了ステータス 3 で終わる（:ref:`IY-O034 <IY-O034>`）。
 
 関連
     :ref:`sec-cfd-int-rans-accept`
@@ -2609,7 +2614,8 @@ IY-F528
     warning[IY-F528]: <n> of <total> cases are not converged: <k> unfinished (<cases>); <k> stalled (<cases>); <k> limit_cycle (<cases>); <k> diverged (<cases>); their coefficients carry an iterative error, see convergence, worst_equation and worst_equation_drop in cfd_cases.csv and convergence in cfd_report.json
 
 意味
-    収束していないケースがある。残差がまだ下がっていた（unfinished）、収束の手前で残差が止まった（stalled）、残差が止まって係数が周期的に振動している（limit_cycle）、解が発散した（diverged）のいずれかである。括弧の中はケースのディレクトリ名で、6 件を超えると残りは件数で示す。
+    履歴の分類が収束していないケースがある。残差がまだ下がっていた（unfinished）、収束の手前で残差が止まった（stalled）、残差が止まって係数が周期的に振動している（limit_cycle）、解が発散した（diverged）のいずれかである。括弧の中はケースのディレクトリ名で、6 件を超えると残りは件数で示す。
+    このワーニングが数えるのは分類だけである。分類が ``converged`` でも、停滞（:ref:`IY-F508 <IY-F508>`）、振動、受け入れ（未収束）の判定で受け入れた RANS のケースは収束していないケースで、係数表のノードにもそう引き継がれるが、この一覧には入らない。その数は実行の最後の ``CFD`` の完了の行（プレーンモードでは ``Aero table: CFD`` の行）の ``unconverged`` に、名前は ``cfd_report.json`` の ``unconverged_cases`` にある（:ref:`sec-aero-quality`）。
 
 主な原因
     反復の上限か時間の上限に達した。残差が下がりきらないまま止まった。底面の後流などの非定常な流れで係数が振動している。メッシュの品質や条件が厳しく、解が発散した。
@@ -2632,7 +2638,7 @@ IY-F529
     warning[IY-F529]: not converged at the end of the run (<iteration limit|timeout|SU2 convergence stop>): classified <unfinished|stalled|limit_cycle|converged>: <reason>; coefficients averaged over the last <n> iterations
 
 意味
-    反復の上限、時間の上限、または SU2 自身の停止まで、早期終了の条件を満たさなかったが、履歴の分類が ``converged``、``unfinished``、``stalled``、``limit_cycle`` のいずれかだったので、ケースを受け入れた。係数は最後の反復の平均で（Euler は反復数の 1/4、2 以上 100 以下。RANS は ``stable_window`` 反復）、``done.json`` の ``convergence`` に分類の根拠が残る。係数表の該当するノードは、その分類を持つ。
+    反復の上限、時間の上限、または SU2 自身の停止まで、早期終了の条件を満たさなかったが、履歴の分類が ``converged``、``unfinished``、``stalled``、``limit_cycle`` のいずれかだったので、ケースを受け入れた。係数は最後の反復の平均で（Euler は反復数の 1/4、2 以上 100 以下。RANS は ``stable_window`` 反復）、``done.json`` の ``convergence`` に分類の根拠が残る。係数表の該当するノードの状態は、Euler のケースでは分類で、分類が ``converged`` なら収束している。RANS のケース（``rans_verdict`` が ``not_converged``）は、分類が ``converged`` でも収束したケースとは数えず、ノードは ``unfinished``\ （分類がそれより悪ければその分類）の状態を持つ（:ref:`sec-aero-quality`）。
 
 主な原因
     反復が足りない。残差が下がりきらないまま止まった。係数が周期的に振動している。収束と分類されても、残差の目標に達していない、または係数がまだ動いている。
@@ -2657,7 +2663,7 @@ IY-F530
     warning[IY-F530]: <k> of <total> cases ran past their stop decision because the SU2 processes could not be found among the children of the MPI launcher: <x> iterations more than decided in all
 
 意味
-    早期終了の条件を満たしたが、SU2 に終了を頼めなかった。SU2 に終わりを頼むときは、MPI の起動プログラム（``mpirun``）ではなく、SU2 のプロセスだけに知らせる。起動プログラムに知らせると、ジョブ全体が中断され、SU2 が出力ファイルを書いている途中で止められるからである。SU2 のプロセスが起動プログラムの下に見つからなかったので、SU2 は反復の上限まで走った。ケースは判断した反復の係数で扱い、リスタートファイルと壁面の出力ファイルは走りきったときのものになる。1 行目は判断した時点にすぐ出る。2 行目はケースが終わったときに出て、``done.json`` に残る。3 行目は実行の最後に出て、ケースごとの行（``case <名前>: decided at iteration <n>, ran to iteration <m>``）とともに ``cfd_report.json`` の ``warnings`` に入る。余分な反復の数が、余分な計算時間の目安である。
+    早期終了の条件を満たしたが、SU2 に終了を頼めなかった。SU2 に終わりを頼むときは、MPI の起動プログラム（``mpirun``）ではなく、SU2 のプロセスだけに知らせる。起動プログラムに知らせると、ジョブ全体が中断され、SU2 が出力ファイルを書いている途中で止められるからである。SU2 のプロセスが起動プログラムの下に見つからなかったので、SU2 は反復の上限まで走った。ケースは判断した反復の係数で扱い、リスタートファイルと壁面の出力ファイルは走りきったときのものになる。1 行目は判断した時点にすぐ出る。2 行目はケースが終わったときに出て、``done.json`` に残る。3 行目は実行の最後に出て、ケースごとの行（``case <名前>: decided at iteration <n>, ran to iteration <m>``）とともに ``cfd_report.json`` の ``warnings`` に入る。ケースごとの行は画面には出ず、``cfd_report.json`` にだけ入る。余分な反復の数が、余分な計算時間の目安である。
 
 主な原因
     SU2 の実行ファイルの名前が、設定した ``aero.cfd.su2`` のファイル名と違う（起動用のスクリプトを挟んでいる）。プロセスの一覧を読めない環境である。
@@ -2915,13 +2921,13 @@ IY-F548
     warning[IY-F548]: the base drag of the table is the CFD base force (<cause>), "CFD base: unqualified cross-check": a single run does not evaluate the grid and closure sensitivity of the base force (grid_sensitivity and closure_sensitivity are not evaluated at any Mach number); M <Mach>: <gate> fails, <gate> not evaluated, ...; the model base (rans_base = "model", the default) is the base drag the flight model is built on
 
 意味
-    RANS の係数表の底面抗力が、RANS が底面に積分した力である。``<cause>`` はその理由で、``rans_base = "cfd"`` か、履歴に部品ごとの ``CFx`` の列がなく、軸力が底面を含む全体の力になったこと（:ref:`IY-F505`。設定が ``"model"`` でも底面は CFD の値になる）である。表の底面抗力は RANS が底面に積分した力で、適格性を確認していない相互比較の値のラベル（``CFD base: unqualified cross-check``）が付く（:ref:`sec-cfd-base-check`）。1 回の計算では、近い後流のメッシュとの関係（``grid_sensitivity``）も乱流モデルとの関係（``closure_sensitivity``）も確かめられないので、どの Mach 数でもこの二つは確かめていない。メッセージは、それに加えて、1 回の計算で確かめる条件（迎角 0 のケースの収束、近い後流の細分化、公表された底面圧力の帯）を満たさない、または確かめられない Mach 数を挙げる。係数表の記録と ``cfd_report.json`` の ``base_crosscheck`` に、Mach 数ごとの条件と、モデルの底面抗力との差がある。
+    RANS の係数表の底面抗力が、RANS が底面に積分した力である。``<cause>`` はその理由で、``rans_base = "cfd"`` か、履歴に部品ごとの ``CFx`` の列がなく、軸力が底面を含む全体の力になったこと（一部のケースだけなら :ref:`IY-F505`、すべてのケースなら :ref:`IY-F506`。設定が ``"model"`` でも底面は CFD の値になる）である。表の底面抗力は RANS が底面に積分した力で、適格性を確認していない相互比較の値のラベル（``CFD base: unqualified cross-check``）が付く（:ref:`sec-cfd-base-check`）。1 回の計算では、近い後流のメッシュとの関係（``grid_sensitivity``）も乱流モデルとの関係（``closure_sensitivity``）も確かめられないので、どの Mach 数でもこの二つは確かめていない。メッセージは、それに加えて、1 回の計算で確かめる条件（迎角 0 のケースの収束、近い後流の細分化、公表された底面圧力の帯）を満たさない、または確かめられない Mach 数を挙げる。係数表の記録と ``cfd_report.json`` の ``base_crosscheck`` に、Mach 数ごとの条件と、モデルの底面抗力との差がある。
 
 主な原因
     CFD の底面の力を係数表の底面抗力に選んだ。または、SU2 の履歴に部品ごとの ``CFx`` の列がなかった。
 
 対処
-    列がないときは :ref:`IY-F505` の対処で列を出して作り直す。相互比較の値として見るだけなら ``rans_base`` を消し（既定の ``"model"``\ ）、CFD の底面の力は記録の相互比較の値で見る。CFD の底面の力で表を作るときは、``wake_refinement = true`` で近い後流を細かくし、迎角 0 のケースを収束させる。それでもラベルは変わらない。
+    列がないときは :ref:`IY-F505` の対処（:ref:`IY-F506` も同じ）で列を出して作り直す。相互比較の値として見るだけなら ``rans_base`` を消し（既定の ``"model"``\ ）、CFD の底面の力は記録の相互比較の値で見る。CFD の底面の力で表を作るときは、``wake_refinement = true`` で近い後流を細かくし、迎角 0 のケースを収束させる。それでもラベルは変わらない。
 
 関連
     :ref:`sec-cfd-base-check`、:ref:`sec-cfd-wake-box`、:ref:`IY-O553 <IY-O553>`

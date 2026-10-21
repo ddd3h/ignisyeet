@@ -411,7 +411,7 @@ v0.4.0
 v0.5.0
 ~~~~~~
 
-**実装。** クレートの構成は v0.4.0 と同じ 6 つである。Rust は約 69,300 行、Python は約 30,500 行（うち ``research/`` の技術報告のスクリプトが約 14,500 行）、``#[test]`` は 1,002 件で、ドキュメントは rst 39 ファイル（付録のエラーコード 8 ファイルと技術報告のページ 3 ファイルを含む）である。
+**実装。** クレートの構成は v0.4.0 と同じ 6 つである。Rust は約 69,900 行、Python は約 30,500 行（うち ``research/`` の技術報告のスクリプトが約 14,500 行）、``#[test]`` は 1,010 件で、ドキュメントは rst 39 ファイル（付録のエラーコード 8 ファイルと技術報告のページ 3 ファイルを含む）である。
 
 このリリースでは、RANS の結果が数値の設定にどれだけ敏感かを調べ、その結果に基づいて既定の設定を改めた。翼端と底面の不確かさは解消しておらず、実測との食い違いとともに記録した（:ref:`sec-lim-cfd-open`、:ref:`sec-lim-benchmark`）。
 Basic Finner の :math:`C_{N\alpha}`、:math:`C_{m\alpha}`、:math:`x_{cp}`、:math:`C_{X0}` を実測と 1 % で一致させる目標は、どの量でも達していない。
@@ -428,12 +428,12 @@ Basic Finner の :math:`C_{N\alpha}`、:math:`C_{m\alpha}`、:math:`x_{cp}`、:m
   Basic Finner の部品積み上げ法の :math:`C_{X0}` は Mach 1.077 で 0.042、4.3 で 0.010 増える。厚さが一定のフィンでは変わらない（サンプル機体の軸力の変化は :math:`10^{-6}` 未満）。後縁の幅は ``geometry.json`` の ``te_thickness`` に記録し、``rocket.fin_override.te_thickness`` で変えられる。
 * CFD のケースの終わり方を、収束の分類（次の項）に合わせた。早期終了は分類が ``converged`` になるまで待つ。止める条件を満たさずに反復の上限や時間の上限で終わったケースは、分類が ``diverged`` か ``unknown`` なら失敗とし、それ以外は分類つきで受け入れる（:ref:`IY-F529 <IY-F529>`）。RANS の ``rans_verdict`` には、この受け入れを表す ``not_converged`` が加わった（:ref:`sec-cfd-int-convergence`、:ref:`sec-cfd-int-rans-accept`）。
 * プログラムとモデルのバージョンが上がったので、キャッシュした係数表は、手法（部品積み上げ法、パネル法、Euler、RANS）によらずすべて作り直される。CFD のケースは、SU2 の設定（メッシュのファイルの場所を含む）、``rans_base``、メッシュが変わらなければ再利用する。RANS の既定の変更、Mach 数ごとのメッシュ、翼端の細分化で、設定やメッシュの変わる RANS のケースは解き直しになる。
-  v0.4.0 の作業ディレクトリから再利用したケースは収束の分類を持たないので、状態が ``unknown`` になり（:ref:`IY-O552`）、``cfd-gci`` の条件 G4 も満たさない。分類を付けるには、そのケースの ``done.json`` を消して ``aero --force`` で解き直す（:ref:`sec-cfd-resume`）。
+  v0.4.0 の作業ディレクトリから再利用したケースは収束の分類を持たないので、状態が ``unknown`` になる（:ref:`IY-O552`）。ただし、RANS の判定が停滞、振動、受け入れ（未収束）のケースは、収束していないケースになる（:ref:`IY-O034`）。どちらも ``cfd-gci`` の条件 G4 を満たさない。分類を付けるには、そのケースの ``done.json`` を消して ``aero --force`` で解き直す（:ref:`sec-cfd-resume`）。
 
 **新しい点。**
 
 * 収束の分類：Euler と RANS の各ケースを、すべての方程式の残差と係数の履歴から ``converged``、``unfinished``、``stalled``、``limit_cycle``、``diverged``、``unknown`` に分類し、``cfd_cases.csv``\ （列 ``convergence``、``worst_equation``、``worst_equation_drop``、``coefficient_half_range_max``）と ``cfd_report.json`` に記録する。収束しなかったケースは、分類ごとに実行の最後の警告（:ref:`IY-F528 <IY-F528>`）に並ぶ（:ref:`sec-cfd-int-classification`）。
-* 係数表の出所と品質：係数表の付随ファイル（形式 5）に、表の出所（手法、バージョンとコミット、CFD の解法、流れのモデル、制限関数、定式化、Mach 数ごとのメッシュ）、CFD のケースが覆う範囲、ノードごとの由来と収束の状態を記録する。
+* 係数表の出所と品質：係数表の付随ファイル（形式 5）に、表の出所（手法、バージョンとコミット、CFD の解法、流れのモデル、制限関数、定式化、Mach 数ごとのメッシュ）、CFD のケースが覆う範囲、ノードごとの由来と収束の状態を記録する。ノードが収束しているのは、依存するすべてのケースで、履歴の分類が収束で、RANS のケースでは受け入れの判定（``cfd_cases.csv`` の ``rans_verdict``）も収束のときだけである。早期終了した Euler のケースは、分類が ``converged`` なので収束したケースである。
   ``sim`` と ``dispersion`` は、使ったノードの集計を ``aero_quality`` に書く。収束していない CFD のケースに依存するノードを、動圧が最大の 5 % 以上の引き出しで使うと、終了ステータス 3 で終わる（:ref:`IY-O034`）。CFD の Mach 数の範囲の外のノードは警告にする。``ignisyeet report`` は表の出所と、ノードの由来の図を示す（:ref:`sec-aero-quality`）。
   CFD の係数表は、軸力の CFD の部分と経験式の増分の内訳 ``aero_drag_cfd.csv`` も書く（:ref:`sec-file-drag-cfd`）。
 * CFD のケースの記録と再開：失敗したケースは理由と分類を ``failed.json`` に残し、表が作れずに終わる実行でも ``cfd_cases.csv`` と ``cfd_report.json`` を書く。一つのケースだけを解き直すには、その ``done.json`` を消して ``aero --force`` を実行する（:ref:`sec-cfd-resume`）。

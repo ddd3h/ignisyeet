@@ -122,8 +122,8 @@ pub struct MachMesh {
 pub struct CfdReport {
     pub cases: usize,
     pub failed: Vec<(f64, f64)>,
-    /// (Mach, alpha) of the accepted cases that did not converge; `unconverged_cases` names their directories (with
-    /// sideslip and roll).
+    /// (Mach, alpha) of the cases with coefficients whose status is not converged ([`unconverged_result`], the roll cases
+    /// included); `unconverged_cases` names their directories (with sideslip and roll).
     pub unconverged: Vec<(f64, f64)>,
     pub unconverged_cases: Vec<String>,
     /// RANS cases accepted with a stalled residual and the drop of their density residual below the reference \[orders\].
@@ -508,9 +508,64 @@ pub fn plan_resources_with(
     RunPlan { ranks, parallel, bytes_per_case: per, notes, memory, over_budget }
 }
 
-/// Some RANS case has no per-marker `CFx` columns: its axial coefficient is the monitored total, base cap included.
-pub(crate) fn rans_markers_missing<'a>(mut results: impl Iterator<Item = &'a case::CaseResult>) -> bool {
-    results.any(|r| r.axial.is_some_and(|a| a.markers_missing))
+/// Some RANS case has no per-marker `CFx` columns: its axial coefficient is the monitored total, base cap included (the
+/// tests build their tables with it; the run takes [`marker_columns`]).
+#[cfg(test)]
+pub(crate) fn rans_markers_missing<'a>(results: impl Iterator<Item = &'a case::CaseResult>) -> bool {
+    marker_columns(results) != MarkerColumns::Present
+}
+
+/// Whether the histories of the RANS cases of a run have the per-marker `CFx` columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MarkerColumns {
+    /// Every case has them (or no case has an axial record: Euler).
+    Present,
+    /// Some cases have them and some do not (IY-F505, with IY-F506).
+    Partial,
+    /// No case has them (IY-F506).
+    Absent,
+}
+
+/// The [`MarkerColumns`] of the results of a run.
+pub(crate) fn marker_columns<'a>(results: impl Iterator<Item = &'a case::CaseResult>) -> MarkerColumns {
+    let (mut with, mut without) = (0usize, 0usize);
+    for a in results.filter_map(|r| r.axial) {
+        if a.markers_missing {
+            without += 1;
+        } else {
+            with += 1;
+        }
+    }
+    match (with, without) {
+        (_, 0) => MarkerColumns::Present,
+        (0, _) => MarkerColumns::Absent,
+        _ => MarkerColumns::Partial,
+    }
+}
+
+/// The warnings of a RANS run about the per-marker `CFx` columns: IY-F505 when some cases have them and some do not (the table
+/// takes the base from CFD for all of them), IY-F506 whenever a case has none (its axial force is the monitored total).
+pub(crate) fn marker_warnings(markers: MarkerColumns) -> Vec<String> {
+    let f505 = "[IY-F505] RANS: some cases have no per-marker CFx columns; the table takes the base from CFD for all of them";
+    let f506 = "[IY-F506] RANS: the history has no per-marker CFx(wall) column; the axial force is the monitored total, which includes the base cap";
+    match markers {
+        MarkerColumns::Present => vec![],
+        MarkerColumns::Partial => vec![f505.into(), f506.into()],
+        MarkerColumns::Absent => vec![f506.into()],
+    }
+}
+
+/// A case that has coefficients and whose status ([`quality::case_status`], the one it gives the nodes that depend on it) is not
+/// converged: a RANS case accepted with a stalled residual, as a limit cycle or kept without meeting the acceptance rule, or any
+/// case whose history is classified as not converged (an Euler case kept as practically converged with a history classified
+/// `converged` is not one). A roll case of `roll_damping` is judged the same way, although no node of the table depends on it.
+pub fn unconverged_result(r: &runner::CaseOutcome) -> bool {
+    r.result.is_some() && quality::case_status(r).is_unconverged()
+}
+
+/// The cases of a run that `unconverged` and `unconverged_cases` of the report list ([`unconverged_result`]), in run order.
+fn unconverged_list(results: &[runner::CaseOutcome]) -> impl Iterator<Item = &runner::CaseOutcome> {
+    results.iter().filter(|r| unconverged_result(r))
 }
 
 /// The table takes the base term from the CFD axial coefficients (no Barrowman base on top): `rans_base = "cfd"`,
@@ -520,12 +575,14 @@ pub(crate) fn table_base_from_cfd(rans_base_cfd: bool, markers_missing: bool) ->
 }
 
 /// Why the table takes the base term from CFD ([`table_base_from_cfd`]), as the base record names it: `rans_base = "cfd"`
-/// first, else a history without the per-marker columns; `None` when the base is the model's.
-pub(crate) fn base_cause(rans_base_cfd: bool, markers_missing: bool) -> Option<&'static str> {
-    if rans_base_cfd {
-        Some(base_check::CAUSE_CONFIGURED)
-    } else {
-        markers_missing.then_some(base_check::CAUSE_MARKERS_MISSING)
+/// first, else histories without the per-marker columns, named by the warning the run gives ([`marker_warnings`]: IY-F505 when
+/// only some cases lack them, IY-F506 when all do); `None` when the base is the model's.
+pub(crate) fn base_cause(rans_base_cfd: bool, markers: MarkerColumns) -> Option<&'static str> {
+    match (rans_base_cfd, markers) {
+        (true, _) => Some(base_check::CAUSE_CONFIGURED),
+        (false, MarkerColumns::Partial) => Some(base_check::CAUSE_MARKERS_MISSING),
+        (false, MarkerColumns::Absent) => Some(base_check::CAUSE_MARKERS_ABSENT),
+        (false, MarkerColumns::Present) => None,
     }
 }
 
@@ -781,7 +838,7 @@ fn cfd_provenance(
                 })
                 .collect(),
         },
-        cases: quality::case_counts(results.iter().map(|r| (r.result.is_none(), quality::convergence_of(r.convergence().status)))),
+        cases: quality::run_case_counts(results),
         base: None,
     }
 }
@@ -887,8 +944,8 @@ pub fn build_table_with_progress(
     // The table takes the base term from CFD when `rans_base = "cfd"` or when any RANS case carries the base cap
     // in its axial coefficient (marker columns absent: the monitored total): the Barrowman base is then not added.
     // The choice is table-wide (all cases of a run come from one SU2 configuration, so the columns are all there or all absent).
-    let markers_missing = rans_markers_missing(results.iter().filter_map(|r| r.result.as_ref()));
-    let base_from_cfd = table_base_from_cfd(cfd.base_from_cfd(), markers_missing);
+    let markers = marker_columns(results.iter().filter_map(|r| r.result.as_ref()));
+    let base_from_cfd = table_base_from_cfd(cfd.base_from_cfd(), markers != MarkerColumns::Present);
     let base_cfd = |r: &runner::CaseOutcome| !r.spec.is_roll();
     // Roll pairs (alpha = beta = 0, +-roll_rate_hat) per Mach number.
     let roll_pairs: Vec<general::RollPair> = if cfd.roll_damping {
@@ -920,8 +977,8 @@ pub fn build_table_with_progress(
         cases: results.len(),
         failed: results.iter().filter(|r| r.result.is_none()).map(|r| (r.spec.mach, r.spec.alpha_deg)).collect(),
         failed_cases: results.iter().filter(|r| r.result.is_none()).map(|r| r.spec.dir_name()).collect(),
-        unconverged: results.iter().filter(|r| r.result.as_ref().is_some_and(|x| !x.converged)).map(|r| (r.spec.mach, r.spec.alpha_deg)).collect(),
-        unconverged_cases: results.iter().filter(|r| r.result.as_ref().is_some_and(|x| !x.converged)).map(|r| r.spec.dir_name()).collect(),
+        unconverged: unconverged_list(&results).map(|r| (r.spec.mach, r.spec.alpha_deg)).collect(),
+        unconverged_cases: unconverged_list(&results).map(|r| r.spec.dir_name()).collect(),
         stalled_cases: results
             .iter()
             .filter_map(|r| r.result.as_ref().filter(|x| x.stalled).map(|x| StalledCase { case: r.spec.dir_name(), residual_drop: x.residual_drop }))
@@ -995,20 +1052,14 @@ pub fn build_table_with_progress(
         report.step = serde_json::to_value(info).ok();
     }
     if cfd.model == FlowModel::Rans {
-        let cause = base_cause(cfd.base_from_cfd(), markers_missing);
+        let cause = base_cause(cfd.base_from_cfd(), markers);
         let base = base_record(&results, &report.mach_meshes, &model, geom, &work, cause, cfd.surface_is_user_shape());
-        // The record decides: the CFD base by `rans_base = "cfd"` or by a history without the per-marker columns (IY-F505).
+        // The record decides: the CFD base by `rans_base = "cfd"` or by histories without the per-marker columns (the cause names
+        // IY-F505 or IY-F506, whichever of the two warnings below the run gives).
         report.warnings.extend(base_check::cfd_base_warning(&base));
         report.base_crosscheck = Some(base);
         report.axial_breakdown = axial_breakdown(&results, &model, cfd.surface_is_user_shape());
-        if report.axial_breakdown.iter().any(|e| e.cfd_wall_ca.is_some()) && markers_missing {
-            report.warnings.push("[IY-F505] RANS: some cases have no per-marker CFx columns; the table takes the base from CFD for all of them".into());
-        }
-        if report.axial_breakdown.iter().any(|e| e.cfd_wall_ca.is_none()) {
-            report.warnings.push(
-                "[IY-F506] RANS: the history has no per-marker CFx(wall) column; the axial force is the monitored total, which includes the base cap".into(),
-            );
-        }
+        report.warnings.extend(marker_warnings(markers));
     }
     let results_raw = quality::raw_cases(&results);
     let records: (aero::quality::QualityMap, aero::quality::ComputedHull);
@@ -1144,6 +1195,69 @@ mod tests {
     }
 
     #[test]
+    fn the_record_of_a_run_counts_its_cases_by_the_status_they_give_their_nodes() {
+        // What the table stage writes from the cases as the runner leaves them, through the same calls: the counts of the
+        // provenance (`cfd_provenance`), the `unconverged` lists of the report (`unconverged_list`) and the cases of the quality
+        // map (`quality::raw_cases`).
+        use convergence::{Classification, Status};
+        let case = |mach: f64, alpha: f64, roll_hat: f64, class: Status, flags: Option<(bool, bool, bool)>, rans: bool| {
+            let class = Classification { status: class, ..Default::default() };
+            let result = flags.map(|(converged, limit_cycle, stalled)| {
+                let mut r: case::CaseResult = serde_json::from_value(serde_json::json!({
+                    "input_hash": "h", "mach": mach, "alpha_deg": alpha, "coeffs": {"cn": 0.1, "ca": 0.3, "mom": 0.1}, "iterations": 500,
+                    "converged": converged, "limit_cycle": limit_cycle, "stalled": stalled, "residual_first": -1.0, "residual_last": -8.0,
+                    "wall_seconds": 1.0
+                }))
+                .unwrap();
+                r.convergence = class.clone();
+                r.reference_peak = rans.then_some(case::ResidualPeak { rho: -1.0, nu: -4.0 });
+                r
+            });
+            let assessment = if result.is_none() { class } else { Classification::default() };
+            runner::CaseOutcome {
+                spec: case::CaseSpec { mach, alpha_deg: alpha, beta_deg: 0.0, roll_hat },
+                result,
+                error: None,
+                cached: false,
+                warm: false,
+                assessment,
+            }
+        };
+        let results = [
+            // RANS: converged by both; accepted with a stalled residual, history classified converged (stalled); classified
+            // unfinished with a stalled verdict (stalled).
+            case(2.375, 0.0, 0.0, Status::Converged, Some((true, false, false)), true),
+            case(2.375, -4.0, 0.0, Status::Converged, Some((false, true, true)), true),
+            case(3.734, 4.0, 0.0, Status::Unfinished, Some((false, true, true)), true),
+            // Euler: kept as practically converged (status accepted), history classified converged (converged); kept at the
+            // iteration limit with a history classified unfinished (unfinished); a roll case kept as a limit cycle by its
+            // classification (limit_cycle: counted, though no node depends on it); a failed case classified diverged.
+            case(1.0, 4.0, 0.0, Status::Converged, Some((false, false, false)), false),
+            case(1.0, 8.0, 0.0, Status::Unfinished, Some((false, false, false)), false),
+            case(1.0, 0.0, 0.01, Status::LimitCycle, Some((false, false, false)), false),
+            case(1.0, 12.0, 0.0, Status::Diverged, None, false),
+        ];
+        let tool = |name, v: Option<&str>| tools::ToolInfo { name, path: None, version: v.map(str::to_string), problem: None };
+        let tools = tools::ToolReport {
+            prefix: None,
+            su2: tool("SU2_CFD", Some("8.3.0")),
+            mpi: tool("mpirun", None),
+            gmsh: tool("gmsh", None),
+            manifold: tool("manifold3d", None),
+        };
+        let c = cfd_provenance(&CfdOptions::default(), &tools, &mesh::MeshStats::default(), &[], &results).cases;
+        assert_eq!((c.total, c.failed, c.converged, c.unfinished, c.stalled, c.limit_cycle, c.diverged, c.unknown), (7, 1, 2, 1, 2, 1, 1, 0), "{c:?}");
+        let listed: Vec<String> = unconverged_list(&results).map(|r| r.spec.dir_name()).collect();
+        let want: Vec<String> = [1, 2, 4, 5].iter().map(|&i| results[i].spec.dir_name()).collect();
+        assert_eq!(listed, want, "the cases with a result whose status is not converged, the roll case included");
+        let raw = quality::raw_cases(&results);
+        let statuses: Vec<aero::quality::Convergence> = raw.iter().map(|r| r.status).collect();
+        use aero::quality::Convergence as C;
+        assert_eq!(statuses, [C::Converged, C::Stalled, C::Stalled, C::Converged, C::Unfinished, C::Diverged], "the roll case is not a case of the map");
+        assert_eq!(raw.iter().map(|r| r.has_result).collect::<Vec<_>>(), [true, true, true, true, true, false]);
+    }
+
+    #[test]
     fn provenance_names_the_solver_the_model_the_mesh_and_the_cases() {
         let tool = |name, v: Option<&str>| tools::ToolInfo { name, path: None, version: v.map(str::to_string), problem: None };
         let report = tools::ToolReport {
@@ -1267,16 +1381,55 @@ mod tests {
 
     #[test]
     fn the_cause_of_a_cfd_base_is_the_configuration_first_then_the_missing_marker_columns() {
-        for (cfd, missing) in [(false, false), (true, false), (false, true), (true, true)] {
-            let cause = base_cause(cfd, missing);
-            assert_eq!(cause.is_some(), table_base_from_cfd(cfd, missing), "{cfd} {missing}");
-            let want = match (cfd, missing) {
-                (true, _) => Some(base_check::CAUSE_CONFIGURED),
-                (false, true) => Some(base_check::CAUSE_MARKERS_MISSING),
-                (false, false) => None,
-            };
-            assert_eq!(cause, want, "{cfd} {missing}");
+        use MarkerColumns::{Absent, Partial, Present};
+        for cfd in [false, true] {
+            for markers in [Present, Partial, Absent] {
+                let cause = base_cause(cfd, markers);
+                assert_eq!(cause.is_some(), table_base_from_cfd(cfd, markers != Present), "{cfd} {markers:?}");
+                let want = match (cfd, markers) {
+                    (true, _) => Some(base_check::CAUSE_CONFIGURED),
+                    (false, Partial) => Some(base_check::CAUSE_MARKERS_MISSING),
+                    (false, Absent) => Some(base_check::CAUSE_MARKERS_ABSENT),
+                    (false, Present) => None,
+                };
+                assert_eq!(cause, want, "{cfd} {markers:?}");
+            }
         }
+    }
+
+    #[test]
+    fn the_cfd_base_warning_names_the_marker_warning_the_run_gives() {
+        use MarkerColumns::{Absent, Partial, Present};
+        let result = |missing: bool| {
+            let mut r: case::CaseResult = serde_json::from_value(serde_json::json!({
+                "input_hash": "h", "mach": 2.0, "alpha_deg": 0.0, "coeffs": {"cn": 0.0, "ca": 0.3, "mom": 0.0}, "iterations": 500,
+                "converged": true, "residual_first": -1.0, "residual_last": -8.0, "wall_seconds": 1.0
+            }))
+            .unwrap();
+            r.axial = Some(if missing {
+                case::AxialRecord { wall_cfx: None, base_cfx: None, base_in_cfx: true, markers_missing: true }
+            } else {
+                case::AxialRecord { wall_cfx: Some(0.2), base_cfx: Some(0.1), base_in_cfx: false, markers_missing: false }
+            });
+            r
+        };
+        let (with, without) = (result(false), result(true));
+        assert_eq!(marker_columns([&with, &with].into_iter()), Present);
+        assert_eq!(marker_columns([&with, &without].into_iter()), Partial);
+        assert_eq!(marker_columns([&without, &without].into_iter()), Absent);
+        assert_eq!(marker_columns(std::iter::empty()), Present, "no axial record (Euler): nothing is missing");
+        assert!(!rans_markers_missing([&with].into_iter()) && rans_markers_missing([&with, &without].into_iter()));
+        // Every history without the columns: only IY-F506 is given, and the IY-F548 of the CFD base names it (with rans_base =
+        // "model"); some without them: IY-F505 and IY-F506, and IY-F548 names IY-F505, whose remedy applies.
+        for (markers, given, named) in [(Absent, vec!["[IY-F506]"], "IY-F506"), (Partial, vec!["[IY-F505]", "[IY-F506]"], "IY-F505")] {
+            let codes: Vec<String> = marker_warnings(markers).iter().map(|w| w[..9].to_string()).collect();
+            assert_eq!(codes, given, "{markers:?}");
+            let w = base_check::cfd_base_warning(&base_check::provenance(base_cause(false, markers), vec![])).unwrap();
+            assert!(w.starts_with("[IY-F548] ") && w.contains(named) && !w.contains("rans_base = \"cfd\")"), "{markers:?}: {w}");
+            let other = if named == "IY-F505" { "IY-F506" } else { "IY-F505" };
+            assert!(!w.contains(other), "{markers:?}: {w}");
+        }
+        assert!(marker_warnings(Present).is_empty() && base_cause(false, Present).is_none());
     }
 
     #[test]

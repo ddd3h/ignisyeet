@@ -295,11 +295,15 @@ pub fn crosscheck(facts: &MachFacts, model_base: f64, cfd_base: Option<f64>) -> 
 
 /// Why the base drag of a table is the CFD base force: `rans_base = "cfd"` ...
 pub const CAUSE_CONFIGURED: &str = "rans_base = \"cfd\"";
-/// ... or a history without the per-marker `CFx` columns, whose axial force is the monitored total with the base (IY-F505).
-pub const CAUSE_MARKERS_MISSING: &str = "the history has no per-marker CFx columns, so the axial force is the monitored total with the base, IY-F505";
+/// ... or histories of some of the cases without the per-marker `CFx` columns, whose axial force is the monitored total with the
+/// base, so that the table takes the base from CFD for all of them (IY-F505) ...
+pub const CAUSE_MARKERS_MISSING: &str = "some histories have no per-marker CFx columns, so the table takes the base from CFD for all cases, IY-F505";
+/// ... or no history with them: the axial force of every case is the monitored total with the base (IY-F506).
+pub const CAUSE_MARKERS_ABSENT: &str =
+    "no history has the per-marker CFx columns, so the axial force of every case is the monitored total with the base, IY-F506";
 
 /// The record of a RANS table: `cfd_cause` is why the base drag of the table is the CFD base force ([`CAUSE_CONFIGURED`],
-/// [`CAUSE_MARKERS_MISSING`]); `None`: the model base.
+/// [`CAUSE_MARKERS_MISSING`], [`CAUSE_MARKERS_ABSENT`]); `None`: the model base.
 pub fn provenance(cfd_cause: Option<&str>, per_mach: Vec<BaseCrossCheck>) -> BaseProvenance {
     let cfd = cfd_cause.is_some();
     BaseProvenance {

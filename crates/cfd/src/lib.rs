@@ -122,8 +122,9 @@ pub struct MachMesh {
 pub struct CfdReport {
     pub cases: usize,
     pub failed: Vec<(f64, f64)>,
-    /// (Mach, alpha) of the accepted cases that did not converge; `unconverged_cases` names their directories (with
-    /// sideslip and roll).
+    /// (Mach, alpha) of the cases with coefficients that are not converged ([`unconverged_result`]: accepted with a stalled
+    /// residual or as a limit cycle, or kept without converging); `unconverged_cases` names their directories (with sideslip
+    /// and roll).
     pub unconverged: Vec<(f64, f64)>,
     pub unconverged_cases: Vec<String>,
     /// RANS cases accepted with a stalled residual and the drop of their density residual below the reference \[orders\].
@@ -513,6 +514,12 @@ pub(crate) fn rans_markers_missing<'a>(mut results: impl Iterator<Item = &'a cas
     results.any(|r| r.axial.is_some_and(|a| a.markers_missing))
 }
 
+/// A case that has coefficients and is not converged for the nodes of the table ([`quality::case_status`]): accepted with a
+/// stalled residual or as a limit cycle, kept without converging, or classified as not converged.
+pub fn unconverged_result(r: &runner::CaseOutcome) -> bool {
+    r.result.is_some() && quality::case_status(r).is_unconverged()
+}
+
 /// The table takes the base term from the CFD axial coefficients (no Barrowman base on top): `rans_base = "cfd"`,
 /// or a case whose axial coefficient is the total (a Barrowman base on top would count the base twice).
 pub(crate) fn table_base_from_cfd(rans_base_cfd: bool, markers_missing: bool) -> bool {
@@ -781,7 +788,7 @@ fn cfd_provenance(
                 })
                 .collect(),
         },
-        cases: quality::case_counts(results.iter().map(|r| (r.result.is_none(), quality::convergence_of(r.convergence().status)))),
+        cases: quality::run_case_counts(results),
         base: None,
     }
 }
@@ -920,8 +927,8 @@ pub fn build_table_with_progress(
         cases: results.len(),
         failed: results.iter().filter(|r| r.result.is_none()).map(|r| (r.spec.mach, r.spec.alpha_deg)).collect(),
         failed_cases: results.iter().filter(|r| r.result.is_none()).map(|r| r.spec.dir_name()).collect(),
-        unconverged: results.iter().filter(|r| r.result.as_ref().is_some_and(|x| !x.converged)).map(|r| (r.spec.mach, r.spec.alpha_deg)).collect(),
-        unconverged_cases: results.iter().filter(|r| r.result.as_ref().is_some_and(|x| !x.converged)).map(|r| r.spec.dir_name()).collect(),
+        unconverged: results.iter().filter(|r| unconverged_result(r)).map(|r| (r.spec.mach, r.spec.alpha_deg)).collect(),
+        unconverged_cases: results.iter().filter(|r| unconverged_result(r)).map(|r| r.spec.dir_name()).collect(),
         stalled_cases: results
             .iter()
             .filter_map(|r| r.result.as_ref().filter(|x| x.stalled).map(|x| StalledCase { case: r.spec.dir_name(), residual_drop: x.residual_drop }))

@@ -36,6 +36,10 @@
 //! over several sizes of the change: the builders are not linear). The status of a node is the worst status of the cases
 //! it depends on. A node that no case reaches has no status.
 //!
+//! The status of a case with coefficients is the worse of the classification of its history and the acceptance of the
+//! runner ([`case_status`]): a case accepted with a stalled residual, as a limit cycle or kept without converging is not
+//! `converged` for its nodes, whatever its history was classified. The counts of the record follow the same status.
+//!
 //! The roll pairs (`roll_damping`) enter the roll damping `clp` only; they are not cases of the table's coefficients and
 //! are not part of the dependence.
 //!
@@ -129,20 +133,50 @@ impl RawCase {
     }
 }
 
+/// What the acceptance of the runner made of a case with coefficients, as a status: `stalled` (accepted with a stalled
+/// residual), `limit_cycle` (accepted as a limit cycle), `unfinished` (kept without converging: `accepted` in `cfd_cases.csv`,
+/// `not_converged` for RANS) or `converged`. A stalled result carries `limit_cycle` as well (its coefficients are averaged), so
+/// `stalled` is asked first.
+pub fn acceptance_of(r: &crate::case::CaseResult) -> Convergence {
+    if r.stalled {
+        Convergence::Stalled
+    } else if r.limit_cycle {
+        Convergence::LimitCycle
+    } else if !r.converged {
+        Convergence::Unfinished
+    } else {
+        Convergence::Converged
+    }
+}
+
+/// The status a case gives the nodes that depend on it, and the status every count of converged cases takes: the worse (by
+/// [`Convergence::rank`]) of the classification of its history and the acceptance of the runner ([`acceptance_of`]). A case
+/// with coefficients is converged only when both say so, so it is unconverged exactly when `cfd_cases.csv` lists it as
+/// `unconverged` or `accepted` (the runner counts a case converged only with a `converged` classification). A failed case
+/// has no acceptance and keeps the classification of the history it left ([`RawCase::hole_rank`] raises it for the nodes
+/// bridged over it).
+pub fn case_status(r: &crate::runner::CaseOutcome) -> Convergence {
+    let class = convergence_of(r.convergence().status);
+    match r.result.as_ref().map(acceptance_of) {
+        Some(a) if a.rank() > class.rank() => a,
+        _ => class,
+    }
+}
+
 /// The cases of the matrix as the table builders see them: the roll cases (alpha = beta = 0 at a roll rate) leave the
-/// table's coefficients alone and are left out.
+/// table's coefficients alone and are left out. The status of a case is [`case_status`].
 pub fn raw_cases(results: &[crate::runner::CaseOutcome]) -> Vec<RawCase> {
     results
         .iter()
         .filter(|r| !r.spec.is_roll())
-        .map(|r| RawCase {
-            mach: r.spec.mach,
-            alpha_deg: r.spec.alpha_deg,
-            beta_deg: r.spec.beta_deg,
-            has_result: r.result.is_some(),
-            status: convergence_of(r.convergence().status),
-        })
+        .map(|r| RawCase { mach: r.spec.mach, alpha_deg: r.spec.alpha_deg, beta_deg: r.spec.beta_deg, has_result: r.result.is_some(), status: case_status(r) })
         .collect()
+}
+
+/// The number of cases per status of a run ([`case_status`]; failed cases are classified from the history they left, and
+/// counted as `failed` too): the counts of the table record.
+pub fn run_case_counts(results: &[crate::runner::CaseOutcome]) -> CaseCounts {
+    case_counts(results.iter().map(|r| (r.result.is_none(), case_status(r))))
 }
 
 /// Number of cases per status (failed cases are classified from the history they left, and counted as `failed` too).
@@ -2038,8 +2072,64 @@ mod tests {
         assert_eq!((raw[1].has_result, raw[1].status), (true, Convergence::LimitCycle));
         assert_eq!((raw[2].has_result, raw[2].status), (false, Convergence::Diverged), "a failed case carries the classification of the history it left");
         assert_eq!(raw.iter().map(RawCase::rank).collect::<Vec<_>>(), [1, 5, 0], "a case without coefficients cannot change a node");
-        let counts = case_counts(results.iter().map(|r| (r.result.is_none(), convergence_of(r.convergence().status))));
+        let counts = run_case_counts(&results);
         assert_eq!((counts.total, counts.failed, counts.converged, counts.limit_cycle, counts.diverged), (4, 1, 2, 1, 1));
+    }
+
+    /// A case with coefficients as the runner leaves it: the classification `class` and the acceptance flags of `done.json`.
+    fn kept(class: Status, converged: bool, limit_cycle: bool, stalled: bool) -> crate::runner::CaseOutcome {
+        let mut o = outcome(2.375, 4.0, 0.0, Some(class));
+        let r = o.result.as_mut().unwrap();
+        (r.converged, r.limit_cycle, r.stalled) = (converged, limit_cycle, stalled);
+        o
+    }
+
+    #[test]
+    fn a_case_the_runner_did_not_accept_as_converged_is_not_converged_for_its_nodes_whatever_its_class() {
+        // Class converged, accepted with a stalled residual (rans_verdict = stalled, status = unconverged): stalled.
+        assert_eq!(case_status(&kept(Status::Converged, false, true, true)), Convergence::Stalled);
+        // Class converged, accepted as a limit cycle: limit_cycle.
+        assert_eq!(case_status(&kept(Status::Converged, false, true, false)), Convergence::LimitCycle);
+        // Class converged, kept without converging (Euler `accepted`, RANS `not_converged`): unfinished.
+        assert_eq!(case_status(&kept(Status::Converged, false, false, false)), Convergence::Unfinished);
+        // Converged by both: converged.
+        assert_eq!(case_status(&kept(Status::Converged, true, false, false)), Convergence::Converged);
+        // A class worse than the acceptance stays.
+        assert_eq!(case_status(&kept(Status::LimitCycle, false, true, true)), Convergence::LimitCycle);
+        assert_eq!(case_status(&kept(Status::Stalled, false, false, false)), Convergence::Stalled);
+        assert_eq!(case_status(&kept(Status::Diverged, false, true, false)), Convergence::Diverged);
+        // The worse of the two: a class unfinished with a stalled verdict is stalled, a kept case stored without a
+        // classification (`unknown`) is unfinished.
+        assert_eq!(case_status(&kept(Status::Unfinished, false, true, true)), Convergence::Stalled);
+        assert_eq!(case_status(&kept(Status::Unknown, false, false, false)), Convergence::Unfinished);
+        // A failed case keeps the classification of the history it left and the rank it gives the nodes bridged over it.
+        let failed = outcome(2.375, 4.0, 0.0, None);
+        assert_eq!(case_status(&failed), Convergence::Diverged);
+        let raw = raw_cases(&[failed, kept(Status::Converged, true, false, false)]);
+        assert_eq!((raw[0].status, raw[0].hole_rank(), raw[0].rank()), (Convergence::Diverged, Convergence::Diverged.rank(), 0));
+        let unknown = crate::runner::CaseOutcome { assessment: Default::default(), ..outcome(2.375, 4.0, 0.0, None) };
+        assert_eq!(raw_cases(&[unknown])[0].hole_rank(), Convergence::Unknown.rank());
+    }
+
+    #[test]
+    fn a_case_is_unconverged_for_its_nodes_exactly_when_the_runner_did_not_count_it_converged() {
+        // Every classification with every set of acceptance flags the runner writes (converged; kept; a limit cycle; a stalled
+        // residual, which is averaged like a limit cycle). The runner counts a case converged only with a `converged`
+        // classification.
+        for class in Status::ALL {
+            for (converged, limit_cycle, stalled) in [(true, false, false), (false, false, false), (false, true, false), (false, true, true)] {
+                if converged && class != Status::Converged {
+                    continue;
+                }
+                let o = kept(class, converged, limit_cycle, stalled);
+                let s = case_status(&o);
+                assert!(s.rank() >= convergence_of(class).rank(), "{class:?} {converged} {limit_cycle} {stalled}: {s:?}");
+                assert_eq!(s.is_unconverged(), !converged, "{class:?} {converged} {limit_cycle} {stalled}: {s:?}");
+                assert_eq!(crate::runner::csv_status(o.result.as_ref()) == "converged", converged);
+                let c = run_case_counts(std::slice::from_ref(&o));
+                assert_eq!((c.total, c.get(s), c.unconverged()), (1, 1, usize::from(s.is_unconverged())));
+            }
+        }
     }
 
     #[test]

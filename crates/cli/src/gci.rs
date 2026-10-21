@@ -9,8 +9,9 @@
 //!
 //! Read from a level directory `DIR`:
 //!
-//! * `cfd_cases.csv` (by column name): the cases with `cn_raw`, `ca_cfd`, `nose_moment_raw`, `xcp_raw_m`, the status and the
-//!   `convergence` classification. Rows with `status = combined` are not cases.
+//! * `cfd_cases.csv` (by column name): the cases with `cn_raw`, `ca_cfd`, `nose_moment_raw`, `xcp_raw_m`, the status, the RANS
+//!   verdict and the `convergence` classification (a case is converged for G4 only when its status and its classification
+//!   are, as for the nodes of the table). Rows with `status = combined` are not cases.
 //! * `cfd_report.json`: `family_hash` (the configuration hash without `size_factor`), `mesh_stats` (`size_factor`, `cells`,
 //!   `size_bands`), `axial_breakdown` (wall and base part of the axial force of RANS cases), `diagnostics` (`cna_pitch`,
 //!   `xcp_pitch` per Mach number of a general table), and the descriptors of the table.
@@ -120,6 +121,8 @@ struct CaseRow {
     spec: CaseSpec,
     status: String,
     convergence: String,
+    /// `rans_verdict` (empty for Euler and in a table without the column).
+    rans_verdict: String,
     cn: Option<f64>,
     ca_cfd: Option<f64>,
     nose_moment: Option<f64>,
@@ -163,7 +166,7 @@ fn read_cases(path: &Path) -> Result<Vec<CaseRow>> {
         }
     }
     let (mach, alpha, status) = (col("mach").unwrap(), col("alpha_deg").unwrap(), col("status").unwrap());
-    let (beta, roll, conv) = (col("beta_deg"), col("roll_hat"), col("convergence"));
+    let (beta, roll, conv, verdict) = (col("beta_deg"), col("roll_hat"), col("convergence"), col("rans_verdict"));
     let (cn, ca, mom, xcp) = (col("cn_raw").unwrap(), col("ca_cfd").unwrap(), col("nose_moment_raw").unwrap(), col("xcp_raw_m").unwrap());
     let mut out = Vec::new();
     for (i, l) in lines.enumerate() {
@@ -185,6 +188,7 @@ fn read_cases(path: &Path) -> Result<Vec<CaseRow>> {
             spec,
             status: f[status].to_string(),
             convergence: conv.map(|c| f[c].to_string()).unwrap_or_default(),
+            rans_verdict: verdict.map(|c| f[c].to_string()).unwrap_or_default(),
             cn: num(f[cn]),
             ca_cfd: num(f[ca]),
             nose_moment: num(f[mom]),
@@ -432,14 +436,34 @@ fn column_relative(level: &Level, row: &CaseRow, class: &Classification, column:
     }
 }
 
+/// The convergence of a case as the gates read it: as for the nodes of the table ([`cfd::quality::case_status`]), the worse of
+/// the classification (`convergence`) and what the runner accepted the case as (`status`, `rans_verdict`). A case is converged
+/// only when both say so.
 fn state_of(row: &CaseRow) -> CaseState {
+    use aero::quality::Convergence;
     if row.status == "failed" {
         return CaseState::NoResult(format!("the case failed, classified {}", if row.convergence.is_empty() { "unknown" } else { &row.convergence }));
     }
-    match row.convergence.as_str() {
-        "converged" => CaseState::Converged,
-        "" => CaseState::NotConverged("unclassified (the output has no convergence record of the case)".into()),
-        other => CaseState::NotConverged(other.to_string()),
+    if row.convergence.is_empty() {
+        return CaseState::NotConverged("unclassified (the output has no convergence record of the case)".into());
+    }
+    let Some(class) = Convergence::ALL.into_iter().find(|c| c.name() == row.convergence) else {
+        return CaseState::NotConverged(row.convergence.clone());
+    };
+    // Accepted with a stalled residual or as a limit cycle, or kept without converging (`accepted`, RANS `not_converged`).
+    let accepted = match (row.status.as_str(), row.rans_verdict.as_str()) {
+        ("converged", _) => Convergence::Converged,
+        (_, "stalled") => Convergence::Stalled,
+        (_, "limit_cycle") => Convergence::LimitCycle,
+        _ => Convergence::Unfinished,
+    };
+    if class == Convergence::Converged && accepted == Convergence::Converged {
+        CaseState::Converged
+    } else if class.rank() >= accepted.rank() {
+        CaseState::NotConverged(class.name().to_string())
+    } else {
+        let verdict = if row.rans_verdict.is_empty() { String::new() } else { format!(", rans_verdict {}", row.rans_verdict) };
+        CaseState::NotConverged(format!("{} (status {}{verdict}, classified {})", accepted.name(), row.status, class.name()))
     }
 }
 
@@ -1348,6 +1372,7 @@ mod tests {
             spec: CaseSpec::new(2.0, 2.0),
             status: status.into(),
             convergence: conv.into(),
+            rans_verdict: String::new(),
             cn: None,
             ca_cfd: None,
             nose_moment: None,
@@ -1357,5 +1382,33 @@ mod tests {
         assert_eq!(state_of(&row("converged", "converged")), CaseState::Converged);
         assert!(matches!(state_of(&row("converged", "")), CaseState::NotConverged(w) if w.contains("unclassified")));
         assert!(matches!(state_of(&row("unconverged", "stalled")), CaseState::NotConverged(w) if w == "stalled"));
+    }
+
+    #[test]
+    fn a_case_the_runner_did_not_accept_as_converged_is_not_converged_for_the_gates_whatever_its_class() {
+        let row = |status: &str, conv: &str, verdict: &str| CaseRow {
+            spec: CaseSpec::new(2.375, -4.0),
+            status: status.into(),
+            convergence: conv.into(),
+            rans_verdict: verdict.into(),
+            cn: None,
+            ca_cfd: None,
+            nose_moment: None,
+            xcp: None,
+        };
+        let not = |r: &CaseRow| match state_of(r) {
+            CaseState::NotConverged(w) => w,
+            s => panic!("{s:?}"),
+        };
+        // A RANS case accepted with a stalled residual whose history is classified converged: stalled.
+        assert_eq!(not(&row("unconverged", "converged", "stalled")), "stalled (status unconverged, rans_verdict stalled, classified converged)");
+        assert!(not(&row("unconverged", "converged", "limit_cycle")).starts_with("limit_cycle (status unconverged"));
+        assert!(not(&row("accepted", "converged", "not_converged")).starts_with("unfinished (status accepted, rans_verdict not_converged"));
+        // An Euler case kept without reaching the residual target (no verdict): unfinished.
+        assert_eq!(not(&row("accepted", "converged", "")), "unfinished (status accepted, classified converged)");
+        // The worse of the two: a class worse than the verdict stays, a verdict worse than the class decides.
+        assert_eq!(not(&row("unconverged", "limit_cycle", "stalled")), "limit_cycle");
+        assert!(not(&row("unconverged", "unfinished", "stalled")).starts_with("stalled (status unconverged"));
+        assert_eq!(state_of(&row("converged", "converged", "converged")), CaseState::Converged);
     }
 }

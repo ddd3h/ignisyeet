@@ -7,6 +7,7 @@ CFD（SU2 によるテーブル作成、``cfd-check``）のエラーとワーニ
 メッシャーのスクリプトが出すエラーはログの末尾に ``[IY-F0nn] mesh error: ...`` の形で現れ、:ref:`IY-F010` のコードは付かない。
 画面には ``error[IY-F118]: aero.cfd: case m0.500_a00.00 failed: …`` や ``warning[IY-F523]: aero.cfd: case m0.500_a00.00: …`` のように、コードの後ろに ``aero.cfd:`` とケース名が続く形で出る。
 ``cfd_cases.csv`` と ``cfd_report.json`` などの機械出力の文字列には、``[IY-F118] …`` のままコードを先頭に付けて書く。
+表を作り終えたときのワーニングには、画面に出ず ``cfd_report.json`` の ``warnings`` にだけ入るものがある。そのコードのページに、そう書いてある。
 CFD の設定値の検査で出るコード（``IY-C``）は設定のエラー一覧にある。
 
 .. _IY-F001:
@@ -2119,7 +2120,7 @@ IY-F504
     warning[IY-F504]: roll damping at M=<M>: using the Barrowman Clp (<value>): <reason>
 
 意味
-    そのマッハ数のロール減衰を CFD から得られず、Barrowman の値を使う。
+    そのマッハ数のロール減衰を CFD から得られず、Barrowman の値を使う。このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` に入る（Mach 数ごとの採用元は ``clp``）。
 
 主な原因
     ロール用ケースが失敗した。
@@ -2142,7 +2143,8 @@ IY-F505
     warning[IY-F505]: RANS: some cases have no per-marker CFx columns; the table takes the base from CFD for all of them
 
 意味
-    RANS のケースの履歴に、境界ごとの軸力の列（壁面の ``CFx(wall)`` と底面の ``CFx(base)``\ 。``CFx@wall`` の形も読む）がないケースがある。そのケースの軸力は底面を含む全体の力なので、モデルの底面抗力を足すと底面を二重に数える。そこで、すべてのケースで底面抗力を CFD から取る。``rans_base = "model"`` でも表の底面抗力は CFD の底面の力になり、表を作るときに :ref:`IY-F548 <IY-F548>` が出る。
+    RANS のケースの履歴に、境界ごとの軸力の列（壁面の ``CFx(wall)`` と底面の ``CFx(base)``\ 。``CFx@wall`` の形も読む）がないケースがある。そのケースの軸力は底面を含む全体の力なので、モデルの底面抗力を足すと底面を二重に数える。そこで、すべてのケースで底面抗力を CFD から取る。``rans_base = "model"`` でも表の底面抗力は CFD の底面の力になり、表を作るときに :ref:`IY-F548 <IY-F548>` が出て、その理由にこのコードが示される。列のないケースについては :ref:`IY-F506 <IY-F506>` も出る。すべてのケースで列がないときは、このワーニングは出ず、IY-F506 だけが出る。
+    このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` に入る。
 
 主な原因
     SU2 が境界ごとの空力係数を履歴に書かなかった。RANS のケースは、壁面と底面の境界ごとの空力係数を履歴に書くように SU2 を設定する。その列を上の名前で書くのは、インストーラが入れる SU2 8.3.0 である。別の版の SU2（``aero.cfd.su2``、``aero.cfd.prefix``、環境変数で指定したもの）では、列の名前や有無が変わることがある。
@@ -2165,16 +2167,19 @@ IY-F506
     warning[IY-F506]: RANS: the history has no per-marker CFx(wall) column; the axial force is the monitored total, which includes the base cap
 
 意味
-    壁面の CFx 列がないため、軸力は底面を含む合計である。
+    RANS のケースの履歴に、壁面の ``CFx(wall)`` の列（境界ごとの軸力の列）がない。そのケースの軸力は、底面を含む全体の力である。すべてのケースで列がないときはこのワーニングだけが出て、一部のケースだけのときは :ref:`IY-F505 <IY-F505>` も出る。
+    底面抗力は、どちらの設定でも CFD が底面に積分した力になる。``rans_base = "model"``\ （既定）では、モデルの底面抗力を足すと底面を二重に数えるので足さず、表の底面抗力は CFD の底面の力になり、表を作るときに :ref:`IY-F548 <IY-F548>` が、その表を使う飛翔では :ref:`IY-O553 <IY-O553>` が出る。その理由には、すべてのケースで列がないときはこのコードが、一部のケースだけのときは IY-F505 が示される。
+    ``rans_base = "cfd"`` では、表の底面抗力は設定どおり CFD の底面の力である。ただし、壁面と底面の力が分かれていないので、``cfd_report.json`` の ``axial_breakdown`` の ``cfd_wall_ca`` と ``cfd_base_ca`` は ``null`` で、底面の力の相互比較（:ref:`sec-cfd-base-check`）には CFD の底面の力の値がなく、``cfd-gci`` は壁面と底面の軸力（``ca_wall``、``ca_base``）を求めない。
+    このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` に入る。
 
 主な原因
-    SU2 の出力列がない。
+    SU2 が境界ごとの空力係数を履歴に書かなかった。インストーラの SU2 8.3.0 以外の版の SU2 では、列の名前や有無が変わることがある（:ref:`IY-F505 <IY-F505>`）。
 
 対処
-    対応は不要である。
+    :ref:`IY-F505 <IY-F505>` と同じである。インストーラの SU2 8.3.0 を使い、列のなかったケース（``axial_breakdown`` で ``cfd_wall_ca`` が ``null`` の行。すべてのケースで列がないときは全ケース）のディレクトリの ``done.json`` を削除して ``ignisyeet aero --force`` を実行する。列が書かれれば、底面抗力は ``rans_base`` の設定どおりになる。
 
 関連
-    :ref:`sec-cfd-rans-use`
+    :ref:`sec-cfd-rans-use`、:ref:`sec-cfd-base-check`
 
 .. _IY-F507:
 
@@ -2303,7 +2308,7 @@ IY-F512
     warning[IY-F512]: the CAD file holds <n> disjoint solids; all of them are walls of the CFD mesh
 
 意味
-    CAD ファイルに離れた複数のソリッドがあり、すべてが壁になる。
+    CAD ファイルに離れた複数のソリッドがあり、すべてが壁になる。``aero`` では画面に出ず、``cfd_report.json`` の ``warnings`` と ``step`` の ``warnings`` に入る。``cfd-check --mesh`` では、CAD の壁面の報告の中に出る。
 
 主な原因
     別部品を含んだまま書き出した。
@@ -2916,13 +2921,13 @@ IY-F548
     warning[IY-F548]: the base drag of the table is the CFD base force (<cause>), "CFD base: unqualified cross-check": a single run does not evaluate the grid and closure sensitivity of the base force (grid_sensitivity and closure_sensitivity are not evaluated at any Mach number); M <Mach>: <gate> fails, <gate> not evaluated, ...; the model base (rans_base = "model", the default) is the base drag the flight model is built on
 
 意味
-    RANS の係数表の底面抗力が、RANS が底面に積分した力である。``<cause>`` はその理由で、``rans_base = "cfd"`` か、履歴に部品ごとの ``CFx`` の列がなく、軸力が底面を含む全体の力になったこと（:ref:`IY-F505`。設定が ``"model"`` でも底面は CFD の値になる）である。表の底面抗力は RANS が底面に積分した力で、適格性を確認していない相互比較の値のラベル（``CFD base: unqualified cross-check``）が付く（:ref:`sec-cfd-base-check`）。1 回の計算では、近い後流のメッシュとの関係（``grid_sensitivity``）も乱流モデルとの関係（``closure_sensitivity``）も確かめられないので、どの Mach 数でもこの二つは確かめていない。メッセージは、それに加えて、1 回の計算で確かめる条件（迎角 0 のケースの収束、近い後流の細分化、公表された底面圧力の帯）を満たさない、または確かめられない Mach 数を挙げる。係数表の記録と ``cfd_report.json`` の ``base_crosscheck`` に、Mach 数ごとの条件と、モデルの底面抗力との差がある。
+    RANS の係数表の底面抗力が、RANS が底面に積分した力である。``<cause>`` はその理由で、``rans_base = "cfd"`` か、履歴に部品ごとの ``CFx`` の列がなく、軸力が底面を含む全体の力になったこと（一部のケースだけなら :ref:`IY-F505`、すべてのケースなら :ref:`IY-F506`。設定が ``"model"`` でも底面は CFD の値になる）である。表の底面抗力は RANS が底面に積分した力で、適格性を確認していない相互比較の値のラベル（``CFD base: unqualified cross-check``）が付く（:ref:`sec-cfd-base-check`）。1 回の計算では、近い後流のメッシュとの関係（``grid_sensitivity``）も乱流モデルとの関係（``closure_sensitivity``）も確かめられないので、どの Mach 数でもこの二つは確かめていない。メッセージは、それに加えて、1 回の計算で確かめる条件（迎角 0 のケースの収束、近い後流の細分化、公表された底面圧力の帯）を満たさない、または確かめられない Mach 数を挙げる。係数表の記録と ``cfd_report.json`` の ``base_crosscheck`` に、Mach 数ごとの条件と、モデルの底面抗力との差がある。
 
 主な原因
     CFD の底面の力を係数表の底面抗力に選んだ。または、SU2 の履歴に部品ごとの ``CFx`` の列がなかった。
 
 対処
-    列がないときは :ref:`IY-F505` の対処で列を出して作り直す。相互比較の値として見るだけなら ``rans_base`` を消し（既定の ``"model"``\ ）、CFD の底面の力は記録の相互比較の値で見る。CFD の底面の力で表を作るときは、``wake_refinement = true`` で近い後流を細かくし、迎角 0 のケースを収束させる。それでもラベルは変わらない。
+    列がないときは :ref:`IY-F505` の対処（:ref:`IY-F506` も同じ）で列を出して作り直す。相互比較の値として見るだけなら ``rans_base`` を消し（既定の ``"model"``\ ）、CFD の底面の力は記録の相互比較の値で見る。CFD の底面の力で表を作るときは、``wake_refinement = true`` で近い後流を細かくし、迎角 0 のケースを収束させる。それでもラベルは変わらない。
 
 関連
     :ref:`sec-cfd-base-check`、:ref:`sec-cfd-wake-box`、:ref:`IY-O553 <IY-O553>`

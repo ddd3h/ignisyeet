@@ -812,7 +812,7 @@ CFD の実行の要約である。項目は次のとおりである。
        ``barrowman_friction`` と ``barrowman_base``\ （その Mach 数の部品積み上げ法の摩擦と底面の抗力。比べるための値で、摩擦は表に足さない）、
        ``roughness_increment``\ （表に足す、設定の粗さによる摩擦の増分。:eq:`eq-cfd-rans-rough`）、``fin_edge_increment``\ （表に足す、設定のフィンの縁の増分。:eq:`eq-cfd-rans-fin`。``stl`` と ``step`` では 0）、``fin_te_base_increment``\ （表に足す、底面にそろったフィンの後縁の底面抗力。後縁の面の幅（抽出した後縁の厚さ）から求める。:eq:`eq-cfd-te-flush`。``stl`` と ``step`` で底面をモデルから取るときだけ。それ以外は 0）、``base_from_cfd``\ （表の底面の項が CFD の値か）を持つ。Euler では空
    * - ``base_crosscheck``
-     - RANS のとき、底面抗力の出どころとラベル、CFD の底面の力の相互比較（:ref:`sec-cfd-base-check`）。``source``\ （``model`` または ``cfd``）、``label``\ （``model base (default)`` または ``CFD base: unqualified cross-check``）、``crosscheck_label``\ （CFD の底面の力のラベル）、``source`` が ``cfd`` のときはその理由 ``cause``\ （``rans_base = "cfd"``、または履歴に部品ごとの ``CFx`` の列がない。:ref:`IY-F505`）、
+     - RANS のとき、底面抗力の出どころとラベル、CFD の底面の力の相互比較（:ref:`sec-cfd-base-check`）。``source``\ （``model`` または ``cfd``）、``label``\ （``model base (default)`` または ``CFD base: unqualified cross-check``）、``crosscheck_label``\ （CFD の底面の力のラベル）、``source`` が ``cfd`` のときはその理由 ``cause``\ （``rans_base = "cfd"``、または履歴に部品ごとの ``CFx`` の列がない。一部のケースだけなら :ref:`IY-F505`、すべてのケースなら :ref:`IY-F506`）、
        Mach 数ごとの ``per_mach``\ （``mach``、モデルの底面抗力 ``model_base``、迎角 0 のケースの CFD の底面の力 ``cfd_base``\ （履歴に列がなければ ``null``）、差 ``relative_difference``\ （:eq:`eq-cfd-base-check`）、近い後流の箱 ``wake_refinement``\ （``applied``、``not_applicable``、``not_requested``）、底面の円の :math:`|\overline{C_p}|` ``disk_cp``、公表された帯 ``love_band`` とその外挿の印 ``love_band_extrapolated``、条件 ``gates``\ （``name``、``verdict``、``detail``））を持つ。係数表の ``provenance`` の ``cfd.base`` と同じ内容である。Euler では入らない
 
 .. _sec-file-mesh:

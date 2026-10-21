@@ -186,7 +186,8 @@ pub fn raw_cases(results: &[crate::runner::CaseOutcome]) -> Vec<RawCase> {
 }
 
 /// The number of cases per status of a run ([`case_status`]; failed cases are classified from the history they left, and
-/// counted as `failed` too): the counts of the table record.
+/// counted as `failed` too): the counts of the table record. Every case of the run is counted, the roll cases of
+/// `roll_damping` included (unlike [`raw_cases`]: no node depends on them).
 pub fn run_case_counts(results: &[crate::runner::CaseOutcome]) -> CaseCounts {
     case_counts(results.iter().map(|r| (r.result.is_none(), case_status(r))))
 }
@@ -2140,6 +2141,46 @@ mod tests {
         assert_eq!((raw[0].status, raw[0].hole_rank(), raw[0].rank()), (Convergence::Diverged, Convergence::Diverged.rank(), 0));
         let unknown = crate::runner::CaseOutcome { assessment: Default::default(), ..outcome(2.375, 4.0, 0.0, None) };
         assert_eq!(raw_cases(&[unknown])[0].hole_rank(), Convergence::Unknown.rank());
+    }
+
+    #[test]
+    fn a_stored_result_without_a_classification_takes_its_rans_verdict_or_unknown() {
+        // done.json as v0.4.0 wrote it for RANS: the verdict (reference_peak, limit_cycle, stalled, residual_drop) and no
+        // convergence record. Reused, it has no classification (`unknown`).
+        let done = |converged: bool, stalled: bool| -> crate::case::CaseResult {
+            let mut j = serde_json::json!({
+                "input_hash": "0123456789abcdef", "mach": 2.375, "alpha_deg": -4.0, "coeffs": {"cn": -0.66, "ca": 0.24, "mom": -0.14},
+                "beta_deg": 0.0, "roll_hat": 0.0, "iterations": 2400, "converged": converged, "residual_first": -3.6, "residual_last": -6.1,
+                "wall_seconds": 812.4, "reference_peak": {"rho": -2.4, "nu": -6.9}, "yplus_p95": 0.52,
+                "axial": {"wall_cfx": 0.21, "base_cfx": 0.09, "base_in_cfx": false, "markers_missing": false}
+            });
+            if stalled {
+                j["limit_cycle"] = true.into();
+                j["stalled"] = true.into();
+                j["residual_drop"] = 0.8.into();
+                j["warnings"] = serde_json::json!(["[IY-F520] unconverged: stalled residual; coefficients averaged over the last 400 iterations"]);
+            }
+            serde_json::from_value(j).unwrap()
+        };
+        let reused = |r: crate::case::CaseResult| crate::runner::CaseOutcome {
+            spec: crate::case::CaseSpec::new(r.mach, r.alpha_deg),
+            result: Some(r),
+            error: None,
+            cached: true,
+            warm: false,
+            assessment: Default::default(),
+        };
+        let stalled = reused(done(false, true));
+        assert!(stalled.convergence().is_blank() && stalled.convergence().status == Status::Unknown);
+        assert_eq!(crate::runner::rans_verdict_name(stalled.result.as_ref()), "stalled");
+        // The stalled verdict is worse than an unknown classification: the case is stalled for its nodes, not merely unknown.
+        assert_eq!(case_status(&stalled), Convergence::Stalled);
+        // A converged verdict does not make an unclassified case converged: it stays unknown (IY-O552, not IY-O034).
+        let converged = reused(done(true, false));
+        assert_eq!(crate::runner::rans_verdict_name(converged.result.as_ref()), "converged");
+        assert_eq!(case_status(&converged), Convergence::Unknown);
+        let c = run_case_counts(&[stalled, converged]);
+        assert_eq!((c.total, c.stalled, c.unknown, c.unconverged()), (2, 1, 1, 1));
     }
 
     #[test]

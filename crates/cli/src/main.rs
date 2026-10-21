@@ -1695,10 +1695,11 @@ fn cfd_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std::t
 }
 
 /// The summary line of a CFD table in plain output. The failed cases are those with no result; the unconverged ones are the cases
-/// with a result that are not converged for the nodes of the table (`unconverged` of the report, [`cfd::unconverged_result`]):
-/// for a RANS case the worse of the classification and the RANS verdict, for an Euler case the classification; the status
-/// `aero_quality` and exit status 3 of `sim` and `dispersion` read. The `CFD convergence` line that follows it counts the
-/// classification alone.
+/// with a result whose status is not converged (`unconverged` of the report, [`cfd::unconverged_result`]). The status is the one
+/// a case gives the nodes that depend on it ([`cfd::quality::case_status`]: for a RANS case the worse of the classification and
+/// the RANS verdict, for an Euler case the classification), which `aero_quality` and exit status 3 of `sim` and `dispersion`
+/// read. Both counts take every case of the run, the roll cases of `roll_damping` included, although no node of the table
+/// depends on those (they set the roll damping only). The `CFD convergence` line that follows it counts the classification alone.
 fn cfd_table_line(report: &cfd::CfdReport, elapsed: std::time::Duration, path: &Path) -> String {
     format!(
         "Aero table: CFD, {} cases ({} failed, {} unconverged), {} cells, {:.1?} -> {}",

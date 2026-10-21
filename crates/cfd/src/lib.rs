@@ -122,8 +122,8 @@ pub struct MachMesh {
 pub struct CfdReport {
     pub cases: usize,
     pub failed: Vec<(f64, f64)>,
-    /// (Mach, alpha) of the cases with coefficients that are not converged for the nodes of the table ([`unconverged_result`]);
-    /// `unconverged_cases` names their directories (with sideslip and roll).
+    /// (Mach, alpha) of the cases with coefficients whose status is not converged ([`unconverged_result`], the roll cases
+    /// included); `unconverged_cases` names their directories (with sideslip and roll).
     pub unconverged: Vec<(f64, f64)>,
     pub unconverged_cases: Vec<String>,
     /// RANS cases accepted with a stalled residual and the drop of their density residual below the reference \[orders\].
@@ -555,11 +555,17 @@ pub(crate) fn marker_warnings(markers: MarkerColumns) -> Vec<String> {
     }
 }
 
-/// A case that has coefficients and is not converged for the nodes of the table ([`quality::case_status`]): a RANS case
-/// accepted with a stalled residual, as a limit cycle or kept without meeting the acceptance rule, or any case whose history is
-/// classified as not converged (an Euler case kept as practically converged with a history classified `converged` is not one).
+/// A case that has coefficients and whose status ([`quality::case_status`], the one it gives the nodes that depend on it) is not
+/// converged: a RANS case accepted with a stalled residual, as a limit cycle or kept without meeting the acceptance rule, or any
+/// case whose history is classified as not converged (an Euler case kept as practically converged with a history classified
+/// `converged` is not one). A roll case of `roll_damping` is judged the same way, although no node of the table depends on it.
 pub fn unconverged_result(r: &runner::CaseOutcome) -> bool {
     r.result.is_some() && quality::case_status(r).is_unconverged()
+}
+
+/// The cases of a run that `unconverged` and `unconverged_cases` of the report list ([`unconverged_result`]), in run order.
+fn unconverged_list(results: &[runner::CaseOutcome]) -> impl Iterator<Item = &runner::CaseOutcome> {
+    results.iter().filter(|r| unconverged_result(r))
 }
 
 /// The table takes the base term from the CFD axial coefficients (no Barrowman base on top): `rans_base = "cfd"`,
@@ -971,8 +977,8 @@ pub fn build_table_with_progress(
         cases: results.len(),
         failed: results.iter().filter(|r| r.result.is_none()).map(|r| (r.spec.mach, r.spec.alpha_deg)).collect(),
         failed_cases: results.iter().filter(|r| r.result.is_none()).map(|r| r.spec.dir_name()).collect(),
-        unconverged: results.iter().filter(|r| unconverged_result(r)).map(|r| (r.spec.mach, r.spec.alpha_deg)).collect(),
-        unconverged_cases: results.iter().filter(|r| unconverged_result(r)).map(|r| r.spec.dir_name()).collect(),
+        unconverged: unconverged_list(&results).map(|r| (r.spec.mach, r.spec.alpha_deg)).collect(),
+        unconverged_cases: unconverged_list(&results).map(|r| r.spec.dir_name()).collect(),
         stalled_cases: results
             .iter()
             .filter_map(|r| r.result.as_ref().filter(|x| x.stalled).map(|x| StalledCase { case: r.spec.dir_name(), residual_drop: x.residual_drop }))
@@ -1186,6 +1192,69 @@ mod tests {
     /// [`plan_resources_with`] without a detected memory limit (thread tests independent of the machine).
     fn plan(o: &CfdOptions, b: &ResourceBudget, cells: usize, n: usize) -> RunPlan {
         plan_resources_with(o, b, cells, 0, n, None)
+    }
+
+    #[test]
+    fn the_record_of_a_run_counts_its_cases_by_the_status_they_give_their_nodes() {
+        // What the table stage writes from the cases as the runner leaves them, through the same calls: the counts of the
+        // provenance (`cfd_provenance`), the `unconverged` lists of the report (`unconverged_list`) and the cases of the quality
+        // map (`quality::raw_cases`).
+        use convergence::{Classification, Status};
+        let case = |mach: f64, alpha: f64, roll_hat: f64, class: Status, flags: Option<(bool, bool, bool)>, rans: bool| {
+            let class = Classification { status: class, ..Default::default() };
+            let result = flags.map(|(converged, limit_cycle, stalled)| {
+                let mut r: case::CaseResult = serde_json::from_value(serde_json::json!({
+                    "input_hash": "h", "mach": mach, "alpha_deg": alpha, "coeffs": {"cn": 0.1, "ca": 0.3, "mom": 0.1}, "iterations": 500,
+                    "converged": converged, "limit_cycle": limit_cycle, "stalled": stalled, "residual_first": -1.0, "residual_last": -8.0,
+                    "wall_seconds": 1.0
+                }))
+                .unwrap();
+                r.convergence = class.clone();
+                r.reference_peak = rans.then_some(case::ResidualPeak { rho: -1.0, nu: -4.0 });
+                r
+            });
+            let assessment = if result.is_none() { class } else { Classification::default() };
+            runner::CaseOutcome {
+                spec: case::CaseSpec { mach, alpha_deg: alpha, beta_deg: 0.0, roll_hat },
+                result,
+                error: None,
+                cached: false,
+                warm: false,
+                assessment,
+            }
+        };
+        let results = [
+            // RANS: converged by both; accepted with a stalled residual, history classified converged (stalled); classified
+            // unfinished with a stalled verdict (stalled).
+            case(2.375, 0.0, 0.0, Status::Converged, Some((true, false, false)), true),
+            case(2.375, -4.0, 0.0, Status::Converged, Some((false, true, true)), true),
+            case(3.734, 4.0, 0.0, Status::Unfinished, Some((false, true, true)), true),
+            // Euler: kept as practically converged (status accepted), history classified converged (converged); kept at the
+            // iteration limit with a history classified unfinished (unfinished); a roll case kept as a limit cycle by its
+            // classification (limit_cycle: counted, though no node depends on it); a failed case classified diverged.
+            case(1.0, 4.0, 0.0, Status::Converged, Some((false, false, false)), false),
+            case(1.0, 8.0, 0.0, Status::Unfinished, Some((false, false, false)), false),
+            case(1.0, 0.0, 0.01, Status::LimitCycle, Some((false, false, false)), false),
+            case(1.0, 12.0, 0.0, Status::Diverged, None, false),
+        ];
+        let tool = |name, v: Option<&str>| tools::ToolInfo { name, path: None, version: v.map(str::to_string), problem: None };
+        let tools = tools::ToolReport {
+            prefix: None,
+            su2: tool("SU2_CFD", Some("8.3.0")),
+            mpi: tool("mpirun", None),
+            gmsh: tool("gmsh", None),
+            manifold: tool("manifold3d", None),
+        };
+        let c = cfd_provenance(&CfdOptions::default(), &tools, &mesh::MeshStats::default(), &[], &results).cases;
+        assert_eq!((c.total, c.failed, c.converged, c.unfinished, c.stalled, c.limit_cycle, c.diverged, c.unknown), (7, 1, 2, 1, 2, 1, 1, 0), "{c:?}");
+        let listed: Vec<String> = unconverged_list(&results).map(|r| r.spec.dir_name()).collect();
+        let want: Vec<String> = [1, 2, 4, 5].iter().map(|&i| results[i].spec.dir_name()).collect();
+        assert_eq!(listed, want, "the cases with a result whose status is not converged, the roll case included");
+        let raw = quality::raw_cases(&results);
+        let statuses: Vec<aero::quality::Convergence> = raw.iter().map(|r| r.status).collect();
+        use aero::quality::Convergence as C;
+        assert_eq!(statuses, [C::Converged, C::Stalled, C::Stalled, C::Converged, C::Unfinished, C::Diverged], "the roll case is not a case of the map");
+        assert_eq!(raw.iter().map(|r| r.has_result).collect::<Vec<_>>(), [true, true, true, true, true, false]);
     }
 
     #[test]

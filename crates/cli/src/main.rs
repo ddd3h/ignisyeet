@@ -46,7 +46,7 @@ const LONG_VERSION: &str = concat!(
     display_name = "IgnisYeet",
     version,
     long_version = LONG_VERSION,
-    about = "IgnisYeet by 西濱大将 (NISHIHAMA Daisuke): STL-based rocket aerodynamics, 6-DoF trajectory and landing dispersion",
+    about = "IgnisYeet by 西濱大将 (NISHIHAMA Daisuke): a rocket simulator that estimates aerodynamics from the rocket's CAD data, flies the rocket in 6 degrees of freedom, and computes the landing dispersion",
     after_help = "Exit status: 0 success; 1 error (invalid configuration, missing input, failed step); 2 usage error; \
 3 the run finished and wrote its outputs but the results are incomplete or not usable (a flight did not land within sim.max_time, dispersion cases/samples failed or did not land, or the rocket is statically UNSTABLE: smallest static margin below 0 cal, or its static stability could not be evaluated, see `stable` (null when unknown), `static_margin_min_cal` and `stability_unknown` in summary.json; a flight looked up the aero table beyond its Mach range (above or below) or its angle-of-attack range; a flight used, at 5 % of the maximum dynamic pressure or more, table nodes that depend on CFD cases that did not converge, see `aero_quality` in summary.json; for `cfd-gci`: a quantity has neither a GCI nor, with four or more levels, a least-squares uncertainty, because a gate failed; for `cfd-uncertainty`: a Mach number has no row). The last line on stderr names the reason with its code (IY-O0nn).\n\n\
 Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke). License GPL-3.0-or-later: <https://www.gnu.org/licenses/>. This is free software; there is NO WARRANTY."

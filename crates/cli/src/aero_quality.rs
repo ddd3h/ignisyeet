@@ -379,6 +379,10 @@ mod tests {
         t.meta.provenance = with("cfd", BASE_LABEL_CFD, Some(cfd::base_check::CAUSE_MARKERS_MISSING));
         let w = base_finding(&t, false).unwrap();
         assert!(w.contains("per-marker CFx columns") && w.contains("IY-F505") && !w.contains("rans_base = \"cfd\""), "{w}");
+        // No history with the columns: the cause names IY-F506, the warning the run gave.
+        t.meta.provenance = with("cfd", BASE_LABEL_CFD, Some(cfd::base_check::CAUSE_MARKERS_ABSENT));
+        let w = base_finding(&t, false).unwrap();
+        assert!(w.contains("per-marker CFx columns") && w.contains("IY-F506") && !w.contains("IY-F505"), "{w}");
         let mut no_map = t.clone();
         no_map.meta.quality = None;
         assert_eq!(json(&no_map.quality_stats(), &no_map, "cfd")["base"]["source"], "cfd");

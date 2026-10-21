@@ -510,8 +510,48 @@ pub fn plan_resources_with(
 }
 
 /// Some RANS case has no per-marker `CFx` columns: its axial coefficient is the monitored total, base cap included.
-pub(crate) fn rans_markers_missing<'a>(mut results: impl Iterator<Item = &'a case::CaseResult>) -> bool {
-    results.any(|r| r.axial.is_some_and(|a| a.markers_missing))
+pub(crate) fn rans_markers_missing<'a>(results: impl Iterator<Item = &'a case::CaseResult>) -> bool {
+    marker_columns(results) != MarkerColumns::Present
+}
+
+/// Whether the histories of the RANS cases of a run have the per-marker `CFx` columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MarkerColumns {
+    /// Every case has them (or no case has an axial record: Euler).
+    Present,
+    /// Some cases have them and some do not (IY-F505, with IY-F506).
+    Partial,
+    /// No case has them (IY-F506).
+    Absent,
+}
+
+/// The [`MarkerColumns`] of the results of a run.
+pub(crate) fn marker_columns<'a>(results: impl Iterator<Item = &'a case::CaseResult>) -> MarkerColumns {
+    let (mut with, mut without) = (0usize, 0usize);
+    for a in results.filter_map(|r| r.axial) {
+        if a.markers_missing {
+            without += 1;
+        } else {
+            with += 1;
+        }
+    }
+    match (with, without) {
+        (_, 0) => MarkerColumns::Present,
+        (0, _) => MarkerColumns::Absent,
+        _ => MarkerColumns::Partial,
+    }
+}
+
+/// The warnings of a RANS run about the per-marker `CFx` columns: IY-F505 when some cases have them and some do not (the table
+/// takes the base from CFD for all of them), IY-F506 whenever a case has none (its axial force is the monitored total).
+pub(crate) fn marker_warnings(markers: MarkerColumns) -> Vec<String> {
+    let f505 = "[IY-F505] RANS: some cases have no per-marker CFx columns; the table takes the base from CFD for all of them";
+    let f506 = "[IY-F506] RANS: the history has no per-marker CFx(wall) column; the axial force is the monitored total, which includes the base cap";
+    match markers {
+        MarkerColumns::Present => vec![],
+        MarkerColumns::Partial => vec![f505.into(), f506.into()],
+        MarkerColumns::Absent => vec![f506.into()],
+    }
 }
 
 /// A case that has coefficients and is not converged for the nodes of the table ([`quality::case_status`]): accepted with a
@@ -527,12 +567,14 @@ pub(crate) fn table_base_from_cfd(rans_base_cfd: bool, markers_missing: bool) ->
 }
 
 /// Why the table takes the base term from CFD ([`table_base_from_cfd`]), as the base record names it: `rans_base = "cfd"`
-/// first, else a history without the per-marker columns; `None` when the base is the model's.
-pub(crate) fn base_cause(rans_base_cfd: bool, markers_missing: bool) -> Option<&'static str> {
-    if rans_base_cfd {
-        Some(base_check::CAUSE_CONFIGURED)
-    } else {
-        markers_missing.then_some(base_check::CAUSE_MARKERS_MISSING)
+/// first, else histories without the per-marker columns, named by the warning the run gives ([`marker_warnings`]: IY-F505 when
+/// only some cases lack them, IY-F506 when all do); `None` when the base is the model's.
+pub(crate) fn base_cause(rans_base_cfd: bool, markers: MarkerColumns) -> Option<&'static str> {
+    match (rans_base_cfd, markers) {
+        (true, _) => Some(base_check::CAUSE_CONFIGURED),
+        (false, MarkerColumns::Partial) => Some(base_check::CAUSE_MARKERS_MISSING),
+        (false, MarkerColumns::Absent) => Some(base_check::CAUSE_MARKERS_ABSENT),
+        (false, MarkerColumns::Present) => None,
     }
 }
 
@@ -894,8 +936,8 @@ pub fn build_table_with_progress(
     // The table takes the base term from CFD when `rans_base = "cfd"` or when any RANS case carries the base cap
     // in its axial coefficient (marker columns absent: the monitored total): the Barrowman base is then not added.
     // The choice is table-wide (all cases of a run come from one SU2 configuration, so the columns are all there or all absent).
-    let markers_missing = rans_markers_missing(results.iter().filter_map(|r| r.result.as_ref()));
-    let base_from_cfd = table_base_from_cfd(cfd.base_from_cfd(), markers_missing);
+    let markers = marker_columns(results.iter().filter_map(|r| r.result.as_ref()));
+    let base_from_cfd = table_base_from_cfd(cfd.base_from_cfd(), markers != MarkerColumns::Present);
     let base_cfd = |r: &runner::CaseOutcome| !r.spec.is_roll();
     // Roll pairs (alpha = beta = 0, +-roll_rate_hat) per Mach number.
     let roll_pairs: Vec<general::RollPair> = if cfd.roll_damping {
@@ -1002,20 +1044,14 @@ pub fn build_table_with_progress(
         report.step = serde_json::to_value(info).ok();
     }
     if cfd.model == FlowModel::Rans {
-        let cause = base_cause(cfd.base_from_cfd(), markers_missing);
+        let cause = base_cause(cfd.base_from_cfd(), markers);
         let base = base_record(&results, &report.mach_meshes, &model, geom, &work, cause, cfd.surface_is_user_shape());
-        // The record decides: the CFD base by `rans_base = "cfd"` or by a history without the per-marker columns (IY-F505).
+        // The record decides: the CFD base by `rans_base = "cfd"` or by histories without the per-marker columns (the cause names
+        // IY-F505 or IY-F506, whichever of the two warnings below the run gives).
         report.warnings.extend(base_check::cfd_base_warning(&base));
         report.base_crosscheck = Some(base);
         report.axial_breakdown = axial_breakdown(&results, &model, cfd.surface_is_user_shape());
-        if report.axial_breakdown.iter().any(|e| e.cfd_wall_ca.is_some()) && markers_missing {
-            report.warnings.push("[IY-F505] RANS: some cases have no per-marker CFx columns; the table takes the base from CFD for all of them".into());
-        }
-        if report.axial_breakdown.iter().any(|e| e.cfd_wall_ca.is_none()) {
-            report.warnings.push(
-                "[IY-F506] RANS: the history has no per-marker CFx(wall) column; the axial force is the monitored total, which includes the base cap".into(),
-            );
-        }
+        report.warnings.extend(marker_warnings(markers));
     }
     let results_raw = quality::raw_cases(&results);
     let records: (aero::quality::QualityMap, aero::quality::ComputedHull);
@@ -1274,16 +1310,55 @@ mod tests {
 
     #[test]
     fn the_cause_of_a_cfd_base_is_the_configuration_first_then_the_missing_marker_columns() {
-        for (cfd, missing) in [(false, false), (true, false), (false, true), (true, true)] {
-            let cause = base_cause(cfd, missing);
-            assert_eq!(cause.is_some(), table_base_from_cfd(cfd, missing), "{cfd} {missing}");
-            let want = match (cfd, missing) {
-                (true, _) => Some(base_check::CAUSE_CONFIGURED),
-                (false, true) => Some(base_check::CAUSE_MARKERS_MISSING),
-                (false, false) => None,
-            };
-            assert_eq!(cause, want, "{cfd} {missing}");
+        use MarkerColumns::{Absent, Partial, Present};
+        for cfd in [false, true] {
+            for markers in [Present, Partial, Absent] {
+                let cause = base_cause(cfd, markers);
+                assert_eq!(cause.is_some(), table_base_from_cfd(cfd, markers != Present), "{cfd} {markers:?}");
+                let want = match (cfd, markers) {
+                    (true, _) => Some(base_check::CAUSE_CONFIGURED),
+                    (false, Partial) => Some(base_check::CAUSE_MARKERS_MISSING),
+                    (false, Absent) => Some(base_check::CAUSE_MARKERS_ABSENT),
+                    (false, Present) => None,
+                };
+                assert_eq!(cause, want, "{cfd} {markers:?}");
+            }
         }
+    }
+
+    #[test]
+    fn the_cfd_base_warning_names_the_marker_warning_the_run_gives() {
+        use MarkerColumns::{Absent, Partial, Present};
+        let result = |missing: bool| {
+            let mut r: case::CaseResult = serde_json::from_value(serde_json::json!({
+                "input_hash": "h", "mach": 2.0, "alpha_deg": 0.0, "coeffs": {"cn": 0.0, "ca": 0.3, "mom": 0.0}, "iterations": 500,
+                "converged": true, "residual_first": -1.0, "residual_last": -8.0, "wall_seconds": 1.0
+            }))
+            .unwrap();
+            r.axial = Some(if missing {
+                case::AxialRecord { wall_cfx: None, base_cfx: None, base_in_cfx: true, markers_missing: true }
+            } else {
+                case::AxialRecord { wall_cfx: Some(0.2), base_cfx: Some(0.1), base_in_cfx: false, markers_missing: false }
+            });
+            r
+        };
+        let (with, without) = (result(false), result(true));
+        assert_eq!(marker_columns([&with, &with].into_iter()), Present);
+        assert_eq!(marker_columns([&with, &without].into_iter()), Partial);
+        assert_eq!(marker_columns([&without, &without].into_iter()), Absent);
+        assert_eq!(marker_columns(std::iter::empty()), Present, "no axial record (Euler): nothing is missing");
+        assert!(!rans_markers_missing([&with].into_iter()) && rans_markers_missing([&with, &without].into_iter()));
+        // Every history without the columns: only IY-F506 is given, and the IY-F548 of the CFD base names it (with rans_base =
+        // "model"); some without them: IY-F505 and IY-F506, and IY-F548 names IY-F505, whose remedy applies.
+        for (markers, given, named) in [(Absent, vec!["[IY-F506]"], "IY-F506"), (Partial, vec!["[IY-F505]", "[IY-F506]"], "IY-F505")] {
+            let codes: Vec<String> = marker_warnings(markers).iter().map(|w| w[..9].to_string()).collect();
+            assert_eq!(codes, given, "{markers:?}");
+            let w = base_check::cfd_base_warning(&base_check::provenance(base_cause(false, markers), vec![])).unwrap();
+            assert!(w.starts_with("[IY-F548] ") && w.contains(named) && !w.contains("rans_base = \"cfd\")"), "{markers:?}: {w}");
+            let other = if named == "IY-F505" { "IY-F506" } else { "IY-F505" };
+            assert!(!w.contains(other), "{markers:?}: {w}");
+        }
+        assert!(marker_warnings(Present).is_empty() && base_cause(false, Present).is_none());
     }
 
     #[test]

@@ -2193,7 +2193,7 @@ IY-F507
     warning[IY-F507]: the table is held at its M = <M> values above | below M = <M> (no Mach extrapolation of the CFD data)
 
 意味
-    CFD の最大（最小）マッハ数の外側では、端の値を保持する。
+    CFD の最大（最小）マッハ数の外側では、端の値を保持する。このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` に入る（境界の Mach 数は ``mach_clamped_above`` と ``mach_clamped_below``）。
 
 主な原因
     計算したマッハ数の範囲がテーブルの範囲より狭い。
@@ -2239,7 +2239,7 @@ IY-F509
     warning[IY-F509]: zero-angle asymmetry at M=<M>: <force> at alpha = beta = 0 (<x> % of CN at <a> deg = <cn>)<hint>; <fate>
 
 意味
-    迎角 0 度で、対称な機体なら 0 になる横力が出ている。
+    迎角 0 度で、対称な機体なら 0 になる横力が出ている。このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` に入る（Mach 数ごとの値は ``zero_angle``）。
 
 主な原因
     フィンの分解能不足、底面の非対称な後流、メッシュの非対称。
@@ -2331,7 +2331,7 @@ IY-F513
     warning[IY-F513]: geometry error <e> m exceeds half the wall size (<w> m)
 
 意味
-    壁面の形状誤差が wall_size の半分を超えている（失敗の閾値は max_geometry_error）。
+    壁面の形状誤差が wall_size の半分を超えている（失敗の閾値は max_geometry_error）。このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` と、``fidelity`` の ``fidelity``\ （``stl_fidelity.json`` と同じ内容）の ``warnings`` に入る。``cfd-check --mesh`` の形状の忠実度の報告には、誤差の値が出る。
 
 主な原因
     wall_size に対して形状が細かい。
@@ -2663,7 +2663,7 @@ IY-F530
     warning[IY-F530]: <k> of <total> cases ran past their stop decision because the SU2 processes could not be found among the children of the MPI launcher: <x> iterations more than decided in all
 
 意味
-    早期終了の条件を満たしたが、SU2 に終了を頼めなかった。SU2 に終わりを頼むときは、MPI の起動プログラム（``mpirun``）ではなく、SU2 のプロセスだけに知らせる。起動プログラムに知らせると、ジョブ全体が中断され、SU2 が出力ファイルを書いている途中で止められるからである。SU2 のプロセスが起動プログラムの下に見つからなかったので、SU2 は反復の上限まで走った。ケースは判断した反復の係数で扱い、リスタートファイルと壁面の出力ファイルは走りきったときのものになる。1 行目は判断した時点にすぐ出る。2 行目はケースが終わったときに出て、``done.json`` に残る。3 行目は実行の最後に出て、ケースごとの行（``case <名前>: decided at iteration <n>, ran to iteration <m>``）とともに ``cfd_report.json`` の ``warnings`` に入る。余分な反復の数が、余分な計算時間の目安である。
+    早期終了の条件を満たしたが、SU2 に終了を頼めなかった。SU2 に終わりを頼むときは、MPI の起動プログラム（``mpirun``）ではなく、SU2 のプロセスだけに知らせる。起動プログラムに知らせると、ジョブ全体が中断され、SU2 が出力ファイルを書いている途中で止められるからである。SU2 のプロセスが起動プログラムの下に見つからなかったので、SU2 は反復の上限まで走った。ケースは判断した反復の係数で扱い、リスタートファイルと壁面の出力ファイルは走りきったときのものになる。1 行目は判断した時点にすぐ出る。2 行目はケースが終わったときに出て、``done.json`` に残る。3 行目は実行の最後に出て、ケースごとの行（``case <名前>: decided at iteration <n>, ran to iteration <m>``）とともに ``cfd_report.json`` の ``warnings`` に入る。ケースごとの行は画面には出ず、``cfd_report.json`` にだけ入る。余分な反復の数が、余分な計算時間の目安である。
 
 主な原因
     SU2 の実行ファイルの名前が、設定した ``aero.cfd.su2`` のファイル名と違う（起動用のスクリプトを挟んでいる）。プロセスの一覧を読めない環境である。

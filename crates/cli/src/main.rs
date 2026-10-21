@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke)
 mod aero_quality;
 mod aero_uncertainty;
+mod calibration;
 mod config;
 mod gci;
 mod kml;
@@ -47,7 +48,7 @@ const LONG_VERSION: &str = concat!(
     version,
     long_version = LONG_VERSION,
     about = "IgnisYeet by 西濱大将 (NISHIHAMA Daisuke): a rocket simulator that estimates aerodynamics from the rocket's CAD data, flies the rocket in 6 degrees of freedom, and computes the landing dispersion",
-    after_help = "Exit status: 0 success; 1 error (invalid configuration, missing input, failed step); 2 usage error; \
+    after_help = "Opt-in calibration: --set aero.calibration=FILE for sim and dispersion. Fitted to a reference, not a validation; the table file stays raw.\n\nExit status: 0 success; 1 error (invalid configuration, missing input, failed step); 2 usage error; \
 3 the run finished and wrote its outputs but the results are incomplete or not usable (a flight did not land within sim.max_time, dispersion cases/samples failed or did not land, or the rocket is statically UNSTABLE: smallest static margin below 0 cal, or its static stability could not be evaluated, see `stable` (null when unknown), `static_margin_min_cal` and `stability_unknown` in summary.json; a flight looked up the aero table beyond its Mach range (above or below) or its angle-of-attack range; a flight used, at 5 % of the maximum dynamic pressure or more, table nodes that depend on CFD cases that did not converge, see `aero_quality` in summary.json; for `cfd-gci`: a quantity has neither a GCI nor, with four or more levels, a least-squares uncertainty, because a gate failed; for `cfd-uncertainty`: a Mach number has no row). The last line on stderr names the reason with its code (IY-O0nn).\n\n\
 Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke). License GPL-3.0-or-later: <https://www.gnu.org/licenses/>. This is free software; there is NO WARRANTY."
 )]
@@ -151,7 +152,7 @@ enum Cmd {
 /// Command-line changes of the configuration file.
 #[derive(clap::Args, Clone, Default)]
 struct ConfigArgs {
-    /// Change a configuration key for this run, e.g. --set wind.profile_mean_speed=15.6 or --set dispersion.mode=monte_carlo.
+    /// Change a configuration key for this run, e.g. --set aero.calibration=FILE, --set wind.profile_mean_speed=15.6 or --set dispersion.mode=monte_carlo.
     /// KEY is the dotted TOML key path, VALUE a TOML value; a bare word that is not a TOML value is taken as a string (quote it, '"..."', when it would read as a number or boolean).
     /// Repeatable; applied before the configuration is checked (unknown keys and bad values are errors as in the file) and part of the config hash.
     /// Relative paths in values are resolved from the config file's directory.
@@ -1151,6 +1152,7 @@ fn aero_inputs(cfg: &Config) -> Result<serde_json::Value> {
     let mut v = serde_json::to_value(&cfg.aero)?;
     if let Some(o) = v.as_object_mut() {
         o.remove("table");
+        o.remove("calibration");
         if cfg.aero.method != config::AeroMethod::Panel {
             o.remove("panel");
         }
@@ -1325,6 +1327,7 @@ fn run_hash(cfg: &Config, kind: RunKind) -> String {
     if cfg.aero.method == config::AeroMethod::Cfd && cfg.aero.cfd.surface == cfd::SurfaceKind::Step {
         files.push(cfg.cfd_options().step_file);
     }
+    files.extend(cfg.aero.calibration.as_deref().map(|p| cfg.resolve(p)));
     files.extend(cfg.wind.profile.as_deref().map(|p| cfg.resolve(p)));
     if kind == RunKind::MonteCarlo && cfg.dispersion.monte_carlo.aero_uncertainty == sim::AeroUncertaintyMode::Table {
         files.push(aero_uncertainty::path(cfg));
@@ -1450,6 +1453,13 @@ fn aero_table_for(cfg: &Config, force: bool, sub: Sub) -> Result<AeroTable> {
     }
     // Lookups made while building the table (panel, CFD, the drag file) are not flight lookups.
     t.reset_out_of_range_stats();
+    if sub == Sub::Aero {
+        if let Some(path) = &cfg.aero.calibration {
+            println!("calibration: {} (not applied to the table file)", path.display());
+        }
+    } else {
+        calibration::apply(cfg, &mut t)?;
+    }
     Ok(t)
 }
 
@@ -2162,11 +2172,13 @@ fn run_sim(cfg: &Config, descent: Option<Descent>) -> Result<Option<String>> {
     warnings.extend(grid_warnings(cfg));
     warnings.extend(flight_warnings(cfg, s));
     warnings.extend(range_warnings(&range, &p.table));
+    warnings.extend(calibration::warnings(&p.table));
     let found = aero_quality::findings(&quality, &p.table);
     warnings.extend(found.warnings);
     warnings.extend(aero_quality::base_finding(&p.table, configured_cfd_base(cfg)));
     let angle = range_reason(&range, &p.table).or(found.not_usable);
     let mut json = summary_json(cfg, s, &warnings)?;
+    calibration::record(cfg, &p.table, &mut json);
     json["aero_table_range"] = aero_range_json(&range);
     json["aero_quality"] = aero_quality::json(&quality, &p.table, &method_name(cfg));
     if simu.wind.model == sim::WindModel::Profile {
@@ -2690,6 +2702,7 @@ fn run_dispersion(cfg: &Config) -> Result<Option<String>> {
     let range = p.table.out_of_range_stats();
     let quality = p.table.quality_stats();
     warnings.extend(range_warnings(&range, &p.table));
+    warnings.extend(calibration::warnings(&p.table));
     let found = aero_quality::findings(&quality, &p.table);
     warnings.extend(found.warnings);
     warnings.extend(aero_quality::base_finding(&p.table, configured_cfd_base(cfg)));
@@ -2699,6 +2712,7 @@ fn run_dispersion(cfg: &Config) -> Result<Option<String>> {
     let path = out_path(cfg, "dispersion.csv")?;
     write_wind_grid_csv(&path, &results, &errors)?;
     let mut meta = serde_json::json!({ "config_hash": run_hash(cfg, RunKind::WindGrid), "flight_config_hash": run_hash(cfg, RunKind::Flight), "cases": results.len(), "failed": failed, "errored": errored, "warnings": stored_warnings(cfg, &warnings), "aero_table_range": aero_range_json(&range), "aero_quality": aero_quality::json(&quality, &p.table, &method_name(cfg)), "aero_uncertainty": aero_uncertainty::json_wind_grid() });
+    calibration::record(cfg, &p.table, &mut meta);
     meta.as_object_mut().unwrap().extend(stability_json(nominal.as_ref()).as_object().unwrap().clone());
     meta.as_object_mut().unwrap().extend(instability_json(&instab).as_object().unwrap().clone());
     meta.as_object_mut().unwrap().extend(wind_json(&base.wind));
@@ -2863,6 +2877,7 @@ fn run_monte_carlo(
     }
     warnings.extend(wind_scale_warning(cfg, "Monte Carlo sample", r.rows.iter().filter_map(|row| row.result.as_ref().ok())));
     warnings.extend(aero_sigma_warnings(cfg, &p.table));
+    warnings.extend(calibration::scalar_warning(cfg, &p.table));
     if let Some(l) = unc {
         warnings.extend(aero_uncertainty::warnings(cfg, l, p.table.meta.length));
     }
@@ -2891,6 +2906,7 @@ fn run_monte_carlo(
     let range = p.table.out_of_range_stats();
     let quality = p.table.quality_stats();
     warnings.extend(range_warnings(&range, &p.table));
+    warnings.extend(calibration::warnings(&p.table));
     let found = aero_quality::findings(&quality, &p.table);
     warnings.extend(found.warnings);
     warnings.extend(aero_quality::base_finding(&p.table, configured_cfd_base(cfg)));
@@ -2903,6 +2919,7 @@ fn run_monte_carlo(
     // Lets the plots check that this run belongs to the same flight configuration as summary.json.
     json["flight_config_hash"] = run_hash(cfg, RunKind::Flight).into();
     json["warnings"] = stored_warnings(cfg, &warnings);
+    calibration::record(cfg, &p.table, &mut json);
     json["aero_table_range"] = aero_range_json(&range);
     json["aero_quality"] = aero_quality::json(&quality, &p.table, &method_name(cfg));
     json["aero_uncertainty"] = aero_uncertainty::json(cfg, unc, &p.table.meta.source_hash);
@@ -4130,6 +4147,7 @@ mod tests {
     fn aero_force_flag_has_help() {
         use clap::CommandFactory;
         let mut cmd = Cli::command();
+        assert!(cmd.render_long_help().to_string().contains("aero.calibration=FILE"));
         let aero = cmd.find_subcommand_mut("aero").unwrap();
         let force = aero.get_arguments().find(|a| a.get_id() == "force").unwrap();
         assert!(force.get_help().is_some_and(|h| h.to_string().starts_with("Rebuild the table")));
@@ -4803,6 +4821,41 @@ mod tests {
         let t0 = std::time::Instant::now();
         let r = simulation(cfg, p).unwrap().run(descent, false).unwrap();
         (r, t0.elapsed())
+    }
+
+    #[test]
+    fn calibration_consumers_use_overlay_without_changing_cached_table() {
+        let (mut cfg, td) = sample_config("calibration_consumers");
+        let raw = aero_table(&cfg, false).unwrap();
+        let hash = source_hash(&cfg).unwrap();
+        let run = run_hash(&cfg, RunKind::Flight);
+        let csv = std::fs::read(td.join("aero_table.csv")).unwrap();
+        let file = td.join("calibration.csv");
+        std::fs::write(&file, "# scope: test rocket\nmach,cn_factor,ca_factor,xcp_shift,source\n0.5,1.1,1.2,0,test\n1.5,1.1,1.2,0,test\n").unwrap();
+        cfg.aero.calibration = Some(file.clone());
+        assert_eq!(source_hash(&cfg).unwrap(), hash);
+        assert_ne!(run_hash(&cfg, RunKind::Flight), run);
+        let calibrated = aero_table(&cfg, false).unwrap();
+        assert_eq!(calibrated.probe(1.0, 0.1).cn, raw.probe(1.0, 0.1).cn * 1.1);
+        assert_eq!(std::fs::read(td.join("aero_table.csv")).unwrap(), csv);
+        assert!(aero_table_for(&cfg, false, Sub::Aero).unwrap().calibration().is_none());
+        cfg.sim.max_time = 2.0;
+        run_sim(&cfg, None).unwrap();
+        let summary: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(td.join("summary.json")).unwrap()).unwrap();
+        assert_eq!(summary["aero_calibration"]["scope"], "test rocket");
+        assert!(summary["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("IY-O564")));
+        cfg.dispersion.mode = sim::DispersionMode::MonteCarlo;
+        cfg.dispersion.monte_carlo.samples = 2;
+        run_dispersion(&cfg).unwrap();
+        let summary: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(td.join("dispersion_summary.json")).unwrap()).unwrap();
+        assert!(summary["aero_calibration"]["lookups_below"].as_u64().unwrap() > 0);
+        assert!(summary["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("IY-O565")));
+        std::fs::write(&file, "mach,cn_factor,ca_factor,xcp_shift,source\n0.5,1.2,1.2,0,test\n").unwrap();
+        assert_ne!(run_hash(&cfg, RunKind::Flight), run);
+        cfg.aero.calibration = None;
+        run_sim(&cfg, None).unwrap();
+        let summary: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(td.join("summary.json")).unwrap()).unwrap();
+        assert!(summary.get("aero_calibration").is_none());
     }
 
     #[test]

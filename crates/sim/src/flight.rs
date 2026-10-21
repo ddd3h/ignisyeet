@@ -3107,6 +3107,44 @@ mod tests {
     }
 
     #[test]
+    fn calibration_flights_match_materialized_families_and_dispersion_multiplies_on_top() {
+        let raw = axisymmetric_table();
+        let (_, motor) = sample_parts();
+        for (cn, ca) in [(1.1, 1.0), (1.0, 1.2)] {
+            let mut overlay = raw.clone();
+            overlay
+                .set_calibration(
+                    aero::calibration::Calibration::parse(&format!("mach,cn_factor,ca_factor,xcp_shift,source\n0,{cn},{ca},0,test\n"), "c").unwrap(),
+                )
+                .unwrap();
+            let scaled = AeroTable::from_fn(raw.meta.clone(), |m, a| {
+                let mut c = raw.probe(m, a.to_radians());
+                c.cn *= cn;
+                c.cna *= cn;
+                c.damp = c.damp.map(|v| v * cn);
+                c.ca_on *= ca;
+                c.ca_off *= ca;
+                c
+            });
+            let mut a = sample_sim(&overlay, &motor, 0.0);
+            let b = sample_sim(&scaled, &motor, 0.0);
+            let (x, y) = (a.run(Descent::Parachute, false).unwrap().summary, b.run(Descent::Parachute, false).unwrap().summary);
+            assert!((x.apogee - y.apogee).abs() < 1e-9, "{} vs {}", x.apogee, y.apogee);
+            assert!((x.landing_distance - y.landing_distance).abs() < 1e-9);
+            a.aero_scale = AeroScale { cn: 1.2, ca: 0.8, ..Default::default() };
+            let c = a.lookup(1.0, 0.1, 100.0);
+            let r = raw.probe(1.0, 0.1);
+            assert!((c.cn - r.cn * cn * 1.2).abs() < 1e-14);
+            assert!((c.ca_off - r.ca_off * ca * 0.8).abs() < 1e-14);
+            let u = profile();
+            a.aero_unc = Some(MachUncertainty { sigma: &u, draw: AeroDraw { cn: 1.0, ca: 1.0, xcp: 0.0 } });
+            let d = a.lookup(1.0, 0.1, 100.0);
+            assert!((d.cn - c.cn * 1.2).abs() < 1e-14);
+            assert!((d.ca_off - c.ca_off * 1.3).abs() < 1e-14);
+        }
+    }
+
+    #[test]
     fn the_factor_of_a_mach_dependent_sigma_follows_the_table_at_the_mach_number_and_keeps_the_floor() {
         let u = profile();
         let m = MachUncertainty { sigma: &u, draw: AeroDraw { cn: -1.5, ca: 2.0, xcp: -1.0 } };

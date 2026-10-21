@@ -683,6 +683,51 @@ fn aero_section(cfg: &Config, a: Option<&Value>, dir: &Path) -> Result<String> {
         rows.extend(provenance_rows(a));
     }
     let mut o = kv(&rows);
+    if let Some(file) = &cfg.aero.calibration {
+        let path = cfg.aero.table.as_deref().map(|p| cfg.resolve(p)).unwrap_or_else(|| dir.join("aero_table.csv"));
+        let mut table = aero::AeroTable::load(&path)?;
+        crate::calibration::apply(cfg, &mut table)?;
+        let cal = table.calibration().unwrap();
+        let (lo, hi) = cal.mach_range();
+        let count = ["dispersion_summary.json", "dispersion_meta.json", "summary.json"]
+            .iter()
+            .find_map(|name| {
+                let sum = read_json(dir, name).ok()??;
+                let c = sum.get("aero_calibration")?;
+                (c.get("hash")?.as_str()? == cal.hash_hex())
+                    .then(|| c.get("lookups_below").and_then(Value::as_u64).unwrap_or(0) + c.get("lookups_above").and_then(Value::as_u64).unwrap_or(0))
+            })
+            .unwrap_or(0);
+        let notice = format!(
+            "校正した空力: {}, {}, {} 行, Mach {}–{}, 範囲外の参照 {} 回。参照への適合であり、妥当性確認 (validation) ではありません。",
+            file.display(),
+            cal.scope(),
+            cal.rows().len(),
+            lo,
+            hi,
+            count
+        );
+        o += &format!("<div class=\"note\">{}</div>", esc(&notice));
+        for (i, &m) in mach.iter().enumerate() {
+            if table.kind() == aero::table::TableKind::Axisymmetric {
+                let c = table.probe(m, 0.0);
+                cd_on[i] = c.ca_on;
+                cd_off[i] = c.ca_off;
+                cna[i] = c.cna;
+                xcp[i] = c.xcp;
+            } else {
+                let zero = table.probe6(m, 0.0, 0.0);
+                let da = 0.5_f64.to_radians();
+                let (p, n) = (table.probe6(m, da, 0.0), table.probe6(m, -da, 0.0));
+                let dz = p.cz - n.cz;
+                cd_on[i] = -zero.cx_on;
+                cd_off[i] = -zero.cx_off;
+                cna[i] = -dz / (2.0 * da);
+                xcp[i] = if dz != 0.0 { table.meta.ref_diameter * (p.cm - n.cm) / dz } else { f64::NAN };
+            }
+        }
+        source = "coefficient table with calibration";
+    }
     if let Some(a) = a {
         o += &quality_map(a);
     }
@@ -1779,6 +1824,31 @@ mod tests {
     }
 
     use crate::test_tmp::TempDir;
+
+    #[test]
+    fn calibration_report_box_and_curves_use_the_overlay() {
+        let dir = TempDir::new("calibration_report");
+        let mut cfg = sample_cfg();
+        cfg.aero.calibration = Some(dir.join("c.csv"));
+        std::fs::write(dir.join("c.csv"), "# scope: reference <A>\nmach,cn_factor,ca_factor,xcp_shift,source\n0,1.1,1.2,0,test\n").unwrap();
+        let table = aero::AeroTable::from_fn(
+            aero::table::TableMeta { length: 1.0, ref_area: 0.01, ref_diameter: 0.1, machs: vec![0.0, 1.0], alphas_deg: vec![0.0, 10.0], ..Default::default() },
+            |_, _| aero::AeroCoeffs { ca_on: 0.4, ca_off: 0.5, cna: 2.0, xcp: 0.6, ..Default::default() },
+        );
+        table.save(&dir.join("aero_table.csv")).unwrap();
+        let mut calibrated = table.clone();
+        crate::calibration::apply(&cfg, &mut calibrated).unwrap();
+        calibrated.lookup(2.0, 0.0);
+        let mut sum = serde_json::json!({});
+        crate::calibration::record(&cfg, &calibrated, &mut sum);
+        std::fs::write(dir.join("summary.json"), sum.to_string()).unwrap();
+        let meta = serde_json::to_value(&table.meta).unwrap();
+        let html = aero_section(&cfg, Some(&meta), &dir).unwrap();
+        assert!(html.contains("校正した空力:") && html.contains("reference &lt;A&gt;") && html.contains("範囲外の参照 1 回"));
+        assert!(html.contains("validation"));
+        cfg.aero.calibration = None;
+        assert!(!aero_section(&cfg, Some(&meta), &dir).unwrap().contains("校正した空力:"));
+    }
 
     fn sample_cfg() -> Config {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");

@@ -44,7 +44,7 @@ Limits and assumptions of the models are listed in the [limitations](https://www
 
 ## What is new in 0.5.0
 
-- **RANS defaults**: RANS cases are solved with the Venkatakrishnan limiter in non-dimensional variables (`aero.cfd.limiter`, `aero.cfd.nondimensional`); write `limiter = "van_albada_edge"` and `nondimensional = false` for the limiter and units of 0.4.0 (the meshes still differ: RANS now meshes each Mach number on its own). Every cached coefficient table is rebuilt.
+- **RANS defaults**: RANS cases are solved with the Venkatakrishnan limiter in non-dimensional variables by default; `aero.cfd.limiter` and `aero.cfd.nondimensional` choose others. RANS meshes each Mach number on its own.
 - **Geometry terms**: the fin-tip edges of RANS meshes of a CAD model are refined (`aero.cfd.tip_refinement = false` turns it off), and the fin trailing-edge base drag uses the width of the trailing-edge face (`rocket.fin_override.te_thickness`).
 - **Convergence and provenance**: every CFD case is classified (converged, unfinished, stalled, limit cycle, diverged, unknown), the table records where each of its nodes comes from, and `sim` and `dispersion` exit with status 3 when the flight relies on nodes of unconverged cases where the aerodynamics matter (at 5 % of the maximum dynamic pressure or more).
 - **Numerical uncertainty**: `cfd-gci` (grid convergence index with applicability gates, least-squares uncertainty) and `cfd-uncertainty`, whose table `dispersion.monte_carlo.aero_uncertainty = "table"` reads.

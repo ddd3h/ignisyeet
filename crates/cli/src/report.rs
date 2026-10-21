@@ -772,14 +772,15 @@ fn provenance_rows(a: &Value) -> Vec<(&'static str, String)> {
                 rows.push(("CFD meshes by Mach number", t(per_mach.join(", "))));
             }
             // The fin-tip edge refinement of each RANS mesh: applied with the edge size, not applied with the reason (a fallback
-            // to the mesh without it, IY-F516, or a shape it does not apply to), or not requested (no record).
+            // to the mesh without it, IY-F516, or a shape it does not apply to), or not recorded (no record: the configuration
+            // did not ask for it, or the table was written without the record).
             let entries = m.get("per_mach").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
             if get_str(c, "model") == Some("rans") || entries.iter().any(|e| e.get("tip_refinement").is_some()) {
                 let tips: Vec<String> = entries
                     .iter()
                     .filter_map(|e| {
                         let what = match e.get("tip_refinement") {
-                            None => "not requested".to_string(),
+                            None => "not recorded".to_string(),
                             Some(r) => {
                                 let reason = get_str(r, "reason").map_or(String::new(), |why| format!(": {why}"));
                                 match get_str(r, "status") {
@@ -2131,7 +2132,8 @@ mod tests {
         std::fs::write(d.join("aero_table.json"), side("cfd", "CFD base: unqualified cross-check")).unwrap();
         let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
         assert!(r.html.contains("<span class=\"bad\">CFD base: unqualified cross-check</span>"));
-        // A RANS table of a shape the refinement does not apply to, and one whose configuration did not ask for it.
+        // A RANS table of a shape the refinement does not apply to, and one without a record (the configuration did not ask for
+        // it, or the sidecar was written before the record existed): "not recorded".
         let other = |tip: &str| {
             side("model", "model base (default)")
                 .replace(r#""tip_refinement":{"status":"applied","size":0.00014},"#, tip)
@@ -2139,10 +2141,10 @@ mod tests {
         };
         std::fs::write(d.join("aero_table.json"), other(r#""tip_refinement":{"status":"not_applicable","reason":"the rocket has no fins"},"#)).unwrap();
         let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
-        assert!(r.html.contains("Mach 1 not applied (not applicable): the rocket has no fins; Mach 2 not requested"), "{}", r.html);
+        assert!(r.html.contains("Mach 1 not applied (not applicable): the rocket has no fins; Mach 2 not recorded"), "{}", r.html);
         std::fs::write(d.join("aero_table.json"), other("")).unwrap();
         let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
-        assert!(r.html.contains("Mach 1 not requested; Mach 2 not requested"), "{}", r.html);
+        assert!(r.html.contains("Mach 1 not recorded; Mach 2 not recorded"), "{}", r.html);
     }
 
     #[test]

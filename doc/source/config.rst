@@ -485,6 +485,11 @@ CAD モデルから検出したフィンの寸法を上書きする。書いた�
        ``aero.method``
           文字列、``"barrowman"``
      - 空力係数の求め方。``"barrowman"`` は CAD モデルから抽出した形状に対する部品積み上げ法、``"panel"`` はパネル法、``"cfd"`` は SU2 による CFD、``"table"`` は外部の係数表の読み込みである。
+   * - .. _cfg-aero-calibration:
+
+       ``aero.calibration``
+          パス、未指定
+     - 自分の機体の参照に適合させた校正 CSV。設定ファイルからの相対パスで指定する。未指定なら校正しない。手法によらず使え、係数表のファイルには適用しない（:ref:`sec-aero-calibration`）。
    * - .. _cfg-aero-table:
 
        ``aero.table``

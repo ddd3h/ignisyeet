@@ -1067,3 +1067,163 @@ IY-A502
 
 関連
     :ref:`sec-aero-quality`
+
+.. _IY-A067:
+
+IY-A067
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A067]: cannot read the aero calibration file <path>
+
+意味
+    校正ファイルを読み書きできない。
+
+対処
+    ファイルのパスと権限を確認する。
+
+関連
+    :ref:`sec-aero-calibration`
+
+.. _IY-A068:
+
+IY-A068
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A068]: <path>: the header lacks required columns
+
+意味
+    校正 CSV の必須列がない。
+
+対処
+    mach, cn_factor, ca_factor, xcp_shift, source の列名を確認する。
+
+関連
+    :ref:`sec-aero-calibration`
+
+.. _IY-A069:
+
+IY-A069
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A069]: <path> line <n>: malformed calibration row
+
+意味
+    校正 CSV の行の形、または数値が不正である。
+
+対処
+    示された行の列数、引用符、数値を確認する。
+
+関連
+    :ref:`sec-aero-calibration`
+
+.. _IY-A070:
+
+IY-A070
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A070]: <path> line <n>: <column> is not a finite number
+
+意味
+    校正の値が有限でない。
+
+対処
+    示された行と列の NaN や無限大を有限の値に直す。
+
+関連
+    :ref:`sec-aero-calibration`
+
+.. _IY-A071:
+
+IY-A071
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A071]: <path> line <n>: <factor> must be in <lo>..=<hi>
+
+意味
+    校正の倍率が妥当な範囲にない。
+
+対処
+    cn_factor は 0.5〜2、ca_factor は 0.5〜3 の範囲とする。
+
+関連
+    :ref:`sec-aero-calibration`
+
+.. _IY-A072:
+
+IY-A072
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A072]: <path> line <n>: mach must increase strictly and be nonnegative
+
+意味
+    校正の Mach 数が負、重複、または降順である。
+
+対処
+    Mach 数を 0 以上で狭義単調増加にする。
+
+関連
+    :ref:`sec-aero-calibration`
+
+.. _IY-A073:
+
+IY-A073
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A073]: <path> has no rows
+
+意味
+    校正のデータ行がない。
+
+対処
+    ヘッダーと少なくとも 1 行のデータを用意する。
+
+関連
+    :ref:`sec-aero-calibration`
+
+.. _IY-A074:
+
+IY-A074
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A074]: calibration row <n>: |xcp_shift| must be less than 0.1 * body length
+
+意味
+    圧力中心の校正の移動量が機体に対して大きすぎる。
+
+対処
+    示された行の xcp_shift の絶対値を全長の 0.1 倍未満とする。全長が不明ならゼロ以外の移動は使えない。
+
+関連
+    :ref:`sec-aero-calibration`

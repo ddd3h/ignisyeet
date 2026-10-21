@@ -253,6 +253,11 @@ RANS で解く
 ``unconverged`` が出たら、実行の最後の警告 ``warning[IY-F508]`` と ``warning[IY-F528]``、``cfd_cases.csv`` の ``rans_verdict``、``residual_drop``、``convergence``、``worst_equation`` を読む。
 係数表に使う前に、RANS の検証の範囲を確かめる（:ref:`page-vv-rans-verification`）。
 
+この表は RANS の手順と費用を示す作例で、飛翔計算には使えない。
+停滞した 3 ケースに依存する節点が、:math:`M=1.2` を除くすべての Mach 数の、迎角 0° から数度の範囲にある。上昇する飛翔は小さい迎角でこの節点を通るので、避けられない。
+この表を ``aero.method = "table"`` で読み込んでサンプルの飛翔を計算すると、``sim`` は結果のファイルを書いたあと :ref:`IY-O034` で終わる（終了ステータス 3、結果は使えない）。
+飛翔に使うには、停滞したケースを収束させて表を作り直す（反復数やメッシュを見直す。対処は :ref:`IY-O034` にある）。依存の及ぶ範囲は :ref:`sec-aero-quality` にある。
+
 .. _sec-cfd-size-series:
 
 格子の系列を作る

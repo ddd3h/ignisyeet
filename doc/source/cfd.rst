@@ -161,7 +161,7 @@ CFD の :math:`x` は後ろ向きなので、機体軸の正のロール角速�
 
    p=\frac{2V}{d}\,\hat p,\qquad V=M\,a
 
-で決める。:math:`a` は基準高度（``aero.reference_altitude``）の音速、:math:`\hat p` は ``roll_rate_hat``\ （既定 0.01）である。
+で決める。:math:`a` は射点の標高（``launch.altitude``）の大気の音速、:math:`\hat p` は ``roll_rate_hat``\ （既定 0.01）である。
 Mach 数ごとに :math:`V` を決めるので、:math:`C_{lp}=\partial C_l/\partial\hat p` は飛翔計算の正規化（:eq:`eq-cl-total`）と同じ意味を持つ。
 ロール減衰は回転座標系の Euler の解で、粘性の寄与（フィンの摩擦）は含まない。RANS では解かない。
 
@@ -516,7 +516,7 @@ STL と CAD のモデルのフィンの縁の面も、``fin_size`` を細かく�
 
 RANS のメッシュは、壁面（``wall`` と ``base``）の近くをプリズムの層で、その外側を四面体で埋める。``yplus`` が壁のすぐ上の層の高さを決める。
 最初の層の高さ :math:`h_1` は、ノーズ先端から全長の 5 % の位置で壁面の :math:`y^+` が ``yplus`` になるように、平板の乱流の摩擦の式から決める。
-そのメッシュで解く Mach 数 :math:`M` と基準高度の大気で :math:`U=Ma`、:math:`x=0.05L` として
+そのメッシュで解く Mach 数 :math:`M` と射点の標高（``launch.altitude``）の大気で :math:`U=Ma`、:math:`x=0.05L` として
 
 .. math::
    :label: eq-cfd-first-height

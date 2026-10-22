@@ -44,6 +44,8 @@ Limits and assumptions of the models are listed in the [limitations](https://www
 
 ## What is new in 0.5.0
 
+- Opt-in aerodynamic calibration to a user’s own reference: fitted to the reference, not validated.
+
 - **RANS defaults**: RANS cases are solved with the Venkatakrishnan limiter in non-dimensional variables by default; `aero.cfd.limiter` and `aero.cfd.nondimensional` choose others. RANS meshes each Mach number on its own.
 - **Geometry terms**: the fin-tip edges of RANS meshes of a CAD model are refined (`aero.cfd.tip_refinement = false` turns it off), and the fin trailing-edge base drag uses the width of the trailing-edge face (`rocket.fin_override.te_thickness`).
 - **Convergence and provenance**: every CFD case is classified (converged, unfinished, stalled, limit cycle, diverged, unknown), the table records where each of its nodes comes from, and `sim` and `dispersion` exit with status 3 when the flight relies on nodes of unconverged cases where the aerodynamics matter (at 5 % of the maximum dynamic pressure or more).

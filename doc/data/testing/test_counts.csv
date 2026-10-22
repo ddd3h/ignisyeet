@@ -1,8 +1,8 @@
-# Number of test functions per crate of IgnisYeet 0.5.0 (branch v050/6a-final-code). Obtained with `cargo test --release --workspace -- --list` and `-- --list --ignored`; the two guard tests of testutil/tmp.rs, which are compiled into nine test binaries (18 listed entries), are not counted, nor are doc-tests. default: run by `cargo test --release`; ignored: run only with `-- --ignored` (external tools or timing). cli includes the 27 tests of crates/cli/tests, cfd the 37 tests of crates/cfd/tests. The same rule gives 576 default and 18 ignored for release/v0.4.0.
+# Number of test functions per crate of IgnisYeet 0.5.0 (branch v050/7-calibration). Obtained with `cargo test --release --workspace -- --list` and `-- --list --ignored`; the two guard tests of testutil/tmp.rs, which are compiled into nine test binaries (18 listed entries), are not counted, nor are doc-tests. default: run by `cargo test --release`; ignored: run only with `-- --ignored` (external tools or timing). cli includes the 27 tests of crates/cli/tests, cfd the 37 tests of crates/cfd/tests. The same rule gives 576 default and 18 ignored for release/v0.4.0.
 crate,default,ignored
-aero,90,0
+aero,95,0
 geom,27,0
 panel,35,1
-sim,151,0
+sim,152,0
 cfd,420,24
-cli,261,1
+cli,266,1

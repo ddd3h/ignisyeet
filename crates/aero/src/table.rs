@@ -71,6 +71,8 @@ struct RangeCounters {
     mach_below: AtomicU64,
     mach_above: AtomicU64,
     angle_beyond: AtomicU64,
+    calibration_below: AtomicU64,
+    calibration_above: AtomicU64,
     /// Largest requested Mach and |alpha| [deg] as non-negative f64 bit patterns (monotone in the bits).
     max_mach: AtomicU64,
     max_abs_alpha_deg: AtomicU64,
@@ -614,6 +616,7 @@ pub struct AeroTable {
     lag_columns: bool,
     /// Why the quality map of the sidecar was dropped when the table was loaded.
     quality_dropped: Option<String>,
+    calibration: Option<crate::calibration::Calibration>,
 }
 
 /// Unit vector of the vehicle velocity relative to the air in body axes for alpha and beta \[rad\]:
@@ -698,6 +701,24 @@ fn grid(lo: f64, hi: f64, step: f64) -> Vec<f64> {
 }
 
 impl AeroTable {
+    /// Attach an overlay without changing the persisted coefficients or their cache key.
+    pub fn set_calibration(&mut self, calibration: crate::calibration::Calibration) -> Result<()> {
+        calibration.validate_length(self.meta.length)?;
+        self.calibration = Some(calibration);
+        self.counters.calibration_below.store(0, Ordering::Relaxed);
+        self.counters.calibration_above.store(0, Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub fn calibration(&self) -> Option<&crate::calibration::Calibration> {
+        self.calibration.as_ref()
+    }
+
+    /// Below/above calibrated Mach range, excluding probes; shared across clones.
+    pub fn calibration_range_counts(&self) -> (u64, u64) {
+        (self.counters.calibration_below.load(Ordering::Relaxed), self.counters.calibration_above.load(Ordering::Relaxed))
+    }
+
     pub fn build(model: &AeroModel, source_hash: String, extrapolation: Extrapolation) -> Self {
         Self::build_with_progress(model, source_hash, extrapolation, &|_, _| {})
     }
@@ -737,7 +758,7 @@ impl AeroTable {
             fin_count: Some(g.fins.as_ref().map_or(0, |f| f.count)),
             ..Default::default()
         };
-        Self { meta, data: TableData::Axisymmetric(data), counters: Default::default(), lag_columns: true, quality_dropped: None }
+        Self { meta, data: TableData::Axisymmetric(data), counters: Default::default(), lag_columns: true, quality_dropped: None, calibration: None }
     }
 
     /// Axisymmetric table from an arbitrary function of (Mach, alpha \[deg\]); used for tests and custom data.
@@ -752,7 +773,7 @@ impl AeroTable {
             }
         }
         let meta = TableMeta { kind: TableKind::Axisymmetric, format_version: FORMAT_VERSION, ..meta };
-        Self { meta, data: TableData::Axisymmetric(data), counters: Default::default(), lag_columns: true, quality_dropped: None }
+        Self { meta, data: TableData::Axisymmetric(data), counters: Default::default(), lag_columns: true, quality_dropped: None, calibration: None }
     }
 
     /// General table from a function of (Mach, alpha \[deg\], beta \[deg\]) on `meta`'s grid.
@@ -766,7 +787,7 @@ impl AeroTable {
             }
         }
         let meta = TableMeta { kind: TableKind::General, format_version: FORMAT_VERSION, ..meta };
-        Self { meta, data: TableData::General(data), counters: Default::default(), lag_columns: true, quality_dropped: None }
+        Self { meta, data: TableData::General(data), counters: Default::default(), lag_columns: true, quality_dropped: None, calibration: None }
     }
 
     pub fn kind(&self) -> TableKind {
@@ -779,6 +800,8 @@ impl AeroTable {
         if self.meta.kind == TableKind::General {
             return self.clone();
         }
+        let mut raw = self.clone();
+        raw.calibration = None;
         let meta = TableMeta { alphas_deg, betas_deg, quality: None, ..self.meta.clone() };
         let (d, cant, roll) = (self.meta.ref_diameter, self.meta.fin_cant_ref_deg.to_radians(), self.meta.fin_roll_deg.to_radians());
         // Every node takes the quality of the axisymmetric stencil at its total angle: the doubtful-most node.
@@ -804,8 +827,9 @@ impl AeroTable {
             let [u, v, w] = airspeed_direction(ar, br);
             let total = v.hypot(w).atan2(u);
             let eff = total.min(std::f64::consts::PI - total);
-            expand_axisymmetric(&self.cl4_for_fins(self.lookup_rec(m, eff, Rec::No)), ar, br, d, cant, roll)
+            expand_axisymmetric(&raw.cl4_for_fins(raw.lookup_rec(m, eff, Rec::No)), ar, br, d, cant, roll)
         });
+        g.calibration = self.calibration.clone();
         g.lag_columns = self.lag_columns;
         g.meta.quality = quality;
         g
@@ -1004,7 +1028,7 @@ impl AeroTable {
         }
         // The lag columns are there from version 3 (axisymmetric) / the 18-column general set on.
         let lag_columns = header.len() >= widths[1];
-        Ok(Self { meta, data, counters: Default::default(), lag_columns, quality_dropped })
+        Ok(Self { meta, data, counters: Default::default(), lag_columns, quality_dropped, calibration: None })
     }
 
     /// False for a table loaded from a file without the lag and Magnus columns (an older column
@@ -1117,7 +1141,7 @@ impl AeroTable {
     /// Resets the out-of-range lookup statistics and the quality statistics ([`quality_stats`](Self::quality_stats)).
     pub fn reset_out_of_range_stats(&self) {
         let c = &self.counters;
-        for a in [&c.mach_below, &c.mach_above, &c.angle_beyond, &c.max_mach, &c.max_abs_alpha_deg] {
+        for a in [&c.mach_below, &c.mach_above, &c.angle_beyond, &c.max_mach, &c.max_abs_alpha_deg, &c.calibration_below, &c.calibration_above] {
             a.store(0, Ordering::Relaxed);
         }
         for sh in &c.shards {
@@ -1232,6 +1256,14 @@ impl AeroTable {
     }
 
     fn record(&self, m: f64, alpha_deg: f64, angle_out: bool, stencil: Option<Stencil>, q: Option<f64>) {
+        if let Some(cal) = &self.calibration {
+            let (lo, hi) = cal.mach_range();
+            if m < lo {
+                self.counters.calibration_below.fetch_add(1, Ordering::Relaxed);
+            } else if m > hi {
+                self.counters.calibration_above.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         let c = &self.counters;
         let shard = &c.shards[shard_index()];
         let q_bits = q.filter(|q| q.is_finite() && *q > 0.0).map(f64::to_bits);
@@ -1394,6 +1426,19 @@ impl AeroTable {
             xcp = xcp.clamp(0.0, self.meta.length);
         }
         out[3] = xcp;
+        if let Some(cal) = &self.calibration {
+            let f = cal.factors_at(m);
+            for k in [0, 4, 5, 6, 7] {
+                out[k] *= f.cn;
+            }
+            for k in [1, 2] {
+                out[k] *= f.ca;
+            }
+            // Skip an identity shift to preserve every bit of an uncalibrated lookup.
+            if f.xcp != 0.0 {
+                out[3] = (out[3] + f.xcp).clamp(0.0, self.meta.length.max(0.0));
+            }
+        }
         AeroCoeffs {
             cn: out[0],
             ca_on: out[1].max(0.0),
@@ -1498,6 +1543,19 @@ impl AeroTable {
             }
         }
         out[8] = out[8].min(0.0);
+        if let Some(cal) = &self.calibration {
+            let f = cal.factors_at(m);
+            for k in [0, 1] {
+                out[k] *= f.ca;
+            }
+            for k in [2, 3, 5, 6, 9, 10, 11, 12, 13, 14] {
+                out[k] *= f.cn;
+            }
+            if f.xcp != 0.0 {
+                out[5] += f.xcp / self.meta.ref_diameter * out[3];
+                out[6] -= f.xcp / self.meta.ref_diameter * out[2];
+            }
+        }
         Coeffs6::from_arr(out)
     }
 
@@ -1712,6 +1770,78 @@ mod tests {
     use crate::test_tmp::TempDir;
     use geom::sample::SampleRocket;
     use geom::{extract, ExtractOptions};
+
+    fn coeff_bits(c: AeroCoeffs) -> Vec<u64> {
+        [c.cn, c.ca_on, c.ca_off, c.xcp, c.cna, c.damp[0], c.damp[1], c.damp[2], c.cl_delta, c.clp, c.lag_l0, c.lag_l1, c.cl4, c.cnpa, c.cmpa]
+            .map(f64::to_bits)
+            .to_vec()
+    }
+    fn overlay(cn: f64, ca: f64, xcp: f64) -> crate::calibration::Calibration {
+        crate::calibration::Calibration::parse(
+            &format!("mach,cn_factor,ca_factor,xcp_shift,source\n0.5,{cn},{ca},{xcp},test\n1.5,{cn},{ca},{xcp},test\n"),
+            "test",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn calibration_axisymmetric_identity_scaling_counters_and_raw_save() {
+        let (raw, _) = table(Extrapolation::Linear);
+        let mut t = raw.clone();
+        t.set_calibration(overlay(1.0, 1.0, 0.0)).unwrap();
+        for (m, a) in [(0.7, 0.0), (1.1, 0.123), (4.0, 2.0)] {
+            assert_eq!(coeff_bits(t.probe(m, a)), coeff_bits(raw.probe(m, a)));
+        }
+        t.set_calibration(overlay(1.1, 1.3, 0.001)).unwrap();
+        let (a, b) = (raw.probe(1.0, 0.1), t.probe(1.0, 0.1));
+        assert_eq!(b.cn, a.cn * 1.1);
+        assert_eq!(b.cna, a.cna * 1.1);
+        assert_eq!(b.damp, a.damp.map(|v| v * 1.1));
+        assert_eq!(b.ca_on, a.ca_on * 1.3);
+        assert_eq!(b.ca_off, a.ca_off * 1.3);
+        assert_eq!(b.xcp, a.xcp + 0.001);
+        assert_eq!((b.clp, b.cl_delta, b.lag_l0, b.cnpa, b.cmpa), (a.clp, a.cl_delta, a.lag_l0, a.cnpa, a.cmpa));
+        t.reset_out_of_range_stats();
+        t.probe(0.0, 0.1);
+        t.probe6(3.0, 0.1, 0.0);
+        assert_eq!(t.calibration_range_counts(), (0, 0));
+        t.lookup(0.0, 0.1);
+        t.lookup6(3.0, 0.1, 0.0);
+        assert_eq!(t.calibration_range_counts(), (1, 1));
+        let td = TempDir::new("calibration_raw");
+        let path = td.join("aero.csv");
+        t.save(&path).unwrap();
+        let loaded = AeroTable::load(&path).unwrap();
+        assert!(loaded.calibration().is_none());
+        assert_eq!(coeff_bits(loaded.probe(1.0, 0.1)), coeff_bits(a));
+        t.reset_out_of_range_stats();
+        assert_eq!(t.calibration_range_counts(), (0, 0));
+        for (xcp, shift, expected) in [(0.99, 0.05, 1.0), (0.01, -0.05, 0.0)] {
+            let mut edge = AeroTable::from_fn(TableMeta { length: 1.0, ..raw.meta.clone() }, |m, a| AeroCoeffs { xcp, ..raw.probe(m, a.to_radians()) });
+            edge.set_calibration(overlay(1.0, 1.0, shift)).unwrap();
+            assert_eq!(edge.probe(1.0, 0.1).xcp, expected);
+        }
+    }
+
+    #[test]
+    fn calibration_general_moment_shift_and_single_count() {
+        let (raw, _) = table(Extrapolation::Linear);
+        let mut g = raw.to_general(vec![-10.0, 0.0, 10.0], vec![-10.0, 0.0, 10.0]);
+        let a = g.probe6(1.0, 0.1, 0.05);
+        g.set_calibration(overlay(1.1, 1.3, 0.001)).unwrap();
+        let b = g.probe6(1.0, 0.1, 0.05);
+        assert_eq!(b.cz, a.cz * 1.1);
+        assert_eq!(b.cy, a.cy * 1.1);
+        assert_eq!(b.cm, a.cm * 1.1 + 0.001 / g.meta.ref_diameter * b.cz);
+        assert_eq!(b.cn, a.cn * 1.1 - 0.001 / g.meta.ref_diameter * b.cy);
+        assert_eq!(b.sq, a.sq.map(|v| v * 1.1));
+        assert_eq!(b.sr, a.sr.map(|v| v * 1.1));
+        assert_eq!(b.cx_on, a.cx_on * 1.3);
+        assert_eq!(b.cx_off, a.cx_off * 1.3);
+        assert_eq!(b.clp, a.clp);
+        g.lookup6(3.0, 0.1, 0.05);
+        assert_eq!(g.calibration_range_counts(), (0, 1));
+    }
 
     fn table(ext: Extrapolation) -> (AeroTable, AeroModel) {
         let g = extract(&SampleRocket::default().mesh(), &ExtractOptions::default()).unwrap();

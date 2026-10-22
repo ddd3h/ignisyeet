@@ -2157,3 +2157,43 @@ IY-O563
 
 関連
     :ref:`sec-cfd-uncertainty`、:ref:`sec-cfd-gci-ls`
+
+.. _IY-O564:
+
+IY-O564
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O564]: <n> lookups outside the calibrated Mach range <lo>..<hi>: the edge correction is held
+
+意味
+    校正の Mach 範囲外を飛翔または分散が参照した。端の補正値を保持する。
+
+対処
+    参照と校正の適用範囲を確認する。範囲外の補正を精度の根拠にしない。
+
+関連
+    :ref:`sec-aero-calibration`
+
+.. _IY-O565:
+
+IY-O565
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O565]: calibration does not reduce the default cn_scale/ca_scale spread
+
+意味
+    校正してもスカラーの既定の不確かさの幅は縮まらない。
+
+対処
+    参照に適した不確かさの表を指定する。ignisyeet calibrate を参照する。
+
+関連
+    :ref:`sec-aero-calibration`

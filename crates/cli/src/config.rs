@@ -333,6 +333,9 @@ pub struct AeroCfg {
     pub method: AeroMethod,
     /// External coefficient table (CSV with JSON sidecar); required for method "table".
     pub table: Option<PathBuf>,
+    /// Opt-in aerodynamic correction fitted to a user reference, relative to the config file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calibration: Option<PathBuf>,
     pub panel: panel::PanelOptions,
     /// Settings of the SU2 CFD method (only used when method = "cfd").
     pub cfd: cfd::CfdOptions,
@@ -358,6 +361,7 @@ impl Default for AeroCfg {
         Self {
             method: AeroMethod::Barrowman,
             table: None,
+            calibration: None,
             panel: panel::PanelOptions::default(),
             cfd: cfd::CfdOptions::default(),
             mach_min: 0.0,
@@ -1640,6 +1644,20 @@ mod tests {
         std::fs::write(dir.join("c.toml"), text.replace("step_file = \"sample_rocket.step\"", "step_file = \"rocket.stl\"")).unwrap();
         let e = format!("{:#}", Config::load_with(&dir.join("c.toml"), &Overrides::default()).unwrap_err());
         assert!(e.contains("not a CAD file OpenCASCADE reads"), "{e}");
+    }
+
+    #[test]
+    fn calibration_key_round_trip_and_set() {
+        let dir = TempDir::new("calibration_config");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, include_str!("../../../examples/sample.toml")).unwrap();
+        let raw = Config::load_with(&path, &Overrides::default()).unwrap();
+        assert!(!toml::to_string(&raw.aero).unwrap().contains("calibration"));
+        let cfg = Config::load_with(&path, &Overrides { set: vec!["aero.calibration=reference.csv".into()], out: None }).unwrap();
+        assert_eq!(cfg.aero.calibration.as_deref(), Some(Path::new("reference.csv")));
+        assert_eq!(cfg.resolve(cfg.aero.calibration.as_deref().unwrap()), dir.join("reference.csv"));
+        let again: AeroCfg = toml::from_str(&toml::to_string(&cfg.aero).unwrap()).unwrap();
+        assert_eq!(again.calibration, cfg.aero.calibration);
     }
 
     #[test]

@@ -689,14 +689,28 @@ fn aero_section(cfg: &Config, a: Option<&Value>, dir: &Path) -> Result<String> {
         crate::calibration::apply(cfg, &mut table)?;
         let cal = table.calibration().unwrap();
         let (lo, hi) = cal.mach_range();
-        let count = ["dispersion_summary.json", "dispersion_meta.json", "summary.json"]
-            .iter()
-            .find_map(|name| {
-                let sum = read_json(dir, name).ok()??;
-                let c = sum.get("aero_calibration")?;
-                (c.get("hash")?.as_str()? == cal.hash_hex())
-                    .then(|| c.get("lookups_below").and_then(Value::as_u64).unwrap_or(0) + c.get("lookups_above").and_then(Value::as_u64).unwrap_or(0))
-            })
+        // Use the same run as the flight block. Without a flight, select one
+        // study by recency before checking its calibration; never borrow counts
+        // from a different run just because its calibration hash matches.
+        let summary = read_json(dir, "summary.json")?;
+        let summary = match summary {
+            Some(summary) => Some(summary),
+            None => {
+                let newest = ["dispersion_meta.json", "dispersion_summary.json"]
+                    .into_iter()
+                    .filter(|name| dir.join(name).is_file())
+                    .max_by_key(|name| mtime(&dir.join(name)));
+                match newest {
+                    Some(name) => read_json(dir, name)?,
+                    None => None,
+                }
+            }
+        };
+        let count = summary
+            .as_ref()
+            .and_then(|sum| sum.get("aero_calibration"))
+            .filter(|c| c.get("hash").and_then(Value::as_str) == Some(cal.hash_hex().as_str()))
+            .map(|c| c.get("lookups_below").and_then(Value::as_u64).unwrap_or(0) + c.get("lookups_above").and_then(Value::as_u64).unwrap_or(0))
             .unwrap_or(0);
         let notice = format!(
             "校正した空力: {}, {}, {} 行, Mach {}–{}, 範囲外の参照 {} 回。参照への適合であり、妥当性確認 (validation) ではありません。",
@@ -1825,8 +1839,7 @@ mod tests {
 
     use crate::test_tmp::TempDir;
 
-    #[test]
-    fn calibration_report_box_and_curves_use_the_overlay() {
+    fn calibration_report_fixture() -> (TempDir, Config, aero::AeroTable) {
         let dir = TempDir::new("calibration_report");
         let mut cfg = sample_cfg();
         cfg.aero.calibration = Some(dir.join("c.csv"));
@@ -1836,6 +1849,12 @@ mod tests {
             |_, _| aero::AeroCoeffs { ca_on: 0.4, ca_off: 0.5, cna: 2.0, xcp: 0.6, ..Default::default() },
         );
         table.save(&dir.join("aero_table.csv")).unwrap();
+        (dir, cfg, table)
+    }
+
+    #[test]
+    fn calibration_report_box_and_curves_use_the_overlay() {
+        let (dir, mut cfg, table) = calibration_report_fixture();
         let mut calibrated = table.clone();
         crate::calibration::apply(&cfg, &mut calibrated).unwrap();
         calibrated.lookup(2.0, 0.0);
@@ -1846,8 +1865,36 @@ mod tests {
         let html = aero_section(&cfg, Some(&meta), &dir).unwrap();
         assert!(html.contains("校正した空力:") && html.contains("reference &lt;A&gt;") && html.contains("範囲外の参照 1 回"));
         assert!(html.contains("validation"));
+        // Compare the rendered curve against known calibrated values, including
+        // its axis labels, so a raw constant curve cannot pass by autoscaling.
+        let curve = |value| {
+            let mut c = Chart::new("Normal-force slope against Mach number", "Mach number [-]", "CN\u{3b1} [1/rad]");
+            c.series.push(Series::line("CN\u{3b1}", 0, vec![(0.0, value), (1.0, value)]));
+            svg::figure(&c, "Slope of the normal-force coefficient at zero angle of attack.")
+        };
+        assert!(html.contains(&curve(2.2)));
+        assert!(!html.contains(&curve(2.0)));
         cfg.aero.calibration = None;
         assert!(!aero_section(&cfg, Some(&meta), &dir).unwrap().contains("校正した空力:"));
+    }
+
+    #[test]
+    fn calibration_report_uses_flight_count_instead_of_older_monte_carlo() {
+        let (dir, cfg, mut table) = calibration_report_fixture();
+        crate::calibration::apply(&cfg, &mut table).unwrap();
+        table.lookup(2.0, 0.0);
+        let mut sum = serde_json::json!({});
+        crate::calibration::record(&cfg, &table, &mut sum);
+        let mc_path = dir.join("dispersion_summary.json");
+        std::fs::write(&mc_path, sum.to_string()).unwrap();
+        std::fs::File::open(&mc_path).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+        table.lookup(2.0, 0.0);
+        crate::calibration::record(&cfg, &table, &mut sum);
+        std::fs::write(dir.join("summary.json"), sum.to_string()).unwrap();
+        assert!(mtime(&mc_path) < mtime(&dir.join("summary.json")));
+        let report = build(&cfg, &ctx(&dir, Path::new("sample.toml"))).unwrap();
+        assert!(report.html.contains("範囲外の参照 2 回"));
+        assert!(!report.html.contains("範囲外の参照 1 回"));
     }
 
     fn sample_cfg() -> Config {

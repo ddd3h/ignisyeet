@@ -57,6 +57,7 @@ IgnisYeet ドキュメント
    dispersion
    verification
    validation
+   calibration
    testing
    cost
    limitations

@@ -44,7 +44,7 @@ Limits and assumptions of the models are listed in the [limitations](https://www
 
 ## What is new in 0.5.0
 
-- Opt-in aerodynamic calibration to a user’s own reference: fitted to the reference, not validated.
+- Opt-in aerodynamic calibration to a user’s own reference: `ignisyeet calibrate` fits corrections and reports leave-one-Mach-out errors and whether correction is needed. Includes a Basic Finner example; fitted to the reference, not validated.
 
 - **RANS defaults**: RANS cases are solved with the Venkatakrishnan limiter in non-dimensional variables by default; `aero.cfd.limiter` and `aero.cfd.nondimensional` choose others. RANS meshes each Mach number on its own.
 - **Geometry terms**: the fin-tip edges of RANS meshes of a CAD model are refined (`aero.cfd.tip_refinement = false` turns it off), and the fin trailing-edge base drag uses the width of the trailing-edge face (`rocket.fin_override.te_thickness`).

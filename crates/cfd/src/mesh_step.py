@@ -135,7 +135,10 @@ def load(heal):
     if p["unit_scale"] != 1.0:
         s = p["unit_scale"]
         occ.dilate(vols, 0, 0, 0, s, s, s)
-    occ.affineTransform(vols, p["affine"])
+    # The extraction keeps the frame of the file (identity): the transform is skipped then, because OpenCASCADE rebuilds
+    # the curves of the shape with it and fails on the trimmed curves that CAD systems write into IGES files.
+    if list(p["affine"]) != [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]:
+        occ.affineTransform(vols, p["affine"])
     occ.synchronize()
     if len(vols) > 1:
         out, _ = occ.fuse(vols[:1], vols[1:])

@@ -1,0 +1,10 @@
+# scope: Basic Finner (Army-Navy finner, DREV-TM-9703 model), aero.method = barrowman, IgnisYeet 0.5.0, fitted to the multiple-fit values of Table IX on the development data; valid only for this configuration
+mach,cn_factor,ca_factor,xcp_shift,source
+1.077,1.3440764763215856,1.4442574110773716,-0.00017249999999999904,"calibrate: cna: linear, n=8, loo_rms=0.078445411; ca0: linear, n=8, loo_rms=0.062960079; xcp: constant, n=8, loo_rms=0.003962773; reference.csv"
+1.293,1.3548737520108676,1.433098275425178,-0.00017249999999999904,"calibrate: cna: linear, n=8, loo_rms=0.078445411; ca0: linear, n=8, loo_rms=0.062960079; xcp: constant, n=8, loo_rms=0.003962773; reference.csv"
+1.832,1.381816953846622,1.4052520989597501,-0.00017249999999999904,"calibrate: cna: linear, n=8, loo_rms=0.078445411; ca0: linear, n=8, loo_rms=0.062960079; xcp: constant, n=8, loo_rms=0.003962773; reference.csv"
+2.375,1.4089601052321783,1.3771992718340964,-0.00017249999999999904,"calibrate: cna: linear, n=8, loo_rms=0.078445411; ca0: linear, n=8, loo_rms=0.062960079; xcp: constant, n=8, loo_rms=0.003962773; reference.csv"
+2.718,1.4261057791276586,1.3594789777197334,-0.00017249999999999904,"calibrate: cna: linear, n=8, loo_rms=0.078445411; ca0: linear, n=8, loo_rms=0.062960079; xcp: constant, n=8, loo_rms=0.003962773; reference.csv"
+3.147,1.4475503683438713,1.3373156944105153,-0.00017249999999999904,"calibrate: cna: linear, n=8, loo_rms=0.078445411; ca0: linear, n=8, loo_rms=0.062960079; xcp: constant, n=8, loo_rms=0.003962773; reference.csv"
+3.734,1.4768929647772442,1.3069897100223777,-0.00017249999999999904,"calibrate: cna: linear, n=8, loo_rms=0.078445411; ca0: linear, n=8, loo_rms=0.062960079; xcp: constant, n=8, loo_rms=0.003962773; reference.csv"
+4.3,1.505185826074159,1.2777486416004258,-0.00017249999999999904,"calibrate: cna: linear, n=8, loo_rms=0.078445411; ca0: linear, n=8, loo_rms=0.062960079; xcp: constant, n=8, loo_rms=0.003962773; reference.csv"

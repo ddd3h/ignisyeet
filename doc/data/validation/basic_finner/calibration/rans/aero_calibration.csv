@@ -1,0 +1,6 @@
+# scope: Basic Finner (Army-Navy finner, DREV-TM-9703 model), aero.method = cfd, model = rans, IgnisYeet 0.5.0, fitted to the multiple-fit values of Table IX on the development data; valid only for this configuration
+mach,cn_factor,ca_factor,xcp_shift,source
+1.077,1.0648691672799826,1.2414292964709939,0.0008399999999999907,"calibrate: cna: constant, n=5, loo_rms=0.022101802; ca0: linear, n=4, loo_rms=0.033936633; xcp: constant, n=5, loo_rms=0.002478861; reference.csv"
+1.293,1.0648691672799826,1.2356053063061498,0.0008399999999999907,"calibrate: cna: constant, n=5, loo_rms=0.022101802; ca0: linear, n=4, loo_rms=0.033936633; xcp: constant, n=5, loo_rms=0.002478861; reference.csv"
+2.718,1.0648691672799826,1.1971831489686362,0.0008399999999999907,"calibrate: cna: constant, n=5, loo_rms=0.022101802; ca0: linear, n=4, loo_rms=0.033936633; xcp: constant, n=5, loo_rms=0.002478861; reference.csv"
+3.147,1.0648691672799826,1.1856160573912373,0.0008399999999999907,"calibrate: cna: constant, n=5, loo_rms=0.022101802; ca0: linear, n=4, loo_rms=0.033936633; xcp: constant, n=5, loo_rms=0.002478861; reference.csv"

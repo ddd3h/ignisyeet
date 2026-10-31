@@ -590,16 +590,16 @@ IY-G507
 
 メッセージ::
 
-    warning[IY-G507]: the aft end of the mesh is wider than the body (radius <base> m vs <r_max> m): the fins probably extend behind the body base; Barrowman's fin-body interference assumes the body continues behind the fin root chord and base drag uses this radius (check the fins, or set rocket.fin_override)
+    warning[IY-G507]: the aft end of the mesh is wider than the body (radius <base> m vs <r_max> m): a collar or ring may extend behind the body; base drag uses this radius (check the aft body profile)
 
 意味
-    メッシュの後端が胴体より広い。フィンが胴体の底面より後ろに出ている可能性が高い。
+    メッシュの後端が胴体より広く、底面抗力はこの後端の半径で計算される。
 
 主な原因
-    フィンの後縁が胴体の後端より後ろにある。
+    胴体の後方に、胴体より太いカラーやリングがある。
 
 対処
-    フィンの抽出結果を確認するか、``rocket.fin_override`` でフィンを指定する。
+    抽出された胴体後部の輪郭と底面半径が意図した形に合っているかを確かめる。
 
 関連
     :ref:`sec-geometry-warnings`

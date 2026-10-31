@@ -18,7 +18,8 @@
 //!   from the axis is convex along a segment, so its end points bound the outline.
 //! * **Body radius.** The outermost radius per 5 degree bin (72 bins) is taken per slice and the
 //!   slice radius is the median over the filled bins; fins fill only a few bins, interior parts
-//!   are hidden behind the outer points of the same bin.
+//!   are hidden behind the outer points of the same bin. A gap of at least 60 degrees between
+//!   cut endpoints marks a slice without a body; only fin analysis uses its nearest body radius.
 //! * **Fins.** Points beyond the body radius plus `fin_threshold * r_ref` are fin points. Per
 //!   slice they are clustered by angle (gap above 10 degrees, wrapping at 360 degrees). The
 //!   fin count is the most frequent cluster count; the fin run is the contiguous run of slices
@@ -200,6 +201,7 @@ pub struct Geometry {
 struct Slice {
     x: f64,
     r_body: f64,
+    has_body: bool,
     /// Segment endpoints in polar form (r, theta).
     segs: Vec<[(f64, f64); 2]>,
 }
@@ -484,6 +486,14 @@ pub fn extract(tris: &[Triangle], opt: &ExtractOptions) -> Result<Geometry> {
         (ex, xmin)
     };
 
+    let fin_info: Vec<FinSlice> = slices.iter().map(|s| fin_slice(s, fin_thr)).collect();
+    let fins = detect_fins(&slices, &fin_info, dx);
+    let profile = slices.iter().zip(&fin_info).filter(|(s, _)| s.has_body).map(|(s, f)| ProfilePoint { x: s.x, r: s.r_body, fin_span: f.span }).collect();
+    let body: Vec<&Slice> = slices.iter().filter(|s| s.has_body).collect();
+    let length = if body.len() == n { length } else { body.last().unwrap().x - body[0].x + dx };
+    let slices = body;
+    let n = slices.len();
+
     // Nose.
     let i_nose = slices.iter().position(|s| s.r_body >= 0.999 * r_max).unwrap_or(0);
     let nose_len = slices[i_nose].x;
@@ -516,9 +526,6 @@ pub fn extract(tris: &[Triangle], opt: &ExtractOptions) -> Result<Geometry> {
         plan_x += 2.0 * r * dx * slices[i].x;
     }
 
-    let fin_info: Vec<FinSlice> = slices.iter().map(|s| fin_slice(s, fin_thr)).collect();
-    let fins = detect_fins(&slices, &fin_info, dx);
-
     // Plausibility checks.
     let d = 2.0 * r_max;
     if length / d < 3.0 || length / d > 40.0 {
@@ -532,8 +539,8 @@ pub fn extract(tris: &[Triangle], opt: &ExtractOptions) -> Result<Geometry> {
     }
     if base_radius > 1.05 * r_max {
         warnings.push(format!(
-            "[IY-G507] the aft end of the mesh is wider than the body (radius {base_radius:.4} m vs {r_max:.4} m): the fins probably extend behind the body base; \
-             Barrowman's fin-body interference assumes the body continues behind the fin root chord, and base drag uses this radius (check the fins, or set rocket.fin_override)"
+            "[IY-G507] the aft end of the mesh is wider than the body (radius {base_radius:.4} m vs {r_max:.4} m): a collar or ring may extend behind the body; \
+             base drag uses this radius (check the aft body profile)"
         ));
     }
     if base_radius < 0.6 * r_max {
@@ -556,8 +563,6 @@ pub fn extract(tris: &[Triangle], opt: &ExtractOptions) -> Result<Geometry> {
             warnings.push(format!("[IY-G511] the fin span {:.3} m exceeds two body diameters ({d:.3} m)", f.span));
         }
     }
-
-    let profile = slices.iter().zip(&fin_info).map(|(s, f)| ProfilePoint { x: s.x, r: s.r_body, fin_span: f.span }).collect();
 
     Ok(Geometry {
         length,
@@ -593,8 +598,8 @@ pub fn fin_overhang_warning(f: &FinSet, length: f64) -> Option<String> {
 /// unless it exceeds the 90th percentile by more than 15 %, which only a short ring or collar
 /// does (a cone-only or boattailed body stays below that ratio); then the percentile is used.
 fn reference_radius(slices: &[Slice]) -> (f64, Option<String>) {
-    let max = slices.iter().map(|s| s.r_body).fold(0.0, f64::max);
-    let mut v: Vec<f64> = slices.iter().map(|s| s.r_body).filter(|&r| r > 0.0).collect();
+    let max = slices.iter().filter(|s| s.has_body).map(|s| s.r_body).fold(0.0, f64::max);
+    let mut v: Vec<f64> = slices.iter().filter(|s| s.has_body).map(|s| s.r_body).filter(|&r| r > 0.0).collect();
     if v.is_empty() {
         return (0.0, None);
     }
@@ -612,7 +617,7 @@ fn reference_radius(slices: &[Slice]) -> (f64, Option<String>) {
 /// body radius (median over the filled 5 degree bins of the per-bin maximum radius).
 fn slice_mesh(local: &[[Vec3; 3]], xmin: f64, length: f64, n: usize) -> Vec<Slice> {
     let dx = length / n as f64;
-    let mut slices: Vec<Slice> = (0..n).map(|i| Slice { x: (i as f64 + 0.5) * dx, r_body: 0.0, segs: Vec::new() }).collect();
+    let mut slices: Vec<Slice> = (0..n).map(|i| Slice { x: (i as f64 + 0.5) * dx, r_body: 0.0, has_body: false, segs: Vec::new() }).collect();
     for t in local {
         let xs = t.map(|v| v.x - xmin);
         let lo = xs.iter().copied().fold(f64::INFINITY, f64::min);
@@ -642,6 +647,12 @@ fn slice_mesh(local: &[[Vec3; 3]], xmin: f64, length: f64, n: usize) -> Vec<Slic
         }
     }
     for s in &mut slices {
+        let mut angles: Vec<f64> = s.segs.iter().flatten().map(|p| p.1).collect();
+        angles.sort_by(f64::total_cmp);
+        if let (Some(first), Some(last)) = (angles.first(), angles.last()) {
+            let gap = angles.windows(2).map(|w| w[1] - w[0]).fold(first + 2.0 * PI - last, f64::max);
+            s.has_body = gap < PI / 3.0;
+        }
         let mut bins = [0.0f64; N_BINS];
         for seg in &s.segs {
             for &(r, th) in seg {
@@ -657,6 +668,11 @@ fn slice_mesh(local: &[[Vec3; 3]], xmin: f64, length: f64, n: usize) -> Vec<Slic
             filled.iter().copied().fold(0.0, f64::max)
         };
     }
+    // Fins beyond either body end still need a body surface for their span and root chord.
+    let body: Vec<(usize, f64)> = slices.iter().enumerate().filter(|(_, s)| s.has_body).map(|(i, s)| (i, s.r_body)).collect();
+    for (i, s) in slices.iter_mut().enumerate().filter(|(_, s)| !s.has_body) {
+        s.r_body = body.iter().min_by_key(|(j, _)| i.abs_diff(*j)).map_or(0.0, |(_, r)| *r);
+    }
     slices
 }
 
@@ -664,12 +680,14 @@ fn slice_mesh(local: &[[Vec3; 3]], xmin: f64, length: f64, n: usize) -> Vec<Slic
 struct FinSlice {
     clusters: Vec<Vec<(f64, f64)>>,
     span: f64,
+    strip: f64,
     attached: bool,
 }
 
 /// Fin points of one slice: end points farther than the body radius plus `thr`, clustered by angle
 /// (gap above 10 degrees; the first and last cluster merge across 0/360 degrees). `attached` is set
-/// when a segment crosses the body surface (the fin root), `span` is the largest fin height.
+/// when a segment crosses the body surface (the fin root), `span` is the largest fin height and `strip` the radial extent of
+/// the fin points (the part of the fin behind the root chord does not reach the body surface).
 fn fin_slice(s: &Slice, thr: f64) -> FinSlice {
     let limit = s.r_body + thr;
     let mut out: Vec<(f64, f64)> = Vec::new();
@@ -705,8 +723,9 @@ fn fin_slice(s: &Slice, thr: f64) -> FinSlice {
             clusters[0].extend(tail);
         }
     }
-    let span = out.iter().map(|p| p.0).fold(0.0, f64::max) - s.r_body;
-    FinSlice { clusters, span, attached }
+    let r_out = out.iter().map(|p| p.0).fold(0.0, f64::max);
+    let r_in = out.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+    FinSlice { clusters, span: r_out - s.r_body, strip: r_out - r_in, attached }
 }
 
 /// Builds the trapezoidal fin set from the per-slice fin points: picks the contiguous run of fin
@@ -771,7 +790,7 @@ fn detect_fins(slices: &[Slice], info: &[FinSlice], dx: f64) -> Option<FinSet> {
     let x_te_root = edge(r1, r1.saturating_sub(1).max(r0), 1.0);
     let root_chord = x_te_root - x_le_root;
     let span = span_max;
-    let fin_area: f64 = group.clone().map(|k| info[k].span * dx).sum();
+    let fin_area: f64 = group.clone().map(|k| if k > r1 { info[k].strip } else { info[k].span } * dx).sum();
     let tip_chord = (2.0 * fin_area / span - root_chord).clamp(0.0, 3.0 * root_chord);
     let k_tip = group.clone().find(|&k| info[k].span >= 0.97 * span)?;
     let sweep = (slices[k_tip].x - 0.5 * dx - x_le_root) / 0.97;
@@ -886,16 +905,78 @@ mod tests {
         // swept tip behind the base, root ending at it
         let swept = FinSet { x_le_root: g.length - f.root_chord, sweep: f.root_chord, ..f };
         assert!(fin_overhang_warning(&swept, g.length).is_some());
-        // a mesh whose fins overhang the base: the aft end is wider than the body
-        let g = extract(&SampleRocket { fin_offset_from_base: -0.05, ..Default::default() }.mesh(), &ExtractOptions::default()).unwrap();
-        assert!(
-            g.warnings
-                .iter()
-                .any(|w| w.starts_with("[IY-G507] the aft end of the mesh is wider than the body")
-                    && w.contains("the fins probably extend behind the body base")),
-            "{:?}",
-            g.warnings
-        );
+    }
+
+    #[test]
+    fn overhanging_fins_keep_the_body_end_and_fin_dimensions() {
+        for count in [4, 3, 2] {
+            for offset in [0.0, 0.02] {
+                let rk = SampleRocket {
+                    length: 1.614,
+                    radius: 0.055,
+                    root_chord: 0.120,
+                    tip_chord: 0.110,
+                    sweep: 0.030,
+                    span: 0.053,
+                    thickness: 0.002,
+                    fin_count: count,
+                    fin_offset_from_base: offset,
+                    ..Default::default()
+                };
+                for direction in [-1.0, 1.0] {
+                    let mesh: Vec<Triangle> = rk.mesh().iter().map(|t| t.map(|v| Vec3::new(v.y, direction * v.z, direction * v.x))).collect();
+                    let g = extract(&mesh, &ExtractOptions::default()).unwrap();
+                    let dx = (rk.length + 0.02 - offset) / 600.0;
+                    assert!(close(g.length, rk.length, dx), "length {}", g.length);
+                    assert!(close(g.base_radius, rk.radius, 0.0001), "base {}", g.base_radius);
+                    assert!(g.profile.last().unwrap().x <= rk.length);
+                    assert!(g.warnings.iter().all(|w| !w.contains("IY-G502") && !w.contains("IY-G507")), "{:?}", g.warnings);
+                    let f = g.fins.as_ref().unwrap();
+                    assert_eq!(f.count, count);
+                    assert!(close(f.span, rk.span, 0.002), "span {}", f.span);
+                    assert!(close(f.root_chord, rk.root_chord, 0.006), "root {}", f.root_chord);
+                    assert!(close(f.tip_chord, rk.tip_chord, 0.008), "tip {}", f.tip_chord);
+                    assert!(close(f.sweep, rk.sweep, 0.008), "sweep {}", f.sweep);
+                    assert!(close(f.thickness, rk.thickness, 0.0008), "thickness {}", f.thickness);
+                    assert!(close(f.x_le_root, rk.length - offset - rk.root_chord, 0.006), "x_le {}", f.x_le_root);
+                    if offset == 0.0 {
+                        assert!(fin_overhang_warning(f, g.length).unwrap().starts_with("[IY-G512]"));
+                        assert!(close(f.x_le_root + f.sweep + f.tip_chord - g.length, 0.02, 2.0 * dx));
+                    } else {
+                        assert!(fin_overhang_warning(f, g.length).is_none());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fin_only_nose_end_keeps_the_mesh_origin() {
+        let rk = SampleRocket { tip_chord: 0.14, ..Default::default() };
+        let mesh = rk.mesh();
+        let opt = ExtractOptions { nose_direction: Some(Vec3::new(1.0, 0.0, 0.0)), ..Default::default() };
+        let g = extract(&mesh, &opt).unwrap();
+        let dx = (rk.length + 0.02) / 600.0;
+        assert!(close(g.length, rk.length, dx), "length {}", g.length);
+        assert!(close(g.profile[0].x, 0.02, dx), "first body slice {}", g.profile[0].x);
+        let tip = mesh.iter().flatten().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        assert!(g.frame.to_body(*tip).x.abs() < 1e-12);
+        assert!(g.profile.iter().all(|p| p.x > 0.02));
+        assert!(g.fins.unwrap().x_le_root < 0.04);
+    }
+
+    #[test]
+    fn coarse_body_and_full_circumference_collar_are_not_trimmed() {
+        let rk = SampleRocket { segments: 12, ..Default::default() };
+        let g = extract(&rk.mesh(), &ExtractOptions::default()).unwrap();
+        assert!(close(g.length, rk.length, 1e-12));
+        assert_eq!(g.profile.len(), 600);
+        let rk = SampleRocket { nozzle_length: 0.01, nozzle_radius: 0.08, ..Default::default() };
+        let g = extract(&rk.mesh(), &ExtractOptions::default()).unwrap();
+        assert!(close(g.length, rk.length + rk.nozzle_length, 1e-12));
+        assert_eq!(g.profile.len(), 600);
+        assert!(close(g.base_radius, rk.nozzle_radius, 0.0001));
+        assert!(g.warnings.iter().any(|w| w.contains("IY-G507") && w.contains("a collar or ring")), "{:?}", g.warnings);
     }
 
     #[test]

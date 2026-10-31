@@ -18,8 +18,8 @@
 //!   from the axis is convex along a segment, so its end points bound the outline.
 //! * **Body radius.** The outermost radius per 5 degree bin (72 bins) is taken per slice and the
 //!   slice radius is the median over the filled bins; fins fill only a few bins, interior parts
-//!   are hidden behind the outer points of the same bin. A gap of at least 60 degrees between
-//!   cut endpoints marks a slice without a body; only fin analysis uses its nearest body radius.
+//!   are hidden behind the outer points of the same bin. A slice whose cut segments subtend less than
+//!   three quarters of a circle in total has no body; only fin analysis uses its nearest body radius.
 //! * **Fins.** Points beyond the body radius plus `fin_threshold * r_ref` are fin points. Per
 //!   slice they are clustered by angle (gap above 10 degrees, wrapping at 360 degrees). The
 //!   fin count is the most frequent cluster count; the fin run is the contiguous run of slices
@@ -495,7 +495,7 @@ pub fn extract(tris: &[Triangle], opt: &ExtractOptions) -> Result<Geometry> {
     let n = slices.len();
 
     // Nose.
-    let i_nose = slices.iter().position(|s| s.r_body >= 0.999 * r_max).unwrap_or(0);
+    let i_nose = nose_end(&slices, r_max);
     let nose_len = slices[i_nose].x;
     let nose_r = slices[i_nose].r_body;
     let k0 = ((i_nose as f64) * 0.9) as usize;
@@ -612,6 +612,16 @@ fn reference_radius(slices: &[Slice]) -> (f64, Option<String>) {
     }
 }
 
+/// Index of the slice where the nose ends: the first with a radius within 0.1 % of the radius of the body tube. The tube
+/// radius is the median over the slices of at least 98 % of the largest radius, so that a section a little wider than the
+/// tube (a fin can, a coupler) does not move the end of a tangent ogive, which approaches the tube radius with zero slope.
+fn nose_end(slices: &[&Slice], r_max: f64) -> usize {
+    let mut v: Vec<f64> = slices.iter().map(|s| s.r_body).filter(|&r| r >= 0.98 * r_max).collect();
+    v.sort_by(|a, b| a.total_cmp(b));
+    let tube = v.get(v.len() / 2).copied().unwrap_or(r_max);
+    slices.iter().position(|s| s.r_body >= 0.999 * tube).unwrap_or(0)
+}
+
 /// Cuts the mesh (in the axis frame, `xmin` the nose-side end) with `n` planes at the mid-points of
 /// equal intervals and returns, per plane, the cut segments as `(radius, angle)` end points and the
 /// body radius (median over the filled 5 degree bins of the per-bin maximum radius).
@@ -647,12 +657,7 @@ fn slice_mesh(local: &[[Vec3; 3]], xmin: f64, length: f64, n: usize) -> Vec<Slic
         }
     }
     for s in &mut slices {
-        let mut angles: Vec<f64> = s.segs.iter().flatten().map(|p| p.1).collect();
-        angles.sort_by(f64::total_cmp);
-        if let (Some(first), Some(last)) = (angles.first(), angles.last()) {
-            let gap = angles.windows(2).map(|w| w[1] - w[0]).fold(first + 2.0 * PI - last, f64::max);
-            s.has_body = gap < PI / 3.0;
-        }
+        s.has_body = encircles_axis(&s.segs);
         let mut bins = [0.0f64; N_BINS];
         for seg in &s.segs {
             for &(r, th) in seg {
@@ -674,6 +679,20 @@ fn slice_mesh(local: &[[Vec3; 3]], xmin: f64, length: f64, n: usize) -> Vec<Slic
         s.r_body = body.iter().min_by_key(|(j, _)| i.abs_diff(*j)).map_or(0.0, |(_, r)| *r);
     }
     slices
+}
+
+/// Whether the cut segments of one slice go around the axis (a body is cut) and not only through a few fins: the angles
+/// the segments subtend, added up, are at least three quarters of a circle. A coarse polygon (the tessellated apex of the
+/// nose) subtends the full circle however few its vertices are; the fins subtend a few degrees each.
+fn encircles_axis(segs: &[[(f64, f64); 2]]) -> bool {
+    let covered: f64 = segs
+        .iter()
+        .map(|seg| {
+            let d = (seg[1].1 - seg[0].1).abs();
+            d.min(2.0 * PI - d)
+        })
+        .sum();
+    covered >= 1.5 * PI
 }
 
 #[derive(Debug, Clone, Default)]
@@ -846,6 +865,59 @@ mod tests {
 
     fn close(a: f64, b: f64, tol: f64) -> bool {
         (a - b).abs() <= tol
+    }
+
+    #[test]
+    fn a_coarse_polygon_is_a_body_and_a_few_fins_are_not() {
+        // Cut segments of a ring of `n` vertices at unequal angles, the widest step 63 degrees (the tessellated apex of a nose).
+        let ring = |angles: &[f64], r: f64| -> Vec<[(f64, f64); 2]> {
+            (0..angles.len()).map(|i| [(r, angles[i].to_radians() - PI), (r, angles[(i + 1) % angles.len()].to_radians() - PI)]).collect()
+        };
+        assert!(encircles_axis(&ring(&[0.0, 63.0, 100.0, 150.0, 200.0, 265.0, 300.0], 0.0004)));
+        assert!(encircles_axis(&ring(&[0.0, 60.0, 120.0, 180.0, 240.0, 300.0], 0.05)));
+        // Four fins: each a thin section of a few degrees at radii from the root to the tip.
+        let fins: Vec<[(f64, f64); 2]> = (0..4)
+            .flat_map(|k| {
+                let c = (90.0 * f64::from(k)).to_radians() - PI;
+                [[(0.07, c), (0.16, c)], [(0.16, c), (0.16, c + 0.02)], [(0.16, c + 0.02), (0.07, c + 0.02)]]
+            })
+            .collect();
+        assert!(!encircles_axis(&fins));
+        assert!(!encircles_axis(&[]));
+    }
+
+    /// A body profile as slices: a tangent ogive of length `nose` and radius `r`, the tube, and a section of radius `r_aft`
+    /// over the last fifth of the length.
+    fn ogive_tube_profile(n: usize, nose: f64, r: f64, r_aft: f64) -> Vec<Slice> {
+        let rho = (r * r + nose * nose) / (2.0 * r);
+        (0..n)
+            .map(|i| {
+                let x = (i as f64 + 0.5) / n as f64;
+                let rad = if x < nose {
+                    (rho * rho - (nose - x).powi(2)).sqrt() + r - rho
+                } else if x < 0.8 {
+                    r
+                } else {
+                    r_aft
+                };
+                Slice { x, r_body: rad, has_body: true, segs: Vec::new() }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_section_a_little_wider_than_the_tube_does_not_move_the_end_of_the_nose() {
+        // Tube 141.0 mm, fin can 141.17 mm (0.12 % wider): the 99.9 % of the largest radius lies above the tube radius.
+        let slices = ogive_tube_profile(600, 0.12, 0.0705, 0.07058);
+        let r_max = 0.07058;
+        assert!(slices.iter().all(|s| s.r_body < 0.999 * r_max || s.x >= 0.8), "the tube must lie below 99.9 % of the largest radius");
+        let refs: Vec<&Slice> = slices.iter().collect();
+        let i = nose_end(&refs, r_max);
+        assert!(slices[i].x > 0.11 && slices[i].x < 0.12, "nose ends at {}", slices[i].x);
+        // Without the wider section the end is the same.
+        let plain = ogive_tube_profile(600, 0.12, 0.0705, 0.0705);
+        let refs: Vec<&Slice> = plain.iter().collect();
+        assert_eq!(nose_end(&refs, 0.0705), i);
     }
 
     #[test]

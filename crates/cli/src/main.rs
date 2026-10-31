@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke)
 mod aero_quality;
 mod aero_uncertainty;
+mod calibrate;
 mod calibration;
 mod config;
 mod gci;
@@ -65,6 +66,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Fit Mach-dependent corrections to a reference; reports leave-one-Mach-out error, not validation.
+    Calibrate(calibrate::Args),
     /// Extract body profile and fins from the STL (writes geometry.json, profile.csv).
     Geom {
         config: PathBuf,
@@ -331,6 +334,7 @@ fn run() -> Result<()> {
             outfile::lock_dir(&cfg.out_dir())?;
             return cfd_check(&cfg, &config, mesh);
         }
+        Cmd::Calibrate(args) => calibrate::run(args)?,
         Cmd::CfdGci { dirs, out, json } => {
             incomplete = gci::run(&dirs, out.as_deref(), json.as_deref())?;
         }

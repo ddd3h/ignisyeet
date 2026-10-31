@@ -1,0 +1,6 @@
+# Leave-one-Mach-out residual RMS is a residual scale, not a statistical standard deviation. Using these values as 1-sigma widths in dispersion is a modelling choice of the user.
+mach,cn_rel,ca_rel,xcp_abs,source
+1.077,0.022101801714343894,0.033936632875165296,0.0024788606253680233,calibration leave-one-out (reference.csv)
+1.293,0.022101801714343894,0.033936632875165296,0.0024788606253680233,calibration leave-one-out (reference.csv)
+2.718,0.022101801714343894,0.033936632875165296,0.0024788606253680233,calibration leave-one-out (reference.csv)
+3.147,0.022101801714343894,0.033936632875165296,0.0024788606253680233,calibration leave-one-out (reference.csv)

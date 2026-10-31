@@ -1,0 +1,34 @@
+# scope: Basic Finner (Army-Navy finner, DREV-TM-9703 model), aero.method = cfd, model = euler, IgnisYeet 0.5.0, fitted to the multiple-fit values of Table IX on the development data; valid only for this configuration
+mach,quantity,value,sigma_rel,alpha_eff_deg,unit,model,use,source,ref_point_cal
+1.077,ca0,0.863,,,,0.6716,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+1.077,cma,-52.648,,,,-49.4,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,5.5
+1.077,cna,18.47,0.020000000,,,17.32,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+1.077,xcp,8.35,,,cal,8.353,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+1.293,ca0,0.731,,,,0.579,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+1.293,cma,-50.968,,,,-49.43,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,5.5
+1.293,cna,18.27,0.030000000,,,16.74,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+1.293,xcp,8.29,,,cal,8.452,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+1.832,ca0,0.585,,,,0.4441,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+1.832,cma,-27.976,,,,-26.48,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,5.5
+1.832,cna,11.78,0.040000000,,,11.27,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+1.832,xcp,7.875,,,cal,7.851,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+2.375,ca0,0.484,,,,0.3678,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+2.375,cma,-18.904,,,,-17.67,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,5.5
+2.375,cna,10.52,0.020000000,,,9.411,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+2.375,xcp,7.297,,,cal,7.377,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+2.718,ca0,0.435,,,,0.3338,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+2.718,cma,-15.199,,,,-14.48,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,5.5
+2.718,cna,9.01,0.020000000,,,8.744,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+2.718,xcp,7.187,,,cal,7.156,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+3.147,ca0,0.373,,,,0.3003,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+3.147,cma,-12.456,,,,-11.82,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,5.5
+3.147,cna,8.69,0.010000000,,,8.161,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+3.147,xcp,6.933,,,cal,6.949,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+3.734,ca0,0.309,,,,0.2655,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+3.734,cma,-9.533,,,,-9.1,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,5.5
+3.734,cna,8.32,0.010000000,,,7.55,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+3.734,xcp,6.646,,,cal,6.705,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+4.3,ca0,0.271,,,,0.2398,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+4.3,cma,-7.853,,,,-7.378,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,5.5
+4.3,cna,7.74,0.010000000,,,7.059,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,
+4.3,xcp,6.515,,,cal,6.545,1,DREV-TM-9703 Table IX multiple-fit; summary_vs_measured.csv,

@@ -18,7 +18,7 @@ MC_OUT  = $(abspath $(ROOT))/examples/out/mc
 PN_DIR  = build/panel
 PN_OUT  = $(abspath $(ROOT))/examples/out/panel
 
-.PHONY: html pdf figures logo tikz plots screens data clean
+.PHONY: html pdf figures logo tikz plots screens data clean calibration-figures
 
 html:
 	$(PY) sphinx-build -b html -W --keep-going source build/html
@@ -26,7 +26,7 @@ html:
 pdf:
 	LATEXOPTS="-interaction=nonstopmode -halt-on-error" $(PY) sphinx-build -M latexpdf source build
 
-figures: logo tikz plots screens
+figures: logo tikz plots screens calibration-figures
 
 # The logo is used as SVG in HTML and as PDF in LaTeX.
 logo:
@@ -72,3 +72,7 @@ plots: data
 
 clean:
 	rm -rf build $(GEN)
+
+# Uses the checked-in calibration reports; does not run CFD or refit.
+calibration-figures:
+	$(PY) python scripts/plot_basic_finner_calibration.py

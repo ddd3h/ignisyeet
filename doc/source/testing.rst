@@ -59,14 +59,14 @@ CI（``.github/workflows/ci.yml``）は、``cargo test --release --locked``、�
    ``panel``¦35¦1¦36
    ``sim``¦152¦0¦152
    ``cfd``¦420¦24¦444
-   ``cli``¦266¦1¦267
-   Rust の合計¦995¦26¦1021
+   ``cli``¦280¦1¦281
+   Rust の合計¦1009¦26¦1035
    Python（``python/test_plot.py``）¦42¦0¦42
    shell（``scripts/test-install-codes.sh``）¦1 本¦¦
 
 各クレートの内容は :ref:`sec-testing-crates` に、Python と shell は :ref:`sec-testing-python` に述べる。
 
-``cli`` の数には、``crates/cli/tests`` の 27 件（設定キーとエラーコードのドキュメントとの対応、``cfd-gci`` の通し、``--version`` のコミット）を含む。
+``cli`` の数には、``crates/cli/tests`` の 31 件（設定キーとエラーコードのドキュメントとの対応、``cfd-gci`` の通し、``--version`` のコミット）を含む。
 ``cfd`` の数には ``crates/cfd/tests`` の 37 件を含む。そのうち SU2 や gmsh を使う 19 件と、``quality`` の計時の 5 件が ``#[ignore]`` である。
 :numref:`fig-test-counts` は、同じ数を棒グラフにしたものである。数は ``cargo test --release --workspace -- --list`` と ``-- --list --ignored`` の出力による（出所は ``doc/data/testing/test_counts.csv`` の先頭の行にある）。
 
@@ -462,7 +462,7 @@ SU2 を使うケースには、所要時間が 5 分や 30 分と注記された
 
 .. _sec-testing-cli:
 
-``cli``\ （267 件、``#[ignore]`` 1 件）
+``cli``\ （278 件、``#[ignore]`` 1 件）
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. csv-table:: ``cli`` のテスト
@@ -478,7 +478,8 @@ SU2 を使うケースには、所要時間が 5 分や 30 分と注記された
    ``report``、``kml``¦20、11¦レポートの節と数値、表の出所と品質と底面抗力の表示（Mach 数ごとの翼端の縁の細分化と近い後流の箱を含む）、注意の表示、エスケープ、KML の構造と色、誤差楕円、校正後の曲線の値、校正の注意に飛翔と同じ実行の範囲外参照回数を表示すること
    ``gci``、``rans_defaults_tests``¦7、3¦``cfd-gci`` の出力の形と、条件 G4 のケースの収束の読み方、RANS の既定で書くケースのファイルが保存した計算のものと同じで、前の既定を書き出した設定が前のファイルを書くこと
    ``report_svg``、``view``、``ui``、``outfile``¦5、4、3、2¦SVG の目盛りと間引き、端末の表示、メッセージの表示、書き込みが途中で壊れないことと実行中のロック
-   ``tests/``\ （結合）¦27¦設定キーとエラーコードのドキュメントの対応、``cfd-gci`` の通しと終了ステータス、``--version`` がチェックアウトのコミットを示すこと
+   ``tests/``\ （結合）¦29¦設定キーとエラーコードのドキュメントの対応、``cfd-gci`` と ``calibrate`` の通しと終了ステータス、校正による試料機体の到達高度の変化、``--version`` がチェックアウトのコミットを示すこと
+   ``calibrate``¦9¦定数と一次式の回復、Mach 単位の LOO、重み、モデル選択、除外行、単位、決定性、必要性、表の割線と零迎角軸力、Cma の比較
    ``calibration``¦1¦校正の適用とメタデータの記録、範囲外の参照回数、範囲外とばらつきの警告
 
 .. _sec-testing-python:
@@ -490,6 +491,9 @@ Python と shell のテスト
 作図の元になる量の計算（一般の係数表からの合計と傾き、静安定余裕、高度の基準）、失敗した計算の扱い、スキップした図の古い PNG の削除、出力が古いことの検出、使えない結果の帯の表示を確かめる。
 たとえば、一般の係数表から :math:`C_D`、:math:`C_{N\alpha}`、:math:`x_{cp}` の合計を作る処理は、成分に定数を入れた人工の表を作り、合計が定数どおりになることを ``assert_allclose`` で確かめる。
 図の見た目は確かめない。作図関数が例外なく図を出し、必要な要素（凡例、帯、軸）を含むかどうかだけを見る。
+
+``doc/scripts/tests/test_basic_finner_calibration.py`` の 2 件は、参照値・単位・重み・除外フラグと、参照 CSV の再現性を確かめる。
+``uv run --with pytest --with numpy pytest doc/scripts/tests -q`` で文書のデータ用テストとともに実行できる。
 
 ``scripts/test-install-codes.sh`` は、``install.sh`` の ``die``\ 、``warn`` がすべてコードを持つこと、コードがドキュメントにあり、ドキュメントのコードが使われていることを確かめる。
 さらに ``install.sh --bogus`` と ``--version 1.2`` を実際に実行して、終了ステータスとメッセージの形を確かめる。

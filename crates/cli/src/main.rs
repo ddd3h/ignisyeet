@@ -5243,15 +5243,17 @@ mod tests {
         assert_eq!(a.frame.aft_direction.map(f64::round), b.frame.aft_direction.map(f64::round));
         let (fa, fb) = (a.fins.as_ref().unwrap(), b.fins.as_ref().unwrap());
         assert_eq!(fa.count, fb.count);
-        for (n, x, y) in [
-            ("root_chord", fa.root_chord, fb.root_chord),
-            ("tip_chord", fa.tip_chord, fb.tip_chord),
-            ("span", fa.span, fb.span),
-            ("thickness", fa.thickness, fb.thickness),
-            ("te_thickness", fa.trailing_edge_thickness(), fb.trailing_edge_thickness()),
-            ("x_le_root", fa.x_le_root, fb.x_le_root),
+        // The trailing-edge thickness is read on the last slice of the root, a fraction of a millimetre before the edge, where
+        // the wedge is a little thinner: it depends on where the slices fall, and the tolerance is wider.
+        for (n, x, y, rel) in [
+            ("root_chord", fa.root_chord, fb.root_chord, 5e-3),
+            ("tip_chord", fa.tip_chord, fb.tip_chord, 5e-3),
+            ("span", fa.span, fb.span, 5e-3),
+            ("thickness", fa.thickness, fb.thickness, 5e-3),
+            ("te_thickness", fa.trailing_edge_thickness(), fb.trailing_edge_thickness(), 1e-2),
+            ("x_le_root", fa.x_le_root, fb.x_le_root, 5e-3),
         ] {
-            close(n, x, y, 5e-3);
+            close(n, x, y, rel);
         }
         assert!((fa.sweep - fb.sweep).abs() < 1e-4, "sweep {} {}", fa.sweep, fb.sweep);
         // The radius profile: the largest difference is a small fraction of the radius (the CAD surface is cut by

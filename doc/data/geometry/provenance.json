@@ -1,5 +1,5 @@
 {
- "commit": "7124e11",
+ "commit": "d86a23f",
  "binary": "ignisyeet",
  "tools": "gmsh 4.15.2 (python, OpenCASCADE)",
  "sample_stl_warnings": [],
@@ -16,13 +16,13 @@
  "basic_finner_cad_tessellation": {
   "solids": 1,
   "faces": 20,
-  "triangles": 284008,
+  "triangles": 278870,
   "notes": []
  },
  "basic_finner_cad_warnings": [],
  "basic_finner_barrowman": {
-  "max_abs_dCNa_per_rad": 0.0027008681958395897,
-  "max_abs_dXcp_m": 9.948328106912374e-06,
+  "max_abs_dCNa_per_rad": 0.002640354828065128,
+  "max_abs_dXcp_m": 9.687648485967593e-06,
   "machs": "0 .. 4.5 (226 values), alpha = 0"
  },
  "sections": {
@@ -79,5 +79,5 @@
   "python scripts/geometry_gmsh.py examples/sample_rocket.step doc/data/geometry   (faces, fine tail tessellation, coarse tessellation)"
  ],
  "cfd_prefix": "IGNISYEET_CFD_PREFIX (the sample.toml has no [aero.cfd] prefix; the Basic Finner configuration has)",
- "date": "2026-10-11"
+ "date": "2026-10-31"
 }

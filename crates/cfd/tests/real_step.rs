@@ -562,4 +562,3 @@ fn the_rans_mesh_of_a_slender_rocket_with_thin_fins_keeps_the_blunt_edge_faces()
     assert!(m.stats.nodes > 100_000 && m.stats.bl_layers > 10, "{:?}", m.stats);
     let _ = std::fs::remove_dir_all(&dir);
 }
-

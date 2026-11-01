@@ -161,11 +161,17 @@ mod tests {
     }
 
     #[test]
-    fn the_script_skips_the_identity_transform_that_the_extract_mode_passes() {
-        // OpenCASCADE rebuilds the curves of a shape with the transform and fails on the trimmed curves that CAD systems
-        // write into IGES files; the extraction keeps the frame of the file, so it must not run the transform at all.
-        let list = IDENTITY.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>().join(", ");
-        assert!(SCRIPT.contains(&format!("if list(p[\"affine\"]) != [{list}]:\n        occ.affineTransform")));
+    fn the_script_moves_a_rigid_frame_map_as_a_rigid_body_and_does_the_extraction_without_a_transform() {
+        // OpenCASCADE rebuilds the curves of a shape with the general affine map and fails on the trimmed curves that CAD
+        // systems write into IGES files; the identity (the extraction keeps the frame of the file) is not applied at all, a
+        // rotation with a translation is applied with `rotate` and `translate`, and only another map takes `affineTransform`.
+        let a = SCRIPT.find("def move_to_frame(").unwrap();
+        let body = &SCRIPT[a..a + SCRIPT[a..].find("\ndef load(").unwrap()];
+        let rigid = body.find("occ.rotate(").unwrap();
+        assert!(body.find("np.allclose(r, np.eye(3)").unwrap() < rigid && body.contains("occ.translate("), "{body}");
+        assert!(body.rfind("occ.affineTransform(").unwrap() > rigid, "{body}");
+        assert_eq!(SCRIPT.matches("occ.affineTransform(").count(), 1);
+        assert!(SCRIPT.contains("move_to_frame(vols, p[\"affine\"])"));
     }
 
     #[test]

@@ -109,6 +109,35 @@ def prime_iges_reader():
     gmsh.option.setString("Geometry.OCCTargetUnit", "M")
 
 
+def rotation_axis_angle(r):
+    """Axis (unit vector) and angle [rad] of the rotation matrix `r`."""
+    ev, vec = np.linalg.eig(r)
+    ax = np.real(vec[:, np.argmin(abs(ev - 1.0))])
+    ax = ax / np.linalg.norm(ax)
+    u = np.cross(ax, [1.0, 0.0, 0.0] if abs(ax[0]) < 0.9 else [0.0, 1.0, 0.0])
+    u = u / np.linalg.norm(u)
+    return ax, math.atan2(float(np.dot(ax, np.cross(u, r @ u))), float(np.dot(u, r @ u)))
+
+
+def move_to_frame(vols, affine):
+    """Moves the volumes by the affine map `affine` (3 x 4, row by row). The extraction keeps the frame of the file (identity):
+    nothing is done then. A rotation with a translation moves the shape as a rigid body, which keeps its curves. The general
+    map (`affineTransform`) rebuilds every curve of the shape and fails on the trimmed curves that CAD systems write into IGES
+    files, so it is used only for a map that is not a rigid motion."""
+    m = np.array(affine, dtype=float).reshape(3, 4)
+    r, t = m[:, :3], m[:, 3]
+    if np.allclose(r, np.eye(3), atol=1e-12):
+        if np.any(t != 0.0):
+            occ.translate(vols, float(t[0]), float(t[1]), float(t[2]))
+        return
+    if np.allclose(r.T @ r, np.eye(3), atol=1e-9) and np.linalg.det(r) > 0.0:
+        ax, ang = rotation_axis_angle(r)
+        occ.rotate(vols, 0.0, 0.0, 0.0, float(ax[0]), float(ax[1]), float(ax[2]), ang)
+        occ.translate(vols, float(t[0]), float(t[1]), float(t[2]))
+        return
+    occ.affineTransform(vols, affine)
+
+
 def load(heal):
     """Imports the file into a fresh model; returns (volumes, notes)."""
     prime_iges_reader()
@@ -135,10 +164,7 @@ def load(heal):
     if p["unit_scale"] != 1.0:
         s = p["unit_scale"]
         occ.dilate(vols, 0, 0, 0, s, s, s)
-    # The extraction keeps the frame of the file (identity): the transform is skipped then, because OpenCASCADE rebuilds
-    # the curves of the shape with it and fails on the trimmed curves that CAD systems write into IGES files.
-    if list(p["affine"]) != [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]:
-        occ.affineTransform(vols, p["affine"])
+    move_to_frame(vols, p["affine"])
     occ.synchronize()
     if len(vols) > 1:
         out, _ = occ.fuse(vols[:1], vols[1:])

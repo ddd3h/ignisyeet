@@ -60,14 +60,14 @@ CI（``.github/workflows/ci.yml``）は、``cargo test --release --locked``、�
    ``sim``¦152¦0¦152
    ``cfd``¦421¦24¦445
    ``cli``¦280¦1¦281
-   Rust の合計¦1015¦26¦1041
+   Rust の合計¦1015¦27¦1042
    Python（``python/test_plot.py``）¦42¦0¦42
    shell（``scripts/test-install-codes.sh``）¦1 本¦¦
 
 各クレートの内容は :ref:`sec-testing-crates` に、Python と shell は :ref:`sec-testing-python` に述べる。
 
 ``cli`` の数には、``crates/cli/tests`` の 31 件（設定キーとエラーコードのドキュメントとの対応、``cfd-gci`` の通し、``--version`` のコミット）を含む。
-``cfd`` の数には ``crates/cfd/tests`` の 37 件を含む。そのうち SU2 や gmsh を使う 19 件と、``quality`` の計時の 5 件が ``#[ignore]`` である。
+``cfd`` の数には ``crates/cfd/tests`` の 38 件を含む。そのうち SU2 や gmsh を使う 20 件と、``quality`` の計時の 5 件が ``#[ignore]`` である。
 :numref:`fig-test-counts` は、同じ数を棒グラフにしたものである。数は ``cargo test --release --workspace -- --list`` と ``-- --list --ignored`` の出力による（出所は ``doc/data/testing/test_counts.csv`` の先頭の行にある）。
 
 .. _fig-test-counts:
@@ -304,13 +304,14 @@ CFD の実行制御（``crates/cfd/src/runner.rs`` の 63 件の多く）は、S
 たとえば ``runs_matrix_with_warm_starts_and_progress`` は、擬似の SU2 が係数を 0.05 :math:`\alpha` のように返すので、6 ケースの結果が手計算の値と一致し、冷えた開始が 1 ケースだけで残りが温かい開始であることを確かめる。
 この型のテストは Unix の shell と ``bc`` を使う。
 
-実際のソルバやメッシャを走らせるテストは、``crates/cfd/tests`` の ``real_su2.rs`` と ``real_step.rs`` の 19 件で、すべて ``#[ignore]`` である。
+実際のソルバやメッシャを走らせるテストは、``crates/cfd/tests`` の ``real_su2.rs`` と ``real_step.rs`` の 20 件で、すべて ``#[ignore]`` である。
 ``real_su2.rs`` の 9 件は、たとえば半頂角 10° の円すいと円柱の Mach 2 の圧力係数を Taylor–Maccoll の値と 10 % 以内で比べ（``cone_cp_matches_taylor_maccoll``）、
 RANS のプリズム層のメッシュが有効であること、STL の和集合が種数 0 で、メッシュを切れることを確かめる。
-``real_step.rs`` の 10 件は、CAD の B-rep（STEP）の壁面を使う。サンプルを全領域でメッシュし、SU2 が読めること、単位を誤った STEP を位置合わせが検出すること、対称な形状が 1/4 領域と 1/2 領域になることを確かめる。
+``real_step.rs`` の 11 件は、CAD の B-rep（STEP）の壁面と、再構成した壁面の RANS メッシュを使う。サンプルを全領域でメッシュし、SU2 が読めること、単位を誤った STEP を位置合わせが検出すること、対称な形状が 1/4 領域と 1/2 領域になることを確かめる。
 Basic Finner の翼端の平らな 4 面が選ばれ、縁を細かくしたメッシュができること、``tip_refinement = false`` で細かくしないメッシュになること、RANS のある Mach 数のメッシュがほかの Mach 数によらず同じになることも確かめる。
+細長い機体に薄いフィン（2 mm）を付けた形状の RANS メッシュが、フィンの縁の面を壁面に残したまま作れることも確かめる。
 SU2 を使うケースには、所要時間が 5 分や 30 分と注記されたものがある。
-``#[ignore]`` は 26 件で、残りの 7 件は計時（``panel`` の ``default_table_timing`` と、``cfd`` の ``quality`` の、ノードの依存の測定と失敗したケースの補間の時間を測る 5 件）と積分法の比較表の出力（``cli`` の ``integrator_matrix_report``）である。
+``#[ignore]`` は 27 件で、残りの 7 件は計時（``panel`` の ``default_table_timing`` と、``cfd`` の ``quality`` の、ノードの依存の測定と失敗したケースの補間の時間を測る 5 件）と積分法の比較表の出力（``cli`` の ``integrator_matrix_report``）である。
 
 .. _sec-testing-cli-e2e:
 
@@ -435,7 +436,7 @@ SU2 を使うケースには、所要時間が 5 分や 30 分と注記された
 
 .. _sec-testing-cfd:
 
-``cfd``\ （445 件、``#[ignore]`` 24 件）
+``cfd``\ （446 件、``#[ignore]`` 25 件）
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. csv-table:: ``cfd`` のテスト
@@ -458,7 +459,7 @@ SU2 を使うケースには、所要時間が 5 分や 30 分と注記された
    ``fidelity``、``symmetry``¦6、7¦表面の距離（総当たりとの一致）、対称性の判定と決定
    ``general``、``history``、``tools``¦8、8、9¦鏡像で象限を補う、履歴の読み取りと収束と発散の判定、ツールの検出とバージョンの警告
    ``case``、``asymmetry``、``cad_input``、``stl_mesh``、``lib``¦5、3、4、2、25¦ケースの順序とハッシュ、分類の保存、非対称の補正、CAD の入力、STL の底面の扱い、資源の割り当て、エラーコードの対応、係数表の出所の記録とケースの状態ごとの数、境界ごとの軸力の列がないときの警告と底面の理由、キャッシュのキー
-   ``tests/``\ （結合）¦37¦実際の SU2 と gmsh を使う 19 件（前節、``#[ignore]``）、保存した実際の SU2 の履歴での収束の分類、格子収束指標と最小二乗の不確かさを厳密解、文献の値、保存した結果のファイルと比べる確認
+   ``tests/``\ （結合）¦38¦実際の SU2 と gmsh を使う 20 件（前節、``#[ignore]``）、保存した実際の SU2 の履歴での収束の分類、格子収束指標と最小二乗の不確かさを厳密解、文献の値、保存した結果のファイルと比べる確認
 
 .. _sec-testing-cli:
 

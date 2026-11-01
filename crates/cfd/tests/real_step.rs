@@ -498,3 +498,67 @@ fn the_rans_mesh_of_the_basic_finner_refines_the_tip_edges_and_false_gives_the_u
     assert_ne!(off.hash, on.hash);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A slender rocket in metres: tangent ogive of 0.28 m, tube of 2.4 m to the base, outside radius 70.5 mm, four flat plates
+/// of 2 mm (200 mm root, 100 mm tip, 90 mm span, 75 mm sweep) whose root trailing edge is flush with the base.
+fn thin_finned_rocket() -> (Vec<Triangle>, geom::Geometry) {
+    let (r, l_nose, l_total, n) = (0.0705_f64, 0.28_f64, 2.4_f64, 96_usize);
+    let rho = (r * r + l_nose * l_nose) / (2.0 * r);
+    let at = |x: f64, ang: f64| -> Vec3 {
+        let rr = if x < l_nose { (rho * rho - (l_nose - x).powi(2)).sqrt() + r - rho } else { r };
+        Vec3::new(rr * ang.cos(), rr * ang.sin(), l_total - x)
+    };
+    let mut tris: Vec<Triangle> = Vec::new();
+    let xs: Vec<f64> = (0..=60).map(|i| l_nose * i as f64 / 60.0).chain([l_total * 0.5, l_total]).collect();
+    for w in xs.windows(2) {
+        for j in 0..n {
+            let (a0, a1) = (std::f64::consts::TAU * j as f64 / n as f64, std::f64::consts::TAU * (j + 1) as f64 / n as f64);
+            let (p, q, u, v) = (at(w[0], a0), at(w[0], a1), at(w[1], a1), at(w[1], a0));
+            if w[0] > 0.0 {
+                tris.push([p, q, u]);
+            }
+            tris.push([p, u, v]);
+        }
+    }
+    let tip = Vec3::new(0.0, 0.0, l_total);
+    for j in 0..n {
+        let (a0, a1) = (std::f64::consts::TAU * j as f64 / n as f64, std::f64::consts::TAU * (j + 1) as f64 / n as f64);
+        tris.push([tip, at(xs[1], a0), at(xs[1], a1)]);
+        let c = Vec3::new(0.0, 0.0, 0.0);
+        tris.push([c, at(l_total, a1), at(l_total, a0)]);
+    }
+    for k in 0..4 {
+        let a = k as f64 * std::f64::consts::FRAC_PI_2;
+        let p = |rad: f64, t: f64, x: f64| Vec3::new(rad * a.cos() - t * a.sin(), rad * a.sin() + t * a.cos(), l_total - x);
+        let poly = [(0.0700, 2.2000), (0.1605, 2.2750), (0.1605, 2.3750), (0.0700, 2.4000)];
+        let v: Vec<Vec3> = [-0.001, 0.001].iter().flat_map(|&t| poly.iter().map(move |&(rad, x)| (rad, t, x))).map(|(rad, t, x)| p(rad, t, x)).collect();
+        let quad = |a: usize, b: usize, c: usize, d: usize, tris: &mut Vec<Triangle>| {
+            tris.push([v[a], v[b], v[c]]);
+            tris.push([v[a], v[c], v[d]]);
+        };
+        quad(0, 3, 2, 1, &mut tris);
+        quad(4, 5, 6, 7, &mut tris);
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            quad(i, j, j + 4, i + 4, &mut tris);
+        }
+    }
+    let g = extract(&tris, &ExtractOptions::default()).unwrap();
+    (tris, g)
+}
+
+#[test]
+#[ignore = "needs gmsh (IGNISYEET_CFD_PREFIX); about 1 minute"]
+fn the_rans_mesh_of_a_slender_rocket_with_thin_fins_keeps_the_blunt_edge_faces() {
+    // The blunt edge of a fin is a face about 4 % of the fin thickness wide: 0.08 mm for 2 mm plates. It must not be taken
+    // for the cut of the half model (a face within 1e-4 of the length of the plane y = 0), or the wall has an open edge.
+    let (raw, g) = thin_finned_rocket();
+    let f = g.fins.as_ref().unwrap();
+    assert!((f.thickness - 0.002).abs() < 1e-4 && f.count == 4, "{f:?}");
+    assert!(0.0392 * f.thickness < 1e-4 * g.length, "the fin edge face must be thinner than 1e-4 of the length for this test to test anything");
+    let dir = tmp("thin_fins");
+    let opt = CfdOptions { ranks_per_case: 4, parallel_cases: 1, alphas_deg: vec![0.0, 4.0], machs: vec![0.3], ..CfdOptions::rans() };
+    let m = cfd::mesh_for_mach(&g, &opt, &aero::AeroOptions::default(), &dir, &budget(), Some(&raw), 0.3).unwrap();
+    assert!(m.stats.nodes > 100_000 && m.stats.bl_layers > 10, "{:?}", m.stats);
+    let _ = std::fs::remove_dir_all(&dir);
+}

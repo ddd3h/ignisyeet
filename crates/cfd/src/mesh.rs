@@ -1428,11 +1428,11 @@ mod tests {
             ("stl", stl),
         ];
         let want = [
-            ("euler", "7999c85c7f7528e8", "23915d7db9fe60a4"),
-            ("euler_wall6", "66cd451b6b4f3a14", "2fee8e9f7d75d238"),
-            ("euler_fin_size", "13a6d4b27fb64a45", "c1f1e29cd2ed623b"),
-            ("rans", "e01a3e1c12a1b62a", "706cb361ba52ebe6"),
-            ("rans_wall3_yplus2", "eb868958534796c8", "1376913feaa272c4"),
+            ("euler", "7999c85c7f7528e8", "4c4ec9c4982b1f17"),
+            ("euler_wall6", "66cd451b6b4f3a14", "df9c4786d90af66b"),
+            ("euler_fin_size", "13a6d4b27fb64a45", "3fd985f03ffb7718"),
+            ("rans", "e01a3e1c12a1b62a", "842414cf857b023d"),
+            ("rans_wall3_yplus2", "eb868958534796c8", "8fb7f1c995565cf7"),
             ("stl", "d3345145954c995a", "9b4c74d33c9c8f47"),
         ];
         assert_eq!(cases.len(), want.len());

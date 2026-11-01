@@ -564,7 +564,8 @@ def boundary_layer_mesh(parts):
 
     if quarter:
         die("IY-F045", "the prismatic boundary layer is not built on the quarter domain")
-    tol = 1e-4 * L
+    # The cut is the plane y = 0 itself; a thin face of the shape (the edge of a thin fin) must not come under this tolerance.
+    cut_tol = max(1e-6 * L, 1e-6)
     if half:
         box = occ.addBox(-L, 0.0, -2.0 * L, 3.0 * L, 2.0 * L, 4.0 * L)
         occ.intersect(parts, [(3, box)])
@@ -575,7 +576,7 @@ def boundary_layer_mesh(parts):
     body, cut = [], []
     for _, t in gmsh.model.getBoundary(vols, oriented=False, combined=True):
         b = gmsh.model.getBoundingBox(2, t)
-        if half and b[4] - b[1] < tol and abs(b[1]) < tol:
+        if half and b[4] - b[1] < cut_tol and abs(b[1]) < cut_tol:
             cut.append(t)
         else:
             body.append(t)

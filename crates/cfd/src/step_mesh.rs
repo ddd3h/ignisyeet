@@ -1675,10 +1675,10 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
             cases.push((name, prepare, digest(&p), step_mesh_hash(&p, b"x"), prepare_hash(&p, b"x")));
         }
         let want = [
-            ("euler", "3b0b009d2b7a2f41", "8e0d68a28cd2eb01", "4180c1411ad0fe29", "7845e33c9f412151"),
-            ("euler_wall4", "069108e4f9196478", "95fb9efb3c7038b8", "25df85c25460dfc4", "906dafb304ff2a3e"),
-            ("rans", "8508ff33c42620cc", "0edb1a853bf3d19d", "f3783fef1aeb4083", "906dafb304ff2a3e"),
-            ("rans_wall3", "5d138314e4caaa94", "7decb82a6918131b", "f94985cc2ffcb2a9", "906dafb304ff2a3e"),
+            ("euler", "3b0b009d2b7a2f41", "8e0d68a28cd2eb01", "4a32a15d844be071", "b2a260dc8d72d6f9"),
+            ("euler_wall4", "069108e4f9196478", "95fb9efb3c7038b8", "54993c61e669f2e4", "cf54e4f78a05bb5e"),
+            ("rans", "8508ff33c42620cc", "0edb1a853bf3d19d", "dc156cb10eb994ff", "cf54e4f78a05bb5e"),
+            ("rans_wall3", "5d138314e4caaa94", "7decb82a6918131b", "6e38ac590b0948f1", "cf54e4f78a05bb5e"),
         ];
         assert_eq!(cases.len(), want.len());
         for ((n, a, b, c, d), (wn, wa, wb, wc, wd)) in cases.iter().zip(want) {

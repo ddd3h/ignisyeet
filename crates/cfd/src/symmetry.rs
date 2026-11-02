@@ -311,7 +311,8 @@ pub fn apply(opt: &CfdOptions, d: &SymmetryDecision) -> CfdOptions {
     let sideslip = o.betas_deg.iter().any(|&b| b != 0.0);
     o.shape_symmetry = Some(shape);
     o.z_mirror_mesh = d.meshed == "quarter";
-    o.symmetry = o.symmetry && shape != ShapeSymmetry::None && !sideslip && !o.roll_damping;
+    // A full mesh of a symmetric shape (the half domain could not be cut from a CAD shape) is solved as the full domain.
+    o.symmetry = o.symmetry && shape != ShapeSymmetry::None && !sideslip && !o.roll_damping && d.meshed != "full";
     o
 }
 
@@ -473,5 +474,17 @@ mod tests {
         // The `symmetry = false` switch forces the full domain.
         let d = decide(&opts(None), &plane("y", true), &plane("z", true)).unwrap();
         assert!(!apply(&CfdOptions { symmetry: false, ..opts(None) }, &d).symmetry);
+    }
+
+    #[test]
+    fn a_full_mesh_of_a_symmetric_shape_is_solved_as_the_full_domain() {
+        // The half domain could not be cut from a CAD shape: the decision keeps the shape symmetry and says `full`.
+        for (y, z, shape) in [(true, false, ShapeSymmetry::PitchPlane), (true, true, ShapeSymmetry::Axisymmetric)] {
+            let mut d = decide(&opts(None), &plane("y", y), &plane("z", z)).unwrap();
+            assert_ne!(d.meshed, "full");
+            d.meshed = "full".into();
+            let o = apply(&opts(None), &d);
+            assert_eq!((o.shape(), o.symmetry, o.z_mirror_mesh), (shape, false, false));
+        }
     }
 }

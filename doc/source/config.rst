@@ -781,7 +781,7 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 
        ``aero.cfd.min_iterations``
           整数、``100``\ （RANS は ``400``）
-     - 早期終了の最小反復数。これより前にはケースを止めない。Euler の制限関数もこの反復で固定する（RANS の制限関数は固定しない）。``stable_window`` 以上（:ref:`sec-cfd-int-convergence`）。
+     - 早期終了の最小反復数。これより前にはケースを止めない。Euler の制限関数もこの反復で固定する（RANS の制限関数は固定しない。メッシュに非常に平らな四面体が多いときは Euler も固定しない。:ref:`IY-F550 <IY-F550>`）。``stable_window`` 以上（:ref:`sec-cfd-int-convergence`）。
    * - .. _cfg-aero-cfd-stable_window:
 
        ``aero.cfd.stable_window``

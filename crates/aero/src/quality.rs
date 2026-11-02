@@ -566,6 +566,10 @@ pub struct CfdProvenance {
     /// `None` when the record does not say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nondimensional: Option<bool>,
+    /// Euler: the slope limiter was frozen at `min_iterations` (`true`) or kept active in every case because the mesh has very
+    /// flat tetrahedra (`false`, warning `IY-F550`). `None` for RANS (never frozen), for `jst` and when the record does not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limiter_frozen: Option<bool>,
     /// `panel_mesh` (rebuilt from the CAD geometry), `stl` or `step`.
     pub surface: String,
     pub mesh: MeshProvenance,
@@ -614,6 +618,14 @@ mod tests {
         let old = serde_json::json!({"solver": "SU2", "model": "rans", "scheme": "roe", "surface": "step", "mesh": {}, "cases": {}});
         let p: CfdProvenance = serde_json::from_value(old).unwrap();
         assert_eq!(p.nondimensional, None);
+        // `limiter_frozen` is written only when set (an Euler table); an older record reads as unknown.
+        assert_eq!(p.limiter_frozen, None);
+        assert!(serde_json::to_value(CfdProvenance::default()).unwrap().get("limiter_frozen").is_none());
+        for v in [true, false] {
+            let set = CfdProvenance { limiter_frozen: Some(v), ..Default::default() };
+            let back: CfdProvenance = serde_json::from_value(serde_json::to_value(&set).unwrap()).unwrap();
+            assert_eq!(back.limiter_frozen, Some(v));
+        }
         assert!(serde_json::to_value(CfdProvenance::default()).unwrap().get("nondimensional").is_none());
         for v in [true, false] {
             let set = CfdProvenance { nondimensional: Some(v), ..Default::default() };

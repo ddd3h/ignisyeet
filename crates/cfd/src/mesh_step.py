@@ -65,6 +65,11 @@ def die(code, msg):
     raise SystemExit("[%s] mesh error: %s" % (code, msg))
 
 
+# The marker the caller reads when the half domain cannot be cut from the shape (OpenCASCADE boolean): it then meshes the full
+# domain. Set only for failures of the cut itself, not for a shape without a base.
+HALF_FAILED = "HALF_FAILED"
+
+
 def face_plane(f):
     """(planar, unit normal at the middle of the parameter range) of face `f`. A face is planar when its normals at a
     5 x 5 grid of parameters agree within 1e-6 (a plane exported as a B-spline surface counts; the type alone does not)."""
@@ -572,7 +577,7 @@ def boundary_layer_mesh(parts):
         occ.synchronize()
     vols = gmsh.model.getEntities(3)
     if half and len(vols) != 1:
-        die("IY-F021", "boolean operations produced %d volumes (expected 1); the geometry may be invalid" % len(vols))
+        die("IY-F021", "boolean operations produced %d volumes (expected 1); the geometry may be invalid; %s" % (len(vols), HALF_FAILED))
     body, cut = [], []
     for _, t in gmsh.model.getBoundary(vols, oriented=False, combined=True):
         b = gmsh.model.getBoundingBox(2, t)
@@ -583,8 +588,8 @@ def boundary_layer_mesh(parts):
     wall, cap = classify_body_faces(body)
     print("faces: wall %d, base %d, cut %d" % (len(wall), len(cap), len(cut)))
     if not wall or not cap or (half and not cut):
-        die("IY-F022", "could not classify the boundary faces (wall %d, base %d, cut %d): the shape needs aft-facing faces at its base x = %.4f m"
-            % (len(wall), len(cap), len(cut), L))
+        die("IY-F022", "could not classify the boundary faces (wall %d, base %d, cut %d): the shape needs aft-facing faces at its base x = %.4f m%s"
+            % (len(wall), len(cap), len(cut), L, "; " + HALF_FAILED if half and (not wall or not cut) else ""))
     occ.remove(vols)
     if cut:
         occ.remove([(2, t) for t in cut])
@@ -623,7 +628,8 @@ occ.cut(domain, parts)
 occ.synchronize()
 vols = [t for d, t in gmsh.model.getEntities(3)]
 if len(vols) != 1:
-    die("IY-F021", "boolean operations produced %d volumes (expected 1); the geometry may be invalid" % len(vols))
+    die("IY-F021", "boolean operations produced %d volumes (expected 1); the geometry may be invalid%s"
+        % (len(vols), "; " + HALF_FAILED if half and not quarter else ""))
 vol = vols[0]
 tol = 1e-4 * L
 symm, symz, far, body = [], [], [], []
@@ -643,7 +649,8 @@ if quarter and not wall:
     # The cut with the edge y = z = 0 through the nose tip failed (the caller meshes the half domain instead).
     die("IY-F046", "the quarter domain cannot be cut from the shape (no wall faces left); QUARTER_FAILED")
 if not wall or not far or (half and not symm) or (quarter and not symz):
-    die("IY-F022", "could not classify the boundary faces")
+    # The cut of the half ball has left no wall or no symmetry face: the boolean failed (the full domain has no such cut).
+    die("IY-F022", "could not classify the boundary faces%s" % ("; " + HALF_FAILED if half and not quarter and (not wall or not symm) else ""))
 if not cap:
     die("IY-F047", "no base faces (aft-facing faces at the base x = %.4f m) found; the shape must end in a flat base or use base_treatment = \"fairing\"" % L)
 size_field(wall + cap)

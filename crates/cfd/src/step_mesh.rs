@@ -65,6 +65,8 @@
 //!   same hash skips the stage.
 //! * `step_quarter_failed.json`: the hash of the prepared shape when the quarter domain could not be cut; the same
 //!   shape then meshes the half domain from the start.
+//! * `step_half_failed.json`: the same for the half domain (the full domain is meshed from the start; the shape symmetry
+//!   in effect stays, so both signs of the angles are solved in the full SU2 domain).
 //!
 //! `ignisyeet cfd-check <config> --mesh` prints after the mesh statistics a report starting with
 //! `CAD surface (surface = "step", base treatment: ...):` with the lines `file`, `shape`, `details`, `domain` (two
@@ -1077,6 +1079,12 @@ pub fn ensure_mesh_step(
     if decision.meshed == "quarter" && std::fs::read_to_string(&quarter_stamp).is_ok_and(|t| t.trim() == prep_hash) {
         half_instead_of_quarter(&mut decision);
     }
+    // The same for the half (y >= 0): when its boolean fails on the imported shape, the full domain is meshed (the mesh needs no
+    // cut). The case matrix is that of the shape symmetry in effect; only the SU2 domain and the cost change.
+    let half_stamp = dir.join("step_half_failed.json");
+    if decision.meshed == "half" && std::fs::read_to_string(&half_stamp).is_ok_and(|t| t.trim() == prep_hash) {
+        full_instead_of_half(&mut decision);
+    }
     if report.solids > 1 {
         warnings.push(format!("[IY-F512] the CAD file holds {} disjoint solids; all of them are walls of the CFD mesh", report.solids));
     }
@@ -1152,6 +1160,12 @@ pub fn ensure_mesh_step(
                     half_instead_of_quarter(&mut decision);
                     continue 'meshes;
                 }
+                Err(e) if decision.meshed == "half" && e.to_string().contains(HALF_FAILED) => {
+                    eprintln!("note: aero.cfd: the half domain cannot be cut from the CAD shape; meshing the full domain");
+                    std::fs::write(&half_stamp, &prep_hash)?;
+                    full_instead_of_half(&mut decision);
+                    continue 'meshes;
+                }
                 Err(e) if opt.model == FlowModel::Rans => return Err(mesh::mesh_error_at(e, mach)),
                 Err(e) => return Err(e),
             }
@@ -1204,6 +1218,17 @@ pub fn tip_selection(opt: &CfdOptions, faces: &[FaceInfo], geom: &Geometry) -> O
 /// Marker of `mesh_step.py` when the quarter domain cannot be cut from the shape.
 const QUARTER_FAILED: &str = "QUARTER_FAILED";
 
+/// Marker of `mesh_step.py` when the half domain cannot be cut from the shape.
+const HALF_FAILED: &str = "HALF_FAILED";
+
+/// The decision when the half domain cannot be cut: the shape symmetry in effect stays (it was verified on the surface), the mesh
+/// is the full domain, so the SU2 domain is the full one ([`symmetry::apply`]) and both signs of the angles are solved as for
+/// any symmetry without the quarter mesh.
+fn full_instead_of_half(d: &mut SymmetryDecision) {
+    d.meshed = "full".into();
+    d.reason += "; the half domain cannot be cut from the CAD shape (OpenCASCADE boolean), so the full domain is meshed";
+}
+
 fn half_instead_of_quarter(d: &mut SymmetryDecision) {
     d.meshed = "half".into();
     d.reason += "; the quarter domain cannot be cut from the CAD shape (OpenCASCADE boolean), so the half is meshed and -alpha is solved";
@@ -1233,7 +1258,7 @@ fn run_mesh(opt: &CfdOptions, dir: &Path, params: &StepParams, bytes: &[u8]) -> 
     std::fs::write(dir.join("params.json"), serde_json::to_string_pretty(params)?)?;
     let what = "gmsh meshing of the CAD surface";
     if let Err(e) = run_python(&py, prefix.as_deref(), dir, "mesh_step.py", "params.json", "mesh.log", "MESH_OK", what) {
-        if params.bl.is_some() || e.to_string().contains(QUARTER_FAILED) {
+        if params.bl.is_some() || e.to_string().contains(QUARTER_FAILED) || e.to_string().contains(HALF_FAILED) {
             return Err(e);
         }
         // HXT can fail on a surface mesh it cannot recover; Delaunay (a fresh process) is slower but more tolerant.
@@ -1675,10 +1700,10 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
             cases.push((name, prepare, digest(&p), step_mesh_hash(&p, b"x"), prepare_hash(&p, b"x")));
         }
         let want = [
-            ("euler", "3b0b009d2b7a2f41", "8e0d68a28cd2eb01", "4a32a15d844be071", "b2a260dc8d72d6f9"),
-            ("euler_wall4", "069108e4f9196478", "95fb9efb3c7038b8", "54993c61e669f2e4", "cf54e4f78a05bb5e"),
-            ("rans", "8508ff33c42620cc", "0edb1a853bf3d19d", "dc156cb10eb994ff", "cf54e4f78a05bb5e"),
-            ("rans_wall3", "5d138314e4caaa94", "7decb82a6918131b", "6e38ac590b0948f1", "cf54e4f78a05bb5e"),
+            ("euler", "3b0b009d2b7a2f41", "8e0d68a28cd2eb01", "313943c8bb94827d", "5de98d47ca2a186d"),
+            ("euler_wall4", "069108e4f9196478", "95fb9efb3c7038b8", "066a73f022c6332c", "8d4b49f83a63f506"),
+            ("rans", "8508ff33c42620cc", "0edb1a853bf3d19d", "b94471738cce08b3", "8d4b49f83a63f506"),
+            ("rans_wall3", "5d138314e4caaa94", "7decb82a6918131b", "21d3ddf5bf649afd", "8d4b49f83a63f506"),
         ];
         assert_eq!(cases.len(), want.len());
         for ((n, a, b, c, d), (wn, wa, wb, wc, wd)) in cases.iter().zip(want) {
@@ -1932,6 +1957,50 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
         assert_eq!(tip_selection(&step(CfdOptions { base_treatment: Some(BaseTreatment::Flat), ..Default::default() }), std::slice::from_ref(&tip), &g), None);
         // RANS on a shape without a tip face: asked for, nothing found.
         assert!(matches!(tip_selection(&rans, &[], &g), Some(tip_edges::Selection::NoTipFace(_))));
+    }
+
+    /// A mirror check that passed (`ok`) or failed.
+    fn plane_check(name: &str, ok: bool) -> crate::symmetry::PlaneCheck {
+        crate::symmetry::PlaneCheck {
+            plane: name.into(),
+            symmetric: ok,
+            max_mismatch: if ok { 1e-9 } else { 0.007 },
+            vertices: 10,
+            vertices_matched: if ok { 10 } else { 6 },
+            triangulation_identical: ok,
+            tolerance: 1e-6,
+            reason: (!ok).then(|| "feature not mirrored".to_string()),
+        }
+    }
+
+    #[test]
+    fn a_half_domain_that_cannot_be_cut_is_meshed_as_the_full_domain() {
+        // A shape symmetric about y = 0 only: the half domain (pitch plane), then the fallback to the full domain.
+        let opt = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), alphas_deg: vec![0.0, 4.0], ..Default::default() };
+        let mut d = crate::symmetry::decide(&opt, &plane_check("y", true), &plane_check("z", false)).unwrap();
+        assert_eq!((d.chosen.as_str(), d.meshed.as_str()), ("pitch_plane", "half"));
+        full_instead_of_half(&mut d);
+        assert_eq!((d.chosen.as_str(), d.meshed.as_str()), ("pitch_plane", "full"));
+        assert!(d.reason.contains("the half domain cannot be cut from the CAD shape"), "{}", d.reason);
+        // The options to run with: the full SU2 domain, the shape symmetry of the verified surface, both signs of the angles.
+        let ropt = crate::symmetry::apply(&opt, &d);
+        assert!(!ropt.symmetry && !ropt.z_mirror_mesh);
+        assert_eq!(ropt.shape(), crate::config::ShapeSymmetry::PitchPlane);
+        let a: Vec<f64> = crate::case::case_list(&ropt).iter().map(|c| c.alpha_deg).collect();
+        assert!(a.contains(&-4.0) && a.contains(&4.0) && a.contains(&0.0), "{a:?}");
+        // After the quarter fallback the chain continues: quarter -> half -> full.
+        let mut q = crate::symmetry::decide(&opt, &plane_check("y", true), &plane_check("z", true)).unwrap();
+        assert_eq!(q.meshed, "quarter");
+        half_instead_of_quarter(&mut q);
+        assert_eq!(q.meshed, "half");
+        full_instead_of_half(&mut q);
+        assert_eq!((q.chosen.as_str(), q.meshed.as_str()), ("axisymmetric", "full"));
+        assert!(q.reason.contains("quarter domain cannot be cut") && q.reason.contains("half domain cannot be cut"), "{}", q.reason);
+        // The script names the marker where the cut of the half domain fails (volume count, no wall, no symmetry face) and not
+        // for a shape without a base, which the full domain would not cure.
+        assert!(SCRIPT.contains(&format!("HALF_FAILED = \"{HALF_FAILED}\"")));
+        assert!(SCRIPT.matches("HALF_FAILED").count() >= 6, "{}", SCRIPT.matches("HALF_FAILED").count());
+        assert!(SCRIPT.contains("(not wall or not symm)") && SCRIPT.contains("(not wall or not cut)"));
     }
 
     #[test]

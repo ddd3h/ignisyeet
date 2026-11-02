@@ -712,7 +712,7 @@ KML の出力は ``output.kml`` で切れる。
 
 識別子に入る、つまり変えると表を作り直す入力は、次のとおりである。
 
-* 入力の CAD データ（STL を含む）のファイルの中身と、そこから抽出した形状（``rocket.stl_scale``、``rocket.cad_unit``、``rocket.nose_direction``、``rocket.fin_override``、フィンのカント ``rocket.fin_cant_deg`` を反映したもの）。
+* 入力の CAD データ（STL を含む）のファイルの中身と、そこから抽出した形状（``rocket.stl_scale``、``rocket.cad_unit``、``rocket.nose_direction``、``rocket.fin_override``、フィンのカント ``rocket.fin_cant_deg`` を反映したもの）。抽出した形状の数値は有効数字 12 桁に丸めて照合するので、別の計算機で作った表も、数値の最後の桁のずれでは別の表にならない。
 * ``aero`` の設定のうち、選んだ手法のもの。``method = "barrowman"`` のとき ``aero.panel`` と ``aero.cfd`` を変えても、表は変わらない。CFD の資源と置き場所のキー（``prefix``、``su2``、``mpi``、``ranks_per_case``、``parallel_cases``、``timeout_minutes``、``workdir``）も入らない。
 * 大気（``atmosphere``）、射点の標高（``launch.altitude``）、表面粗さ、フィンの縁の形、追加の抗力（``rocket.extra_cd``）、ノズルの出口径。
 * プログラムのバージョンと、空力モデルの内部の版。更新したときは、古い表を作り直す。

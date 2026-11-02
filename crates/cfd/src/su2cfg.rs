@@ -62,7 +62,8 @@
 //!
 //! Euler: Roe (`scheme = "roe"`) or HLLC (`scheme = "hllc"`, the same file with `CONV_NUM_METHOD_FLOW= HLLC`) with MUSCL
 //! reconstruction (weighted-least-squares gradients) and the Venkatakrishnan limiter (`VENKAT_LIMITER_COEFF = 0.05`),
-//! frozen at `min_iterations` (`LIMITER_ITER`; unfrozen, the limiter switching keeps the residual near 1e-4).
+//! frozen at `min_iterations` (`LIMITER_ITER`; unfrozen, the limiter switching keeps the residual near 1e-4). A mesh with very
+//! flat tetrahedra ([`crate::mesh::flat_cells_exceed`]) keeps the limiter active in every case (no `LIMITER_ITER`, `IY-F550`).
 //! `aero.cfd.limiter` does not change the Euler file (`"van_albada_edge"` is refused for Euler). `scheme = "jst"` writes
 //! the Jameson-Schmidt-Turkel scheme (`JST_SENSOR_COEFF = ( 0.5, 0.02 )`) without reconstruction. Time integration is
 //! implicit Euler (pseudo time) with FGMRES + ILU (tolerance 1e-6, 10 iterations); the adaptive CFL starts at `cfl`
@@ -327,9 +328,10 @@ pub fn su2_config_case(opt: &CfdOptions, spec: &CaseSpec, dims: &RefDims, atm: &
                     c.kv("VENKAT_LIMITER_COEFF", VENKAT_LIMITER_COEFF);
                 }
             }
-            if !rans {
+            if !rans && !opt.limiter_free_by_mesh {
                 // Freeze the limiter once the flow has developed: without it the limiter chatter keeps the
-                // residual at about 1e-4 and the base wake of the Euler model prevents convergence.
+                // residual at about 1e-4 and the base wake of the Euler model prevents convergence. A mesh with very
+                // flat tetrahedra keeps the limiter active (`limiter_free_by_mesh`): frozen, the cases diverged on such meshes.
                 c.kv("LIMITER_ITER", opt.min_iterations);
             }
         }
@@ -922,6 +924,26 @@ mod tests {
             assert!(has(&none, "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN") && has(&none, "VENKAT_LIMITER_COEFF= 0.05"));
             assert!(has(&none, &format!("LIMITER_ITER= {}", o.min_iterations)), "{none}");
         }
+    }
+
+    #[test]
+    fn a_mesh_with_flat_tetrahedra_keeps_the_euler_limiter_active() {
+        let (_, warm) = rans_files();
+        for scheme in [Scheme::Roe, Scheme::Hllc] {
+            let o = CfdOptions { scheme, ..Default::default() };
+            let frozen = su2_config(&o, 0.3, 4.0, &dims(), &atm(), &warm);
+            let free = su2_config(&CfdOptions { limiter_free_by_mesh: true, ..o.clone() }, 0.3, 4.0, &dims(), &atm(), &warm);
+            assert!(has(&frozen, &format!("LIMITER_ITER= {}", o.min_iterations)), "{frozen}");
+            // The limiter is the same, only the freezing line is gone; nothing else changes.
+            assert!(!free.contains("LIMITER_ITER") && has(&free, "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN") && has(&free, "VENKAT_LIMITER_COEFF= 0.05"), "{free}");
+            assert_eq!(frozen.replace(&format!("LIMITER_ITER= {}\n", o.min_iterations), ""), free);
+        }
+        // RANS never freezes: the flag changes nothing.
+        let r = CfdOptions::rans();
+        assert_eq!(
+            su2_config(&r, 0.8, 4.0, &dims(), &atm(), &warm),
+            su2_config(&CfdOptions { limiter_free_by_mesh: true, ..r }, 0.8, 4.0, &dims(), &atm(), &warm)
+        );
     }
 
     #[test]

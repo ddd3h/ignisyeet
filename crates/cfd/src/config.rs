@@ -343,6 +343,10 @@ pub struct CfdOptions {
     /// so `alpha_mode = "mirror"` needs no extra `-alpha` runs. Used only when the fin layout is symmetric
     /// about the x-y plane too (see [`z_symmetric_layout`]); otherwise ignored.
     pub z_mirror_mesh: bool,
+    /// Euler: do not freeze the slope limiter (`LIMITER_ITER` left out) because the mesh has very flat tetrahedra
+    /// ([`crate::mesh::flat_cells_exceed`]). Set from the mesh by the caller after the mesh is made; not a configuration key.
+    #[serde(skip)]
+    pub limiter_free_by_mesh: bool,
     pub model: FlowModel,
     /// Solved Mach numbers (strictly increasing, positive).
     pub machs: Vec<f64>,
@@ -509,6 +513,7 @@ impl Default for CfdOptions {
             alpha_mode: AlphaMode::Mirror,
             fin_roll_deg: 0.0,
             z_mirror_mesh: true,
+            limiter_free_by_mesh: false,
             model: FlowModel::Euler,
             machs: vec![0.3, 0.6, 0.8, 0.95, 1.1, 1.3, 1.6, 2.0, 2.5, 3.0],
             alphas_deg: vec![0.0, 2.0, 4.0, 8.0, 12.0, 16.0],

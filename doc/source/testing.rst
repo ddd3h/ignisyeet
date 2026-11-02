@@ -58,9 +58,9 @@ CI（``.github/workflows/ci.yml``）は、``cargo test --release --locked``、�
    ``geom``¦32¦0¦32
    ``panel``¦35¦1¦36
    ``sim``¦152¦0¦152
-   ``cfd``¦421¦24¦445
-   ``cli``¦280¦1¦281
-   Rust の合計¦1015¦27¦1042
+   ``cfd``¦426¦25¦451
+   ``cli``¦281¦1¦282
+   Rust の合計¦1021¦27¦1048
    Python（``python/test_plot.py``）¦42¦0¦42
    shell（``scripts/test-install-codes.sh``）¦1 本¦¦
 

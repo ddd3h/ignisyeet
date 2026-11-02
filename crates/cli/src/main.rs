@@ -1215,6 +1215,36 @@ fn family_hash(cfg: &Config) -> Result<String> {
     source_hash_of(cfg, true)
 }
 
+/// Significant digits kept of every floating-point number of the extracted geometry in the cache key. The geometry comes out of
+/// floating-point sums and trigonometry whose last digit depends on the machine (the maths library, the instruction set); 12
+/// digits are far below any change of the input that matters and far above that noise.
+const GEOMETRY_KEY_DIGITS: usize = 12;
+
+/// `value` with every floating-point number rounded to `digits` significant digits (integers, strings and the structure are
+/// unchanged).
+fn round_floats(value: &mut serde_json::Value, digits: usize) {
+    match value {
+        serde_json::Value::Number(n) if n.is_f64() => {
+            let x = n.as_f64().unwrap_or_default();
+            let rounded = format!("{:.*e}", digits.saturating_sub(1), x).parse::<f64>().unwrap_or(x);
+            if let Some(r) = serde_json::Number::from_f64(rounded) {
+                *n = r;
+            }
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(|v| round_floats(v, digits)),
+        serde_json::Value::Object(o) => o.values_mut().for_each(|v| round_floats(v, digits)),
+        _ => {}
+    }
+}
+
+/// The bytes of the extracted geometry that enter the cache key: its JSON with the numbers rounded to
+/// [`GEOMETRY_KEY_DIGITS`] significant digits.
+fn geometry_key_bytes<T: Serialize>(geometry: &T) -> Result<Vec<u8>> {
+    let mut v = serde_json::to_value(geometry)?;
+    round_floats(&mut v, GEOMETRY_KEY_DIGITS);
+    Ok(serde_json::to_vec(&v)?)
+}
+
 fn source_hash_of(cfg: &Config, without_size_factor: bool) -> Result<String> {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     let stl = cfg.resolve(cfg.rocket.geometry_file());
@@ -1225,8 +1255,10 @@ fn source_hash_of(cfg: &Config, without_size_factor: bool) -> Result<String> {
     };
     fnv1a(&mut h, &bytes);
     // The extracted geometry (after scale, nose direction, fin override and cant) enters as well, so a change
-    // of the extraction code invalidates cached tables without a MODEL_VERSION bump.
-    fnv1a(&mut h, &serde_json::to_vec(&geometry(cfg)?)?);
+    // of the extraction code invalidates cached tables without a MODEL_VERSION bump. Its numbers are rounded first
+    // ([`geometry_key_bytes`]): the last digits of a float differ between machines, and a table built on one must be
+    // reusable on another.
+    fnv1a(&mut h, &geometry_key_bytes(&geometry(cfg)?)?);
     if cfg.aero.method == config::AeroMethod::Cfd && cfg.aero.cfd.surface == cfd::SurfaceKind::Step {
         // The CAD file is the CFD wall.
         let f = cfg.cfd_options().step_file;
@@ -4715,6 +4747,33 @@ mod tests {
         let mut other = cfg.clone();
         other.aero.n_slices += 10;
         assert_ne!(source_hash(&cfg).unwrap(), source_hash(&other).unwrap());
+    }
+
+    #[test]
+    fn cache_key_does_not_see_the_last_digits_of_the_extracted_geometry() {
+        // The two values of a geometry that two machines extracted from the same CAD file (they differ in the last digit).
+        let a = serde_json::json!({"fins": {"span": 0.013720494176200252, "chord": [0.2, 0.1]}, "n": 12, "name": "x", "length": 2.0});
+        let b = serde_json::json!({"fins": {"span": 0.01372049417620025, "chord": [0.2, 0.1]}, "n": 12, "name": "x", "length": 2.0});
+        assert_ne!(serde_json::to_vec(&a).unwrap(), serde_json::to_vec(&b).unwrap());
+        assert_eq!(geometry_key_bytes(&a).unwrap(), geometry_key_bytes(&b).unwrap());
+        // A change in the 11th significant digit or an integer, a string or the structure still changes the key.
+        let c = serde_json::json!({"fins": {"span": 0.01372049417, "chord": [0.2, 0.1]}, "n": 12, "name": "x", "length": 2.0});
+        let d = serde_json::json!({"fins": {"span": 0.013720494176200252, "chord": [0.2, 0.1]}, "n": 13, "name": "x", "length": 2.0});
+        let e = serde_json::json!({"fins": {"span": 0.013720494176200252, "chord": [0.2, 0.1, 0.0]}, "n": 12, "name": "x", "length": 2.0});
+        let f = serde_json::json!({"fins": {"span": 0.0137204941762, "chord": [0.2, 0.1]}, "n": 12, "name": "x", "length": 2.0});
+        assert_ne!(geometry_key_bytes(&a).unwrap(), geometry_key_bytes(&c).unwrap());
+        assert_ne!(geometry_key_bytes(&a).unwrap(), geometry_key_bytes(&d).unwrap());
+        assert_ne!(geometry_key_bytes(&a).unwrap(), geometry_key_bytes(&e).unwrap());
+        // 12 significant digits: a value that is already rounded to 12 digits is the same as its unrounded neighbours.
+        assert_eq!(geometry_key_bytes(&a).unwrap(), geometry_key_bytes(&f).unwrap());
+        // The rounding is a fixed point, and whole numbers stay numbers.
+        let mut v = a.clone();
+        round_floats(&mut v, GEOMETRY_KEY_DIGITS);
+        let mut w = v.clone();
+        round_floats(&mut w, GEOMETRY_KEY_DIGITS);
+        assert_eq!(v, w);
+        assert_eq!(v["length"].as_f64(), Some(2.0));
+        assert_eq!(v["n"].as_i64(), Some(12));
     }
 
     #[test]

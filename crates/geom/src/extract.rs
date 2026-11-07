@@ -82,6 +82,18 @@ pub struct Boattail {
     pub r_aft: f64,
 }
 
+impl Boattail {
+    /// Length over the diameter reduction, `L / (d_fore - d_aft)`.
+    pub fn gamma(&self) -> f64 {
+        self.length / (2.0 * (self.r_fore - self.r_aft)).max(1e-9)
+    }
+
+    /// An abrupt step rather than a tapered boattail (`gamma < 1`): its aft face is steeper than 26.6 deg.
+    pub fn is_step(&self) -> bool {
+        self.gamma() < 1.0
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FinSet {
     pub count: usize,
@@ -1256,6 +1268,16 @@ mod tests {
         let x_le = rk.length - rk.fin_offset_from_base - rk.root_chord;
         assert!(close(f.x_le_root, x_le, 0.01), "fin x_le {} vs {x_le}", f.x_le_root);
         g
+    }
+
+    #[test]
+    fn boattail_gamma_separates_a_step_from_a_taper() {
+        // Radii exact in binary, so that gamma = 1 is reached exactly.
+        let b = |length| Boattail { length, r_fore: 0.5, r_aft: 0.25 };
+        assert!(b(0.125).gamma() == 0.25 && b(0.125).is_step());
+        // gamma = 1 (a 26.6 deg face) is the steepest taper, not a step.
+        assert!(b(0.5).gamma() == 1.0 && !b(0.5).is_step());
+        assert!(!b(1.0).is_step());
     }
 
     #[test]

@@ -381,11 +381,7 @@ impl Perturbation {
         s.thrust_line.offset[1] += self.offset_z;
         if self.misalignment_y_deg != 0.0 || self.misalignment_z_deg != 0.0 {
             // Add the draws to the nominal tilt vector (eps cos phi, eps sin phi).
-            let t = base.thrust_line;
-            let (sp, cp) = t.misalignment_azimuth_deg.to_radians().sin_cos();
-            let (y, z) = (t.misalignment_deg * cp + self.misalignment_y_deg, t.misalignment_deg * sp + self.misalignment_z_deg);
-            s.thrust_line.misalignment_deg = y.hypot(z);
-            s.thrust_line.misalignment_azimuth_deg = z.atan2(y).to_degrees();
+            s.thrust_line = s.thrust_line.with_added_tilt(self.misalignment_y_deg, self.misalignment_z_deg);
         }
         // `elevation_deg` is the difference of the `tilt_launch` elevation (in [-90, 90] deg) from the
         // nominal one, so the sum is that elevation again.

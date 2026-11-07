@@ -2287,3 +2287,23 @@ IY-O568
 重大度: ワーニング
 
 使用する異なる Mach が 5 点未満である。少数点の LOO には大きな変動があり得る。適用範囲を限定し、測定を追加する。 詳細は :ref:`calibration` を参照する。
+
+.. _IY-O569:
+
+IY-O569
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O569]: a thrust-line tilt of <THRUST_LINE_CHECK_DEG> deg changes the apogee by <min> to <max> % (pitch up, pitch down and both sides), more than <THRUST_LINE_CHECK_PERCENT> %: the flight is sensitive to the thrust line and to other disturbances near the rail exit, which the simulation does not fly; check the motor mount, raise the rail exit speed or the static margin, or spread dispersion.monte_carlo.thrust_misalignment_deg
+
+意味
+    設定した推力軸に 0.5° の傾きを四つの向きに加えた飛翔で、頂点高度の変化の大きいほうが 10 % を超える。離脱速度や静安定余裕が小さく、推力軸の誤差と離脱直後の乱れで頂点高度が大きく変わる機体である。計算した頂点高度は、その乱れを含まない。
+
+対処
+    モータの取り付けの精度を確かめる。レールを長くするか推力重量比を上げて離脱速度を上げるか、静安定余裕を増やす。推力軸のばらつきを含めた幅は、モンテカルロ解析の ``thrust_misalignment_deg`` で見る。
+
+関連
+    :ref:`sec-thrust-line-check`

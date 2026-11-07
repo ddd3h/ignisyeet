@@ -822,6 +822,53 @@ fn rail_exit_warnings_at(cfg: &Config, s: &Summary, wind_speed: Option<f64>) -> 
     w
 }
 
+/// Tilt of the thrust line \[deg\] in the thrust-line check: a reference disturbance of the size of a small error of the
+/// motor mount, not an estimate of the configured rocket.
+const THRUST_LINE_CHECK_DEG: f64 = 0.5;
+/// Apogee change \[%\] above which the thrust-line check warns.
+const THRUST_LINE_CHECK_PERCENT: f64 = 10.0;
+
+/// The thrust-line check of a flight with the apogee `apogee` \[m\]: the smallest and the largest relative apogee change
+/// when the thrust line is tilted by [`THRUST_LINE_CHECK_DEG`] more, towards each of the four directions fixed on the
+/// rail (+y_b, +z_b, -y_b, -z_b at `launch.roll_deg = 0`, so pitch up, pitch down and both sides), on top of the
+/// configured misalignment. Each case is the configured flight flown ballistic to its landing without samples (the
+/// descent does not change the apogee). None when the apogee is not positive or a case fails.
+fn thrust_line_check(simu: &Simulation, apogee: f64) -> Option<[f64; 2]> {
+    if !(apogee.is_finite() && apogee > 0.0) {
+        return None;
+    }
+    let mut range = [f64::INFINITY, f64::NEG_INFINITY];
+    for k in 0..4 {
+        // A body azimuth phi measured from the rolled +y_b is phi + roll from the unrolled one.
+        let (sp, cp) = (90.0 * f64::from(k) - simu.launch.roll_deg).to_radians().sin_cos();
+        let mut s = simu.clone();
+        s.thrust_line = s.thrust_line.with_added_tilt(THRUST_LINE_CHECK_DEG * cp, THRUST_LINE_CHECK_DEG * sp);
+        let change = s.run(Descent::Ballistic, false).ok()?.summary.apogee / apogee - 1.0;
+        if !change.is_finite() {
+            return None;
+        }
+        range = [range[0].min(change), range[1].max(change)];
+    }
+    Some(range)
+}
+
+/// The warning of the thrust-line check when the largest apogee change exceeds [`THRUST_LINE_CHECK_PERCENT`].
+fn thrust_line_warning(range: Option<[f64; 2]>) -> Option<String> {
+    let [lo, hi] = range?;
+    (100.0 * lo.abs().max(hi.abs()) > THRUST_LINE_CHECK_PERCENT).then(|| {
+        format!(
+            "[IY-O569] a thrust-line tilt of {THRUST_LINE_CHECK_DEG} deg changes the apogee by {:+.1} to {:+.1} % (pitch up, pitch down and both sides), more than {THRUST_LINE_CHECK_PERCENT:.0} %: the flight is sensitive to the thrust line and to other disturbances near the rail exit, which the simulation does not fly; check the motor mount, raise the rail exit speed or the static margin, or spread dispersion.monte_carlo.thrust_misalignment_deg",
+            100.0 * lo,
+            100.0 * hi
+        )
+    })
+}
+
+/// `thrust_line_check` of summary.json: the tilt \[deg\] and the smallest and largest relative apogee change, or null.
+fn thrust_line_json(range: Option<[f64; 2]>) -> serde_json::Value {
+    range.map_or(serde_json::Value::Null, |[lo, hi]| serde_json::json!({ "tilt_deg": THRUST_LINE_CHECK_DEG, "apogee_change_min": lo, "apogee_change_max": hi }))
+}
+
 /// Landing speed [m/s] above which a parachute descent is reported as too fast.
 const MAX_PARACHUTE_LANDING_SPEED: f64 = 15.0;
 
@@ -2203,10 +2250,12 @@ fn run_sim(cfg: &Config, descent: Option<Descent>) -> Result<Option<String>> {
     let landed = s.landed();
     let range = p.table.out_of_range_stats();
     let quality = p.table.quality_stats();
+    let thrust_line = thrust_line_check(&simu, s.apogee);
     let mut warnings = p.geometry_warnings.clone();
     warnings.extend(size_warnings(cfg, p.table.meta.length, p.table.meta.ref_diameter));
     warnings.extend(grid_warnings(cfg));
     warnings.extend(flight_warnings(cfg, s));
+    warnings.extend(thrust_line_warning(thrust_line));
     warnings.extend(range_warnings(&range, &p.table));
     warnings.extend(calibration::warnings(&p.table));
     let found = aero_quality::findings(&quality, &p.table);
@@ -2217,6 +2266,7 @@ fn run_sim(cfg: &Config, descent: Option<Descent>) -> Result<Option<String>> {
     calibration::record(cfg, &p.table, &mut json);
     json["aero_table_range"] = aero_range_json(&range);
     json["aero_quality"] = aero_quality::json(&quality, &p.table, &method_name(cfg));
+    json["thrust_line_check"] = thrust_line_json(thrust_line);
     if simu.wind.model == sim::WindModel::Profile {
         json["wind_at_ref_height"] = ref_height_wind_json(&simu.wind);
     }
@@ -4384,6 +4434,56 @@ mod tests {
         let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(cfg.out_dir().join("summary.json")).unwrap()).unwrap();
         assert!(j["stable"].is_null() && j["static_margin_yaw_min_cal"].is_null() && j["static_margin_pitch_min_cal"].as_f64().unwrap() > 1.0, "{j}");
         assert!(j["stability_unknown"].as_str().unwrap().contains("dCy/dbeta"));
+    }
+
+    #[test]
+    fn thrust_line_check_flies_four_tilts_fixed_on_the_rail() {
+        let (cfg, _g_cfg) = sample_config("thrust_line");
+        let p = prepare(&cfg).unwrap();
+        let simu = simulation(&cfg, &p).unwrap();
+        let apogee = simu.run(Descent::Ballistic, false).unwrap().summary.apogee;
+        let [lo, hi] = thrust_line_check(&simu, apogee).unwrap();
+        // The cases are the configured flight with a 0.5 deg misalignment at the azimuths 0, 90, 180 and 270 deg.
+        let changes: Vec<f64> = [0.0, 90.0, 180.0, 270.0]
+            .iter()
+            .map(|&az| {
+                let mut s = simu.clone();
+                s.thrust_line = sim::ThrustLine { misalignment_deg: 0.5, misalignment_azimuth_deg: az, offset: [0.0, 0.0] };
+                s.run(Descent::Ballistic, false).unwrap().summary.apogee / apogee - 1.0
+            })
+            .collect();
+        let (min, max) = changes.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &c| (a.min(c), b.max(c)));
+        assert!((lo - min).abs() < 1e-9 && (hi - max).abs() < 1e-9, "{lo} {hi} against {changes:?}");
+        // The sample leaves the rail at about 46 m/s: a few per cent, below the warning.
+        assert!((-0.1..-0.01).contains(&lo) && hi < 0.1, "{lo} {hi}");
+        assert!(thrust_line_warning(Some([lo, hi])).is_none());
+        // The directions are fixed on the rail: rolling the axisymmetric body on the rail changes nothing.
+        let mut rolled = simu.clone();
+        rolled.launch.roll_deg = 30.0;
+        let [rlo, rhi] = thrust_line_check(&rolled, apogee).unwrap();
+        assert!((rlo - lo).abs() < 1e-6 && (rhi - hi).abs() < 1e-6, "{rlo} {rhi} against {lo} {hi}");
+        assert!(thrust_line_check(&simu, f64::NAN).is_none() && thrust_line_check(&simu, 0.0).is_none());
+        // End to end: summary.json records the check of the flight.
+        assert!(run_sim(&cfg, Some(Descent::Ballistic)).unwrap().is_none());
+        let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(cfg.out_dir().join("summary.json")).unwrap()).unwrap();
+        let c = &j["thrust_line_check"];
+        assert_eq!(c["tilt_deg"].as_f64(), Some(0.5));
+        assert!((c["apogee_change_min"].as_f64().unwrap() - lo).abs() < 1e-9 && (c["apogee_change_max"].as_f64().unwrap() - hi).abs() < 1e-9, "{c}");
+        assert!(!j["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("[IY-O569]")));
+    }
+
+    #[test]
+    fn thrust_line_warning_above_ten_per_cent() {
+        assert!(thrust_line_warning(None).is_none());
+        assert!(thrust_line_warning(Some([-0.099, 0.05])).is_none());
+        assert!(thrust_line_warning(Some([-0.02, 0.12])).is_some());
+        assert_eq!(
+            thrust_line_warning(Some([-0.254, 0.015])).unwrap(),
+            "[IY-O569] a thrust-line tilt of 0.5 deg changes the apogee by -25.4 to +1.5 % (pitch up, pitch down and both sides), more than 10 %: the flight is sensitive to the thrust line and to other disturbances near the rail exit, which the simulation does not fly; check the motor mount, raise the rail exit speed or the static margin, or spread dispersion.monte_carlo.thrust_misalignment_deg"
+        );
+        assert!(thrust_line_json(None).is_null());
+        let j = thrust_line_json(Some([-0.254, 0.015]));
+        assert_eq!((j["tilt_deg"].as_f64(), j["apogee_change_min"].as_f64(), j["apogee_change_max"].as_f64()), (Some(0.5), Some(-0.254), Some(0.015)));
     }
 
     #[test]

@@ -232,6 +232,13 @@ impl BodyCoeffs6 {
     }
 }
 
+/// The body ends in an abrupt aft step whose face the CFD wall keeps (every surface: only the faces at the body end
+/// form the base marker), so the Euler pressure on that face is the step's drag. A tapered boattail is resolved as
+/// attached inviscid flow and keeps the empirical term of its separation.
+fn aft_step_in_wall(model: &AeroModel) -> bool {
+    model.geom.boattail.as_ref().is_some_and(|b| b.is_step())
+}
+
 /// Axial force coefficients (power-on, power-off) at `mach` / `alpha_rad` from the CFD axial
 /// coefficient `ca_cfd` plus the terms CFD does not supply.
 ///
@@ -239,6 +246,8 @@ impl BodyCoeffs6 {
 ///   extra drag of the Barrowman build-up. The nose pressure term is **excluded** (CFD gives the
 ///   pressure / wave drag). The CFD base cap is not monitored (see `su2cfg`), so the base term is
 ///   fully taken from the model; power-on uses the base area reduced by the nozzle exit area.
+///   The boattail term is left out for an abrupt step ([`geom::extract::Boattail::is_step`]): only the faces at the body end
+///   leave the wall, so the step face is in the CFD wall and its pressure is already in `ca_cfd`.
 /// * RANS: friction, pressure, fin and boattail drag come from CFD (`ca_cfd` is the wall marker). The base term
 ///   is the CFD base marker when `base_from_cfd` (it is then part of `ca_cfd`; for power-on the
 ///   base-pressure contribution over the nozzle exit area is removed, `base_cd(M) (A_base - A_base,on) / S`),
@@ -261,7 +270,8 @@ pub fn hybrid_axial(flow: FlowModel, fin_edges_in_cfd: bool, base_from_cfd: bool
         FlowModel::Euler => {
             let fins = |b: &aero::model::DragBreakdown| if fin_edges_in_cfd { 0.0 } else { b.fins };
             let te = fin_te_base_increment(model, mach, fin_edges_in_cfd);
-            let t = |b: &aero::model::DragBreakdown| b.friction + b.base + fins(b) + te + b.boattail + b.extra;
+            let boattail = |b: &aero::model::DragBreakdown| if aft_step_in_wall(model) { 0.0 } else { b.boattail };
+            let t = |b: &aero::model::DragBreakdown| b.friction + b.base + fins(b) + te + boattail(b) + b.extra;
             (t(&on), t(&off))
         }
         FlowModel::Rans if base_from_cfd => {
@@ -371,7 +381,7 @@ pub fn axial_terms(flow: FlowModel, fin_edges_in_cfd: bool, base_from_cfd: bool,
             s.base = off.base * k;
             s.fin_edges = if fin_edges_in_cfd { 0.0 } else { off.fins * k };
             s.fin_te_base = fin_te_base_increment(model, mach, fin_edges_in_cfd) * k;
-            s.boattail = off.boattail * k;
+            s.boattail = if aft_step_in_wall(model) { 0.0 } else { off.boattail * k };
             s.extra = off.extra * k;
         }
         FlowModel::Rans if base_from_cfd => {
@@ -643,6 +653,36 @@ mod tests {
         let r = roughness_increment(&m, 0.5);
         assert!((roff - (0.42 + r)).abs() < 1e-12);
         assert!(ron < roff && ron > 0.0);
+    }
+
+    #[test]
+    fn euler_keeps_the_pressure_of_an_aft_step_face_once() {
+        use geom::extract::Boattail;
+        let with = |b: Option<Boattail>| {
+            let mut m = model(0.0);
+            m.geom.boattail = b;
+            m
+        };
+        // An abrupt step (gamma 0.25): its face is in the CFD wall, so the Euler sum leaves the model term out.
+        let step = with(Some(Boattail { length: 0.01, r_fore: 0.05, r_aft: 0.03 }));
+        let b = step.cd0(0.5, false);
+        assert!(b.boattail > 0.0, "the model itself keeps the step drag");
+        let (_, off) = hybrid_axial(FlowModel::Euler, false, false, &step, 0.5, 0.0, 0.1);
+        assert!((off - (0.1 + b.friction + b.base + b.fins + b.extra)).abs() < 1e-12);
+        let s = axial_terms(FlowModel::Euler, false, false, &step, 0.5, 0.0, 0.1);
+        assert_eq!(s.boattail, 0.0);
+        // A tapered boattail (gamma 2): attached inviscid flow, the separation term of the model is added.
+        let taper = with(Some(Boattail { length: 0.08, r_fore: 0.05, r_aft: 0.03 }));
+        let b = taper.cd0(0.5, false);
+        assert!(b.boattail > 0.0);
+        let (_, off) = hybrid_axial(FlowModel::Euler, false, false, &taper, 0.5, 0.0, 0.1);
+        assert!((off - (0.1 + b.friction + b.base + b.fins + b.boattail + b.extra)).abs() < 1e-12);
+        let k = axial_alpha_factor(8f64.to_radians());
+        assert!((axial_terms(FlowModel::Euler, false, false, &taper, 0.5, 8f64.to_radians(), 0.1).boattail - b.boattail * k).abs() < 1e-12);
+        // RANS never adds the term, step or not.
+        for m in [&step, &taper] {
+            assert_eq!(axial_terms(FlowModel::Rans, true, false, m, 0.5, 0.0, 0.4).boattail, 0.0);
+        }
     }
 
     #[test]

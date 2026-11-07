@@ -607,8 +607,8 @@ impl AeroModel {
 
         let mut boattail = 0.0;
         if let Some(b) = &g.boattail {
-            let gamma = b.length / (2.0 * (b.r_fore - b.r_aft)).max(1e-9);
-            let k = if gamma < 1.0 {
+            let gamma = b.gamma();
+            let k = if b.is_step() {
                 1.0
             } else if gamma > 3.0 {
                 0.0

@@ -98,6 +98,13 @@ impl ThrustLine {
         let (sf, cf) = self.misalignment_azimuth_deg.to_radians().sin_cos();
         Vec3::new(ce, se * cf, se * sf)
     }
+    /// The thrust line with the tilt components `y_deg` (towards +y_b) and `z_deg` (towards +z_b) added to the tilt vector
+    /// (e cos f, e sin f); the offset is kept.
+    pub fn with_added_tilt(&self, y_deg: f64, z_deg: f64) -> Self {
+        let (sp, cp) = self.misalignment_azimuth_deg.to_radians().sin_cos();
+        let (y, z) = (self.misalignment_deg * cp + y_deg, self.misalignment_deg * sp + z_deg);
+        Self { misalignment_deg: y.hypot(z), misalignment_azimuth_deg: z.atan2(y).to_degrees(), ..*self }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2644,6 +2651,24 @@ mod tests {
         assert!(b.w.x.abs() < 1e-12 && b.w.z.abs() < 1e-9);
         // Zero misalignment adds no moment.
         assert_eq!(a.w.y, 0.0);
+    }
+
+    #[test]
+    fn added_tilt_adds_to_the_tilt_vector_and_keeps_the_offset() {
+        let base = ThrustLine { misalignment_deg: 0.5, misalignment_azimuth_deg: 90.0, offset: [0.002, -0.001] };
+        // Along the tilt: the angles add, the azimuth stays.
+        let t = base.with_added_tilt(0.0, 0.5);
+        assert!((t.misalignment_deg - 1.0).abs() < 1e-12 && (t.misalignment_azimuth_deg - 90.0).abs() < 1e-9);
+        assert_eq!(t.offset, base.offset);
+        // Against it: no tilt is left.
+        assert!(base.with_added_tilt(0.0, -0.5).misalignment_deg.abs() < 1e-12);
+        // Across it: the tilts add as vectors.
+        let t = base.with_added_tilt(0.5, 0.0);
+        assert!((t.misalignment_deg - 0.5 * 2f64.sqrt()).abs() < 1e-12 && (t.misalignment_azimuth_deg - 45.0).abs() < 1e-9);
+        // An aligned line takes the added tilt as it is; the thrust direction follows (cos e, sin e cos f, sin e sin f).
+        let t = ThrustLine::default().with_added_tilt(0.0, -0.3);
+        assert!((t.misalignment_deg - 0.3).abs() < 1e-12 && (t.misalignment_azimuth_deg + 90.0).abs() < 1e-9);
+        assert!((t.direction().z + 0.3f64.to_radians().sin()).abs() < 1e-12);
     }
 
     #[test]

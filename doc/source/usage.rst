@@ -732,6 +732,9 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - ``wind_at_ref_height``
      - ``wind.model = "profile"`` のときだけ書く。公称の表の風を ``wind.ref_height`` で求めた値で、高さ ``height`` [m]、風速 ``speed`` [m/s]、吹いてくる方位 ``direction_deg`` [deg] を持つ（無風なら方位は 0）。
        保安距離での使い方は :ref:`sec-dispersion-safety` にある
+   * - ``thrust_line_check``
+     - 推力軸の誤差への感度（:ref:`sec-thrust-line-check`）。設定した推力軸に加えた傾き ``tilt_deg`` [deg]（0.5）と、四つの向きに傾けた飛翔の頂点高度の変化の最小 ``apogee_change_min`` と最大 ``apogee_change_max``\ （比。−0.1 が −10 %）を持つ。
+       どちらかの絶対値が 0.1 を超えると警告する（:ref:`IY-O569`）。頂点が求まらない飛翔と、傾けた飛翔が失敗したときは ``null``
    * - ``max_time``
      - 打ち切り時刻 ``sim.max_time`` [s]
    * - ``config_hash``

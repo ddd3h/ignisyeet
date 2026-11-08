@@ -300,6 +300,13 @@ pub fn config_panel(cfg: &Config, config_path: &std::path::Path, sub: Sub, motor
         if c.quasi_steady {
             p.row("aerodynamics", style("quasi-steady only (no apparent-mass, Magnus or CN_q terms)").yellow().to_string());
         }
+        // The thrust-line check runs in `sim` only; a row appears when it differs from the default.
+        let tl = &c.thrust_line_check;
+        if sub == Sub::Sim && *tl != crate::config::ThrustLineCheckCfg::default() {
+            let text =
+                if tl.enabled { format!("tilt {}{s}warn above {} %", val(tl.tilt_deg, "deg"), tl.warn_percent) } else { style("off").yellow().to_string() };
+            p.row("thrust-line check", text);
+        }
     }
 
     if sub == Sub::Dispersion {
@@ -745,6 +752,18 @@ mod tests {
         assert!(cfg.sim.quasi_steady);
         let plain = console::strip_ansi_codes(&ui().render_panel(&config_panel(&cfg, &dir.join("sample.toml"), Sub::Sim, None)).join("\n")).to_string();
         assert!(plain.contains("quasi-steady only"), "{plain}");
+        assert!(!plain.contains("thrust-line check"), "{plain}");
+        // The thrust-line check appears when it is not the default.
+        let off = format!("{text}\n[sim.thrust_line_check]\nenabled = false\n");
+        let cfg = Config::from_value(toml::from_str(&off).unwrap(), Some(&dir)).unwrap();
+        let plain = console::strip_ansi_codes(&ui().render_panel(&config_panel(&cfg, &dir.join("sample.toml"), Sub::Sim, None)).join("\n")).to_string();
+        assert!(plain.lines().any(|l| l.contains("thrust-line check") && l.contains("off")), "{plain}");
+        let other = format!("{text}\n[sim.thrust_line_check]\ntilt_deg = 1.0\nwarn_percent = 5.0\n");
+        let cfg = Config::from_value(toml::from_str(&other).unwrap(), Some(&dir)).unwrap();
+        let plain = console::strip_ansi_codes(&ui().render_panel(&config_panel(&cfg, &dir.join("sample.toml"), Sub::Sim, None)).join("\n")).to_string();
+        assert!(plain.lines().any(|l| l.contains("thrust-line check") && l.contains("tilt 1 deg") && l.contains("warn above 5 %")), "{plain}");
+        let plain = console::strip_ansi_codes(&ui().render_panel(&config_panel(&cfg, &dir.join("sample.toml"), Sub::Dispersion, None)).join("\n")).to_string();
+        assert!(!plain.contains("thrust-line check"), "{plain}");
     }
 
     #[test]

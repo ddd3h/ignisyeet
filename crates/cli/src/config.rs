@@ -401,6 +401,8 @@ pub struct SimCfg {
     /// Fly with the quasi-steady aerodynamics only: no apparent-mass (lag and convective) terms, no
     /// Magnus force or moment, no rotation-induced (CN_q) force (sensitivity checks; default false).
     pub quasi_steady: bool,
+    /// The thrust-line check of `sim` (`[sim.thrust_line_check]`).
+    pub thrust_line_check: ThrustLineCheckCfg,
 }
 
 impl Default for SimCfg {
@@ -415,7 +417,35 @@ impl Default for SimCfg {
             output_interval: 0.05,
             descent: None,
             quasi_steady: false,
+            thrust_line_check: ThrustLineCheckCfg::default(),
         }
+    }
+}
+
+/// Default tilt of the thrust line \[deg\] in the thrust-line check: a reference disturbance of the size of a small error
+/// of the motor mount, not an estimate of the configured rocket.
+pub const DEFAULT_THRUST_LINE_CHECK_DEG: f64 = 0.5;
+/// Default apogee change \[%\] above which the thrust-line check warns.
+pub const DEFAULT_THRUST_LINE_CHECK_PERCENT: f64 = 10.0;
+/// Largest accepted tilt of the thrust-line check \[deg\].
+pub const MAX_THRUST_LINE_CHECK_DEG: f64 = 10.0;
+
+/// `[sim.thrust_line_check]`: `sim` flies the configured flight four more times with the thrust line tilted by `tilt_deg`
+/// more and warns (IY-O569) when the largest apogee change exceeds `warn_percent`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct ThrustLineCheckCfg {
+    /// Fly the check (default true). Off: no extra flights, no IY-O569, `thrust_line_check` of summary.json is null.
+    pub enabled: bool,
+    /// Tilt added to the configured thrust line \[deg\] (default 0.5).
+    pub tilt_deg: f64,
+    /// Apogee change \[%\] above which IY-O569 is issued (default 10).
+    pub warn_percent: f64,
+}
+
+impl Default for ThrustLineCheckCfg {
+    fn default() -> Self {
+        Self { enabled: true, tilt_deg: DEFAULT_THRUST_LINE_CHECK_DEG, warn_percent: DEFAULT_THRUST_LINE_CHECK_PERCENT }
     }
 }
 
@@ -744,6 +774,11 @@ impl Config {
         }
         positive("sim.rtol", s.rtol)?;
         positive("sim.atol", s.atol)?;
+        // A tilt of 0 would fly the configured flight again; above 10 deg the check is no longer a small disturbance.
+        let tl = &s.thrust_line_check;
+        positive("sim.thrust_line_check.tilt_deg", tl.tilt_deg)?;
+        range("sim.thrust_line_check.tilt_deg", tl.tilt_deg, 0.0, MAX_THRUST_LINE_CHECK_DEG)?;
+        positive("sim.thrust_line_check.warn_percent", tl.warn_percent)?;
         for (k, v) in [("rtol", s.rtol), ("atol", s.atol)] {
             if v > MAX_TOL {
                 bail!("[IY-C031] sim.{k} = {v} is too loose for a rocket flight (<= {MAX_TOL:e}; 1e-8 is typical)");
@@ -1299,6 +1334,34 @@ mod tests {
             let e = parse(&sample.replacen(&old, line, 1)).err().unwrap_or_else(|| panic!("`{line}` was accepted")).to_string();
             assert!(e.contains(key), "`{line}`: {e}");
         }
+    }
+
+    #[test]
+    fn thrust_line_check_keys() {
+        let sample = include_str!("../../../examples/sample.toml");
+        // Left out: on, 0.5 deg, 10 %.
+        let c = parse(sample).unwrap().sim.thrust_line_check;
+        assert_eq!(c, ThrustLineCheckCfg { enabled: true, tilt_deg: 0.5, warn_percent: 10.0 });
+        let with = |body: &str| format!("{sample}\n[sim.thrust_line_check]\n{body}\n");
+        let c = parse(&with("enabled = false\ntilt_deg = 1.5\nwarn_percent = 5.0")).unwrap().sim.thrust_line_check;
+        assert_eq!(c, ThrustLineCheckCfg { enabled: false, tilt_deg: 1.5, warn_percent: 5.0 });
+        // A partial table keeps the other defaults.
+        let c = parse(&with("warn_percent = 20")).unwrap().sim.thrust_line_check;
+        assert_eq!(c, ThrustLineCheckCfg { enabled: true, tilt_deg: 0.5, warn_percent: 20.0 });
+        for (body, code) in [
+            ("tilt_deg = 0.0", "IY-C010"),
+            ("tilt_deg = -0.5", "IY-C010"),
+            ("tilt_deg = nan", "IY-C010"),
+            ("tilt_deg = 10.5", "IY-C012"),
+            ("warn_percent = 0.0", "IY-C010"),
+            ("warn_percent = inf", "IY-C010"),
+        ] {
+            let e = format!("{:#}", parse(&with(body)).err().unwrap_or_else(|| panic!("`{body}` was accepted")));
+            assert!(e.contains(code) && e.contains("sim.thrust_line_check."), "`{body}`: {e}");
+        }
+        assert!(parse(&with("tilt_deg = 10.0")).is_ok());
+        let e = format!("{:#}", parse(&with("tilt = 1.0")).unwrap_err());
+        assert!(e.contains("tilt"), "{e}");
     }
 
     #[test]

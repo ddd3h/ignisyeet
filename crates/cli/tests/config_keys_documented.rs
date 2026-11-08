@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 /// (source file, struct, table path). The top-level tables of the configuration file are listed here; a field that
 /// is itself a table of this list is skipped when the fields of its parent are read.
-const TABLES: [(&str, &str, &str); 17] = [
+const TABLES: [(&str, &str, &str); 18] = [
     ("crates/cli/src/config.rs", "OutputCfg", "output"),
     ("crates/cli/src/config.rs", "ResourcesCfg", "resources"),
     ("crates/cli/src/config.rs", "RocketCfg", "rocket"),
@@ -24,14 +24,21 @@ const TABLES: [(&str, &str, &str); 17] = [
     ("crates/sim/src/env.rs", "AtmosphereConfig", "atmosphere"),
     ("crates/sim/src/env.rs", "WindConfig", "wind"),
     ("crates/cli/src/config.rs", "SimCfg", "sim"),
+    ("crates/cli/src/config.rs", "ThrustLineCheckCfg", "sim.thrust_line_check"),
     ("crates/sim/src/dispersion.rs", "DispersionConfig", "dispersion"),
     ("crates/sim/src/dispersion.rs", "MonteCarloConfig", "dispersion.monte_carlo"),
     ("crates/cli/src/config.rs", "Config", ""),
 ];
 
 /// Fields that hold a table of `TABLES` (not a key of their own).
-const NESTED: [(&str, &str); 5] =
-    [("RocketCfg", "fin_override"), ("AeroCfg", "panel"), ("AeroCfg", "cfd"), ("DispersionConfig", "monte_carlo"), ("Config", "*")];
+const NESTED: [(&str, &str); 6] = [
+    ("RocketCfg", "fin_override"),
+    ("AeroCfg", "panel"),
+    ("AeroCfg", "cfd"),
+    ("SimCfg", "thrust_line_check"),
+    ("DispersionConfig", "monte_carlo"),
+    ("Config", "*"),
+];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()

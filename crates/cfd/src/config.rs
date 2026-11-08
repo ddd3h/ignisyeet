@@ -274,7 +274,7 @@ pub const REF_DIMENSIONAL: &str = "DIMENSIONAL";
 /// `REF_DIMENSIONALIZATION` of the non-dimensional formulation: the freestream pressure, density and temperature are 1.
 pub const REF_NONDIMENSIONAL: &str = "FREESTREAM_PRESS_EQ_ONE";
 
-/// Default early-stop minimum iteration count (also the iteration at which the Euler slope limiter is frozen).
+/// Default early-stop minimum iteration count (also the earliest iteration at which an Euler slope limiter may be frozen).
 pub const DEFAULT_MIN_ITERATIONS: usize = 100;
 /// Default length of the coefficient-stability window of the early stop.
 pub const DEFAULT_STABLE_WINDOW: usize = 60;
@@ -343,8 +343,9 @@ pub struct CfdOptions {
     /// so `alpha_mode = "mirror"` needs no extra `-alpha` runs. Used only when the fin layout is symmetric
     /// about the x-y plane too (see [`z_symmetric_layout`]); otherwise ignored.
     pub z_mirror_mesh: bool,
-    /// Euler: do not freeze the slope limiter (`LIMITER_ITER` left out) because the mesh has very flat tetrahedra
-    /// ([`crate::mesh::flat_cells_exceed`]). Set from the mesh by the caller after the mesh is made; not a configuration key.
+    /// Euler: never freeze the slope limiter, also when the residuals of a case stop falling (no frozen stage), because the mesh
+    /// has very flat tetrahedra ([`crate::mesh::flat_cells_exceed`]). Set from the mesh by the caller after the mesh is made; not
+    /// a configuration key.
     #[serde(skip)]
     pub limiter_free_by_mesh: bool,
     pub model: FlowModel,
@@ -435,9 +436,9 @@ pub struct CfdOptions {
     /// Multigrid cycle (`MGCYCLE`).
     #[serde(skip_serializing_if = "is_default")]
     pub multigrid_cycle: MultigridCycle,
-    /// Early stop: no case is stopped before this iteration, and the Euler slope limiter is frozen at it
-    /// (`LIMITER_ITER`), so that the residual can drop below the limiter-chatter level (RANS: never frozen).
-    /// RANS default: 400.
+    /// No case is stopped before this iteration, and the slope limiter of an Euler case whose residuals stopped falling is
+    /// not frozen before it (see `runner`; RANS: never frozen). A floor only: the decisions themselves come from the state of
+    /// the solution. RANS default: 400.
     #[serde(default = "unset_count", skip_serializing_if = "is_default_min_iterations")]
     pub min_iterations: usize,
     /// Early stop: the force coefficients must be flat over this many last iterations.
@@ -455,7 +456,7 @@ pub struct CfdOptions {
     pub scheme: Scheme,
     /// Slope limiter of the second-order reconstruction of `scheme = "roe"` and `"hllc"`, see [`Limiter`]. RANS: unset means
     /// `"venkatakrishnan"`; the limiter is never frozen, `"van_albada_edge"` selects the edge-based limiter. Euler: the limiter is
-    /// Venkatakrishnan, frozen at `min_iterations`, and `"van_albada_edge"` is an error. Not allowed with `scheme = "jst"`
+    /// Venkatakrishnan, frozen in a case whose residuals stopped falling (see `runner`), and `"van_albada_edge"` is an error. Not allowed with `scheme = "jst"`
     /// (no reconstruction). It acts on the second-order stage only. See [`CfdOptions::effective_limiter`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limiter: Option<Limiter>,

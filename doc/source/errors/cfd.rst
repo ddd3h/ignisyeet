@@ -2430,7 +2430,7 @@ IY-F520
     warning[IY-F520]: unconverged: <reason>; coefficients averaged over the last <n> iterations
 
 意味
-    残差が止まったままケースを受け入れた。このケースは、履歴の分類が ``converged`` でも収束したケースとは数えず、依存する係数表のノードは ``stalled`` の状態を持つ（:ref:`sec-aero-quality`）。
+    残差が止まったままケースを受け入れた。RANS では、停滞の判定（残差が基準から下がって止まり、係数が 2 窓にわたって動かない）が成り立った。Euler では、制限関数をもう固定しない段（固定した段、固定に失敗したあとの段、:ref:`IY-F550 <IY-F550>` のメッシュ、``scheme = "jst"``）で、履歴の分類が ``stalled`` か ``limit_cycle`` になり、係数が 2 窓にわたって動かなかったので、その場で止めた。係数は 2 窓の平均である。このケースは、履歴の分類が ``converged`` でも収束したケースとは数えず、依存する係数表のノードは ``stalled`` の状態を持つ（:ref:`sec-aero-quality`）。
 
 主な原因
     残差が基準まで下がらなかった。
@@ -2724,6 +2724,53 @@ IY-F532
 関連
     :ref:`sec-cfd-int-rans-stages`
 
+.. _IY-F533:
+
+IY-F533
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F533]: the residuals stopped falling at iteration <n> (classified <status>); the case was solved on from iteration <m> with the slope limiter frozen
+
+意味
+    Euler のケースで、残差が下がらなくなった（履歴の分類が ``stalled`` か ``limit_cycle`` になった）ので、SU2 に終わりを頼み、その解から制限関数を固定して解き続けた。制限関数は反復ごとに作り直すと、切り替わりを繰り返して残差をその水準に留めることがある。固定した段では、制限関数を最初の反復で一度だけ作り、あとは変えない。
+    ``<n>`` は判断した反復、``<m>`` は SU2 が書いた最後の反復で、固定した段はこの反復の解から始まる。ケースの結果は固定した段のもので、反復の数は二つの段の合計である。``done.json`` の ``limiter_frozen_at`` に ``<m>`` が残る。最初の段のファイルは、``case_free.cfg``、``su2_free.log``、``history_free.csv``、``surface_flow_free.csv``、``surface_flow_free.vtk`` として残る。
+    ``min_iterations`` より前には固定しない。残差が上がり続けているとき（分類の理由が ``is rising``）は固定しない。
+
+対処
+    対応は不要である。固定した段が収束したかは、``cfd_cases.csv`` の ``convergence`` で確かめる。
+
+関連
+    :ref:`IY-F534 <IY-F534>`、:ref:`sec-cfd-int-convergence`
+
+.. _IY-F534:
+
+IY-F534
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F534]: the stage with the frozen slope limiter failed (<reason>); the case was solved on from the solution of iteration <m> with the limiter active
+    warning[IY-F534]: the stage with the frozen slope limiter failed (<reason>); no iterations were left to resume the first stage, which is judged as it ended
+
+意味
+    制限関数を固定した段（:ref:`IY-F533 <IY-F533>`）が失敗した。理由は、発散（密度の残差が行 10 以降の最小値から 2 桁上がった、値が有限でない、力の係数が大きすぎる）、SU2 の異常終了、出力ファイルの欠け、履歴の分類が ``diverged`` か ``unknown`` のいずれかである。固定した段のファイルは、``case_frozen.cfg``、``su2_frozen.log``、``history_frozen.csv`` として残る。
+    1 行目では、固定する前の反復 ``<m>`` の解から、制限関数を働かせたまま解き続けた。この段では固定をもう試みず、係数が 2 窓にわたって動かない停滞で止めるか（:ref:`IY-F520 <IY-F520>`）、反復の上限まで解く。2 行目では、反復の上限までに 2 窓分の反復が残っていなかったので、最初の段をそのまま判定した。どちらも、制限関数を一度も固定しなかったときと同じ扱いになる。
+
+主な原因
+    固定した制限関数が、フィンの縁のような鋭い部分や扁平な四面体のあるメッシュで、解を不安定にした。
+
+対処
+    結果は制限関数を固定しない解のもので、収束していなければ ``cfd_cases.csv`` の ``convergence`` にそう出る。:ref:`IY-F550 <IY-F550>` と同じく、メッシュの質（:ref:`IY-F514 <IY-F514>`）を確かめる。
+
+関連
+    :ref:`IY-F533 <IY-F533>`、:ref:`IY-F550 <IY-F550>`
+
 .. _IY-F540:
 
 IY-F540
@@ -2964,12 +3011,12 @@ IY-F550
 
 メッセージ::
 
-    warning[IY-F550]: aero.cfd: the slope limiter of the Euler cases is not frozen at iteration <n>: <m> of <N> tetrahedra (<fraction>) have a SICN below 0.01 (smallest <value>), and a limiter frozen on such a mesh can diverge. The limiter stays active, so the residual stays at the limiter-chatter level and the coefficient trend ends a case; the coefficients, the axial force most of all, can differ from those of a frozen limiter by several percent. A mesh without very flat tetrahedra is frozen as usual
+    warning[IY-F550]: aero.cfd: the slope limiter of the Euler cases is never frozen: <m> of <N> tetrahedra (<fraction>) have a SICN below 0.01 (smallest <value>), and a limiter frozen on such a mesh can diverge. The limiter stays active also when the residuals of a case stop falling, so such a case ends on the stall stop or at the iteration limit; the coefficients, the axial force most of all, can differ from those of a frozen limiter by several percent. On a mesh without very flat tetrahedra a case whose residuals stop falling goes on with the limiter frozen
 
 意味
-    Euler のメッシュに、SICN が 0.01 を下回る四面体が、:ref:`IY-F514 <IY-F514>` の基準（10 万分の 1）を超えて含まれる。この実行では、Euler の制限関数を ``min_iterations`` で固定せず、すべてのケースで働かせたままにした。固定した制限関数は、このようなメッシュで発散したことがある。
-    制限関数を固定しないので、残差は制限関数の切り替わりの水準（密度の残差で 1e-4 程度）までしか下がらず、ケースは係数の落ち着きで終わる。固定した制限関数の結果と比べると、係数が数 % ずれうる。ずれは軸力で最も大きく、法線力の傾きと圧力中心では小さい。
-    係数表の出所の記録（``limiter_frozen``）に、固定したか（``true``）、固定しなかったか（``false``）が残る。
+    Euler のメッシュに、SICN が 0.01 を下回る四面体が、:ref:`IY-F514 <IY-F514>` の基準（10 万分の 1）を超えて含まれる。この実行では、残差が下がらなくなったケースでも制限関数を固定せず（:ref:`IY-F533 <IY-F533>` の段を作らず）、すべてのケースで働かせたままにする。固定した制限関数は、このようなメッシュで発散したことがある。
+    制限関数を固定しないので、制限関数の切り替わりで残差が下がらなくなったケースは、係数が 2 窓にわたって動かなければ停滞として止め（:ref:`IY-F520 <IY-F520>`）、動き続ければ反復の上限まで解く。固定した制限関数の結果と比べると、係数が数 % ずれうる。ずれは軸力で最も大きく、法線力の傾きと圧力中心では小さい。
+    係数表の出所の記録（``limiter_frozen``）に、制限関数を固定しうるか（``true``）、固定しないか（``false``）が残る。
 
 主な原因
     扁平な四面体が、細い面や、フィンと胴体の取り付け部のように形状が細かく変わる場所にできた。

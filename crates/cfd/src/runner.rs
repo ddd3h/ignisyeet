@@ -41,6 +41,19 @@
 //!   the rule holds, every row tried in turn ([`first_row`]). Target reached: `converged`,
 //!   coefficients of the decision row; practically converged: accepted, `converged = false`, coefficients averaged over the
 //!   last `n / 4` rows (2 to 100).
+//! * The residuals stopped falling ([`euler_decision`]): from `min_iterations` on, the classification of the history so far is
+//!   `stalled` or `limit_cycle` (no residual rising). In the first stage, whose slope limiter is active in every iteration, the
+//!   runner asks SU2 to finish and solves the case on from that solution with the limiter frozen at the first iteration of the
+//!   restart (`Stage::Frozen` of `su2cfg`, warning IY-F533; `done.json` records the iteration in `limiter_frozen_at`): the
+//!   switching of the limiter can hold the residual at a level it then drops below. The first stage is kept as `*_free` files
+//!   (`case_free.cfg`, `history_free.csv`, `restart_free.dat` until the frozen stage has converged, ...). The frozen stage gets
+//!   what is left of `iterations`, a divergence stops it at once, and it is judged against the peaks of the first stage. When it
+//!   fails (a divergence, an SU2 error, cut files, a `diverged` or `unknown` classification) its files are kept as `*_frozen`
+//!   and the first stage is resumed from its solution with the limiter active (warning IY-F534), or judged as it ended when
+//!   fewer than two windows of iterations are left. A stage whose limiter is not frozen any more (the frozen stage, a resumed
+//!   first stage, a mesh with very flat tetrahedra, IY-F550, and `scheme = "jst"`) ends on a stall instead when the coefficients
+//!   are stationary over two windows: kept as not converged with that classification, coefficients averaged over the two
+//!   windows (IY-F520). The iteration limit is a backstop: no decision depends on it.
 //! * No early stop (the iteration limit, a timeout, SU2's own stop at its residual floor): the history is classified and
 //!   [`limit_outcome`] decides. A case whose status is `converged`, `unfinished`, `stalled` or `limit_cycle` is *kept*,
 //!   with that status in `done.json`: `converged = true`, coefficients of the last row, when the target was reached, the
@@ -166,7 +179,7 @@ use crate::config::{AlphaMode, CfdOptions, FlowModel};
 use crate::convergence::{classify, Classification, Criteria, Reference, Run, Status};
 use crate::forces::{BodyCoeffs, BodyCoeffs6, MarkerCoeffs, Su2Coeffs, Su2Coeffs6};
 use crate::history::{summarize, History, HistorySummary, StabilityKind};
-use crate::su2cfg::{su2_config_case, CaseFiles, RefDims, Stage, STARTUP_RESTART};
+use crate::su2cfg::{su2_config_case, CaseFiles, RefDims, Stage, FREE_RESTART, STARTUP_RESTART};
 use crate::table::SolvedPoint;
 use crate::tools::{self, ToolReport};
 use crate::CfdStage;
@@ -436,7 +449,13 @@ fn base_config(setup: &RunSetup, spec: &CaseSpec) -> String {
         spec,
         &setup.dims,
         &setup.atm,
-        &CaseFiles { mesh: setup.mesh_for(spec.mach).file.display().to_string(), restart_from: None, stage: Stage::Final, conservative: false },
+        &CaseFiles {
+            mesh: setup.mesh_for(spec.mach).file.display().to_string(),
+            restart_from: None,
+            stage: Stage::Final,
+            conservative: false,
+            iterations: None,
+        },
     )
 }
 
@@ -620,7 +639,8 @@ fn su2_processes(table: &[Proc], root: i32, exe: &str, single: bool) -> Vec<i32>
 }
 
 /// Writes `cfg_text` to `dir/cfg`, runs SU2 on it (log `dir/log`) and polls `dir/history` once a second for the
-/// progress and for `stop`. Returns `Err` only when cancelled.
+/// progress (counted on from `rows_before`, the iterations of the stages before) and for `stop`. Returns `Err` only when
+/// cancelled.
 ///
 /// **Stopping SU2 early.** SU2 8.3.0 catches SIGTERM (`COutput.cpp:56-59`, installed at `:173`): the handler only sets a flag, which
 /// the convergence check of the next iteration turns into convergence on every rank (`COutput.cpp:971`, then a reduction over
@@ -643,6 +663,7 @@ fn solve(
     deadline: Option<Instant>,
     stop: &dyn Fn(&History) -> StopAction,
     tx: &mpsc::Sender<Event>,
+    rows_before: usize,
 ) -> Result<std::result::Result<Solve, String>> {
     std::fs::write(dir.join(cfg), cfg_text)?;
     // A history left by an earlier attempt must not be judged as this run's.
@@ -690,7 +711,7 @@ fn solve(
             last_poll = Instant::now();
             if let Ok(h) = History::read(&dir.join(history)) {
                 if let Some(r) = h.last_residual() {
-                    let _ = tx.send(Event::Progress { i, iter: h.last_iteration(), residual: r });
+                    let _ = tx.send(Event::Progress { i, iter: rows_before + h.last_iteration(), residual: r });
                 }
                 if finishing.is_none() {
                     match stop(&h) {
@@ -998,6 +1019,9 @@ pub struct EulerStopRule<'a> {
     pub length_ratio: f64,
     /// The circumstances the classification of the case is made in (the same `Run` as the post-run classification).
     pub run: &'a Run,
+    /// A later stage of the case: the density-residual peak of its first stage. Its own history starts at the level the
+    /// first stage left, so the practical drop is measured from the larger of the two peaks.
+    pub peak: Option<f64>,
 }
 
 /// The Euler early stop before the classification is asked: the residual target reached (and at least `window` rows) or
@@ -1006,9 +1030,48 @@ pub struct EulerStopRule<'a> {
 /// which of the two it was.
 pub fn euler_stop_candidate(h: &History, r: &EulerStopRule) -> Option<bool> {
     let reached = h.last_residual().is_some_and(|x| x <= r.minval) && h.rows.len() >= r.window;
-    let practical =
-        h.rows.len() >= r.min_iterations && h.residual_drop_from_peak().is_some_and(|d| d >= EULER_PRACTICAL_DROP) && h.coefficients_stable(r.window, r.kind);
+    let drop = h.residual_peak().zip(h.last_residual()).map(|(p, l)| p.max(r.peak.unwrap_or(f64::NEG_INFINITY)) - l);
+    let practical = h.rows.len() >= r.min_iterations && drop.is_some_and(|d| d >= EULER_PRACTICAL_DROP) && h.coefficients_stable(r.window, r.kind);
     ((reached || practical) && h.euler_trend_settled(r.window, r.kind, r.length_ratio)).then_some(reached)
+}
+
+/// Why a stage of an Euler case was asked to finish ([`euler_decision`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum EulerDecision {
+    /// The stop rule ([`euler_stop`]); `true` when the residual target was reached.
+    Stop(bool),
+    /// The residuals stopped falling while the limiter is active: the case goes on from this solution with the slope
+    /// limiter frozen.
+    Freeze,
+    /// The stall stop: the residuals stopped falling and the coefficients are stationary over two windows, in a stage whose
+    /// limiter cannot be frozen any more; the case ends as not converged (the text says why).
+    Stall(String),
+}
+
+/// The decision of a stage of an Euler case on the history `h`, if any. The stop rule ([`euler_stop`]) comes first. From
+/// `min_iterations` on, a history the classification calls `stalled` or `limit_cycle` (the residuals stopped falling) is
+/// then, while the limiter may still be frozen (`may_freeze`), a freeze, unless a residual is rising (a freeze of a climbing
+/// solution risks its divergence); otherwise a stall stop when the coefficients are stationary over the last two windows:
+/// within [`crate::history::EULER_TREND_FORCE`] of the force scale and [`crate::history::EULER_TREND_XCP`] body lengths in
+/// range and in their change still to come ([`History::coefficients_tight`], [`History::trend_settled`]).
+pub fn euler_decision(h: &History, r: &EulerStopRule, may_freeze: bool) -> Option<EulerDecision> {
+    if let Some(reached) = euler_stop(h, r) {
+        return Some(EulerDecision::Stop(reached));
+    }
+    let n = h.rows.len();
+    if n < r.min_iterations.max(1) {
+        return None;
+    }
+    let c = classify(h, n, r.run, &Criteria::default());
+    if !matches!(c.status, Status::Stalled | Status::LimitCycle) {
+        return None;
+    }
+    if may_freeze {
+        return (!c.equations.iter().any(|e| e.rising)).then_some(EulerDecision::Freeze);
+    }
+    let (w, tf, tx) = (2 * r.window, crate::history::EULER_TREND_FORCE, crate::history::EULER_TREND_XCP);
+    (n >= w && h.coefficients_tight(w, r.kind, r.length_ratio, tf, tx) && h.trend_settled(w, r.kind, r.length_ratio, tf, tx))
+        .then(|| EulerDecision::Stall(format!("classified {}: {}; the coefficients are stationary over the last {w} iterations", c.status.name(), c.reason)))
 }
 
 /// The Euler early stop: [`euler_stop_candidate`] and the classification of the history so far is `converged`. The
@@ -1269,7 +1332,7 @@ fn restart_path(dir: &Path, p: &Path) -> String {
     }
 }
 
-const CASE_FILES: [&str; 8] = [
+const CASE_FILES: [&str; 17] = [
     "history.csv",
     "history_startup.csv",
     "done.json",
@@ -1278,6 +1341,15 @@ const CASE_FILES: [&str; 8] = [
     "surface_flow.vtk",
     "restart.dat",
     crate::su2cfg::STARTUP_RESTART,
+    "case_free.cfg",
+    "su2_free.log",
+    "history_free.csv",
+    FREE_RESTART,
+    "surface_flow_free.csv",
+    "surface_flow_free.vtk",
+    "case_frozen.cfg",
+    "su2_frozen.log",
+    "history_frozen.csv",
 ];
 
 /// A failed case that carries the classification it failed on. `failed.json`, the table of cases and the report take the
@@ -1299,58 +1371,254 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
     if setup.opt.model == crate::config::FlowModel::Rans {
         return run_rans_case(setup, i, spec, hash, warm, tx);
     }
+    let opt = setup.opt;
     let warm_flag = warm.is_some();
     // Cold-start peaks along the warm chain (only the classification uses them).
     let chain_peaks = warm.as_ref().map(|w| w.peaks.clone()).unwrap_or_default();
     let kind = StabilityKind::of(&spec);
     let fail = |msg: String| CaseOutcome { spec, result: None, error: Some(msg), cached: false, warm: warm_flag, assessment: Classification::default() };
-    let files = CaseFiles {
-        mesh: setup.mesh_for(spec.mach).file.display().to_string(),
-        restart_from: warm.map(|w| restart_path(&dir, &w.restart)),
-        stage: Stage::Final,
-        conservative: false,
-    };
+    let mesh = setup.mesh_for(spec.mach).file.display().to_string();
     let t0 = Instant::now();
-    let deadline = (setup.opt.timeout_minutes > 0.0).then(|| t0 + Duration::from_secs_f64(setup.opt.timeout_minutes * 60.0));
-    let minval = setup.opt.residual_minval();
+    let deadline = (opt.timeout_minutes > 0.0).then(|| t0 + Duration::from_secs_f64(opt.timeout_minutes * 60.0));
     let ratio = length_ratio(setup, spec.mach);
-    let limit = setup.opt.iterations;
+    let limit = opt.iterations;
     // Post-run only for the solver; the stop rule asks the same classification (this `Run`) as the one stored.
-    let run_of = assessed_run(setup, &spec, ratio, chain_peaks, false);
+    let run_of = assessed_run(setup, &spec, ratio, chain_peaks.clone(), false);
     // SU2 runs to a floor far below the target (see `su2cfg`); the runner asks it to finish (it writes the restart file of
-    // the warm starts and exits, see `solve`) when ([`euler_stop`])
-    // * the residual reached the target and the coefficient trend has settled ([`History::euler_trend_settled`]), or
-    // * practically converged (typical for Euler wake limit cycles): residual down 3 orders, the coefficients flat over
-    //   `stable_window` iterations and their trend settled,
-    // and the classification of the history so far is `converged`.
-    // The stop decision: rows of the history then and whether the target was reached (see `judged_at_stop`).
-    let decision: std::cell::Cell<Option<(usize, bool)>> = std::cell::Cell::new(None);
-    let rule = EulerStopRule { window: setup.opt.stable_window, min_iterations: setup.opt.min_iterations, minval, kind, length_ratio: ratio, run: &run_of };
-    // Row count of the last look at the history: the rule has been tried on every row up to it.
-    let looked = std::cell::Cell::new(0usize);
-    let stop = |h: &History| {
-        // The first decision stands, also when SU2 cannot be asked to finish and runs on.
-        if decision.get().is_some() {
-            return StopAction::Finish;
-        }
-        // The rule is tried on every row that came since the last look, in order: the case is judged at the first row at which it
-        // holds, wherever the looks fall.
-        match first_row(h, looked.get() + 1, |p| euler_stop(p, &rule)) {
-            Some((rows, reached)) => {
-                decision.set(Some((rows, reached)));
-                StopAction::Finish
-            }
-            None => {
-                looked.set(h.rows.len());
-                StopAction::Continue
-            }
-        }
+    // the warm starts and exits, see `solve`) on the first decision of [`euler_decision`]: the stop rule ([`euler_stop`]),
+    // and then, when the residuals stopped falling, the freeze of the slope limiter (first stage) or the stall stop.
+    let rule = EulerStopRule {
+        window: opt.stable_window,
+        min_iterations: opt.min_iterations,
+        minval: opt.residual_minval(),
+        kind,
+        length_ratio: ratio,
+        run: &run_of,
+        peak: None,
     };
-    let cfg = su2_config_case(setup.opt, &spec, &setup.dims, &setup.atm, &files);
-    let run = match solve(setup, i, &dir, ("case.cfg", "su2.log", "history.csv"), &cfg, deadline, &stop, tx)? {
+    // A mesh with very flat tetrahedra keeps the limiter active (`limiter_free_by_mesh`, IY-F550), and JST has none.
+    let may_freeze = opt.scheme != crate::config::Scheme::Jst && !opt.limiter_free_by_mesh;
+    let files = CaseFiles { mesh: mesh.clone(), restart_from: warm.map(|w| restart_path(&dir, &w.restart)), ..Default::default() };
+    let stage = EulerStage { setup, i, spec, dir: &dir, deadline, tx };
+    let (run, decided) = match stage.run(&files, &rule, may_freeze, false, 0)? {
         Ok(r) => r,
         Err(e) => return Ok(fail(e)),
     };
+    let first = EulerEnd { run, decided, rows_before: 0, first_residual: None, notes: Vec::new(), frozen_at: None };
+    let Some((freeze_row, _)) = first.decided.clone().filter(|(_, d)| *d == EulerDecision::Freeze) else {
+        return judge_euler(setup, &spec, &dir, hash, warm_flag, t0, &run_of, &rule, first);
+    };
+    // The residuals stopped falling: the case goes on from the solution of the first stage with the limiter frozen, when the first
+    // stage ended cleanly and there are iterations left for two windows.
+    let free = match first_stage_history(&first.run, &dir) {
+        Some(h) if !first.run.timed_out && h.rows.len() + 2 * opt.stable_window <= limit => h,
+        _ => return judge_euler(setup, &spec, &dir, hash, warm_flag, t0, &run_of, &rule, EulerEnd { decided: None, ..first }),
+    };
+    let rows1 = free.rows.len();
+    let first_residual = free.last_residual().and(free.col(&["rms[Rho]", "Res_Flow[0]", "rms[P]"]).map(|c| free.rows[0][c]));
+    keep_stage_files(&dir, &FREE_FILES)?;
+    // The later stages are measured from the first: the classification from its peaks (and those of the chain), the practical stop
+    // from its density peak.
+    let later_run = Run { reference: chain_peaks.merged(&Reference::from_history(&free)), ..run_of.clone() };
+    let later = EulerStopRule { min_iterations: opt.min_iterations.saturating_sub(rows1), run: &later_run, peak: free.residual_peak(), ..rule };
+    let status = classify(&free, freeze_row.min(rows1), &run_of, &Criteria::default()).status;
+    let frozen_note = format!(
+        "[IY-F533] the residuals stopped falling at iteration {freeze_row} (classified {}); the case was solved on from iteration {rows1} with the slope limiter frozen",
+        status.name()
+    );
+    let frozen_files =
+        CaseFiles { mesh: mesh.clone(), restart_from: Some(FREE_RESTART.into()), stage: Stage::Frozen, conservative: false, iterations: Some(limit - rows1) };
+    let (run, decided) = match stage.run(&frozen_files, &later, false, true, rows1)? {
+        Ok(r) => r,
+        Err(e) => return Ok(fail(e)),
+    };
+    let frozen = EulerEnd { run, decided, rows_before: rows1, first_residual, notes: vec![frozen_note], frozen_at: Some(rows1) };
+    let Some(why) = frozen_stage_failure(&frozen.run, &dir, &later_run) else {
+        crate::formulation::remove_restart(&dir.join(FREE_RESTART));
+        return judge_euler(setup, &spec, &dir, hash, warm_flag, t0, &later_run, &later, frozen);
+    };
+    // The frozen stage failed: its files are kept aside and the first stage goes on from its own solution, the limiter active.
+    let rows2 = History::read(&dir.join("history.csv")).map_or(0, |h| h.rows.len());
+    keep_stage_files(&dir, &FROZEN_FILES)?;
+    for f in ["restart.dat", "surface_flow.csv", "surface_flow.vtk"] {
+        let _ = std::fs::remove_file(dir.join(f));
+    }
+    let left = limit.saturating_sub(rows1 + rows2);
+    if left < 2 * opt.stable_window {
+        // No iterations left to go on: the first stage, as it ended, is the result.
+        restore_stage_files(&dir, &FREE_FILES)?;
+        let note = format!(
+            "[IY-F534] the stage with the frozen slope limiter failed ({why}); no iterations were left to resume the first stage, which is judged as it ended"
+        );
+        let run = Solve { status: None, exit: first.run.exit, timed_out: first.run.timed_out, ran_on: first.run.ran_on };
+        return judge_euler(setup, &spec, &dir, hash, warm_flag, t0, &run_of, &rule, EulerEnd { run, decided: None, notes: vec![note], ..first });
+    }
+    let note = format!("[IY-F534] the stage with the frozen slope limiter failed ({why}); the case was solved on from the solution of iteration {rows1} with the limiter active");
+    let resumed_files = CaseFiles { mesh, restart_from: Some(FREE_RESTART.into()), stage: Stage::Final, conservative: false, iterations: Some(left) };
+    let (run, decided) = match stage.run(&resumed_files, &EulerStopRule { min_iterations: 0, ..later }, false, false, rows1 + rows2)? {
+        Ok(r) => r,
+        Err(e) => return Ok(fail(e)),
+    };
+    let _ = std::fs::remove_file(dir.join(FREE_RESTART));
+    let resumed = EulerEnd { run, decided, rows_before: rows1 + rows2, first_residual, notes: vec![note], frozen_at: None };
+    judge_euler(setup, &spec, &dir, hash, warm_flag, t0, &later_run, &later, resumed)
+}
+
+/// Files of the first stage of an Euler case whose limiter is frozen, kept under these names (the restart is the start of
+/// the frozen stage and of a resumed first stage).
+const FREE_FILES: [(&str, &str); 6] = [
+    ("case.cfg", "case_free.cfg"),
+    ("su2.log", "su2_free.log"),
+    ("history.csv", "history_free.csv"),
+    ("restart.dat", FREE_RESTART),
+    ("surface_flow.csv", "surface_flow_free.csv"),
+    ("surface_flow.vtk", "surface_flow_free.vtk"),
+];
+
+/// Files of a frozen stage that failed, kept for the record.
+const FROZEN_FILES: [(&str, &str); 3] = [("case.cfg", "case_frozen.cfg"), ("su2.log", "su2_frozen.log"), ("history.csv", "history_frozen.csv")];
+
+/// Renames the files of a finished stage to the names they are kept under (a file the stage did not write is skipped).
+fn keep_stage_files(dir: &Path, names: &[(&str, &str)]) -> Result<()> {
+    for (from, to) in names {
+        if dir.join(from).exists() {
+            std::fs::rename(dir.join(from), dir.join(to)).with_context(|| format!("cannot keep {from} of {} as {to}", dir.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Gives the kept files of a stage their names back.
+fn restore_stage_files(dir: &Path, names: &[(&str, &str)]) -> Result<()> {
+    for (from, to) in names {
+        if dir.join(to).exists() {
+            std::fs::rename(dir.join(to), dir.join(from)).with_context(|| format!("cannot restore {from} of {}", dir.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The history of a first stage that ended cleanly after the runner asked it to finish (SU2 exited without an error and
+/// left whole output files); `None` otherwise (the case is then judged on the first stage, which reports what went wrong).
+fn first_stage_history(run: &Solve, dir: &Path) -> Option<History> {
+    if run.status.is_some_and(|st| !st.success()) || run.exit.is_some_and(|st| !st.success()) {
+        return None;
+    }
+    crate::outputs::check_case_outputs(dir, run.status.is_none()).ok()?;
+    History::read(&dir.join("history.csv")).ok().filter(|h| !h.rows.is_empty())
+}
+
+/// Why the frozen stage of an Euler case failed, or `None` when it can be judged: a diverging history (the runner stopped it,
+/// [`History::rans_divergence`]), SU2 ending with an error, output files that are cut or missing, or a history the classification
+/// calls `diverged` or `unknown`.
+fn frozen_stage_failure(run: &Solve, dir: &Path, run_of: &Run) -> Option<String> {
+    let h = match History::read(&dir.join("history.csv")) {
+        Ok(h) if !h.rows.is_empty() => h,
+        _ => return Some("SU2 wrote no history".into()),
+    };
+    if let Some(why) = h.rans_divergence() {
+        return Some(format!("diverged: {why}"));
+    }
+    if su2_aborted_on_divergence(&dir.join("su2.log")) {
+        return Some("SU2 stopped on a residual above 1e20".into());
+    }
+    if let Some(st) = run.status.filter(|s| !s.success()) {
+        return Some(format!("SU2 exited with {st}"));
+    }
+    if let Err(e) = crate::outputs::check_case_outputs(dir, run.status.is_none()) {
+        return Some(e);
+    }
+    let c = classify(&h, h.rows.len(), run_of, &Criteria::default());
+    matches!(c.status, Status::Diverged | Status::Unknown).then(|| format!("classified {}: {}", c.status.name(), c.reason))
+}
+
+/// A finished SU2 run of a stage of an Euler case and the decision it was asked to finish on (rows of its history then, the
+/// decision).
+type StageRun = (Solve, Option<(usize, EulerDecision)>);
+
+/// One SU2 run of an Euler case in its directory (`case.cfg`, `su2.log`, `history.csv`).
+struct EulerStage<'a, 'b> {
+    setup: &'a RunSetup<'b>,
+    i: usize,
+    spec: CaseSpec,
+    dir: &'a Path,
+    deadline: Option<Instant>,
+    tx: &'a mpsc::Sender<Event>,
+}
+
+impl EulerStage<'_, '_> {
+    /// Runs SU2 on `files` and asks it to finish on the first decision of [`euler_decision`] (`may_freeze`); with
+    /// `watch_divergence` a diverging history ([`History::rans_divergence`]) stops it at once. `rows_before`: iterations of the
+    /// stages before (for the progress). Returns the run and the decision (rows of the history then, the decision).
+    fn run(
+        &self,
+        files: &CaseFiles,
+        rule: &EulerStopRule,
+        may_freeze: bool,
+        watch_divergence: bool,
+        rows_before: usize,
+    ) -> Result<std::result::Result<StageRun, String>> {
+        let decision: std::cell::RefCell<Option<(usize, EulerDecision)>> = std::cell::RefCell::new(None);
+        // Row count of the last look at the history: the rule has been tried on every row up to it.
+        let looked = std::cell::Cell::new(0usize);
+        let stop = |h: &History| {
+            if watch_divergence && h.rans_divergence().is_some() {
+                return StopAction::Now;
+            }
+            // The first decision stands, also when SU2 cannot be asked to finish and runs on.
+            if decision.borrow().is_some() {
+                return StopAction::Finish;
+            }
+            // The rules are tried on every row that came since the last look, in order: the case is judged at the first row at
+            // which one holds, wherever the looks fall.
+            match first_row(h, looked.get() + 1, |p| euler_decision(p, rule, may_freeze)) {
+                Some(d) => {
+                    *decision.borrow_mut() = Some(d);
+                    StopAction::Finish
+                }
+                None => {
+                    looked.set(h.rows.len());
+                    StopAction::Continue
+                }
+            }
+        };
+        let cfg = su2_config_case(self.setup.opt, &self.spec, &self.setup.dims, &self.setup.atm, files);
+        let names = ("case.cfg", "su2.log", "history.csv");
+        Ok(solve(self.setup, self.i, self.dir, names, &cfg, self.deadline, &stop, self.tx, rows_before)?.map(|run| (run, decision.into_inner())))
+    }
+}
+
+/// What the last stage of an Euler case left, to be judged as its result.
+struct EulerEnd {
+    run: Solve,
+    /// The decision the stage was asked to finish on (rows of its history then, the decision).
+    decided: Option<(usize, EulerDecision)>,
+    /// Iterations of the stages before it.
+    rows_before: usize,
+    /// The density residual of the first row of the case (`None`: the first row of this stage).
+    first_residual: Option<f64>,
+    /// Warnings of the stages (the freeze, a failed frozen stage).
+    notes: Vec<String>,
+    /// The iteration of the case after which the limiter was frozen, when this is the frozen stage.
+    frozen_at: Option<usize>,
+}
+
+/// Judges the last stage of an Euler case (`history.csv` in `dir`) and writes its `done.json`.
+#[allow(clippy::too_many_arguments)]
+fn judge_euler(
+    setup: &RunSetup,
+    spec: &CaseSpec,
+    dir: &Path,
+    hash: &str,
+    warm: bool,
+    t0: Instant,
+    run_of: &Run,
+    rule: &EulerStopRule,
+    end: EulerEnd,
+) -> Result<CaseOutcome> {
+    let spec = *spec;
+    let fail = |msg: String| CaseOutcome { spec, result: None, error: Some(msg), cached: false, warm, assessment: Classification::default() };
+    let EulerEnd { run, decided, rows_before, first_residual, notes, frozen_at } = end;
     let wall = t0.elapsed().as_secs_f64();
     let log = dir.join("su2.log");
     if let Some(st) = run.status {
@@ -1360,30 +1628,37 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
     }
     note_multigrid(setup.opt, &log);
     // The files SU2 left are those of a write that was finished: a stop that cut one is an error of the case, not data.
-    if let Err(e) = crate::outputs::check_case_outputs(&dir, run.status.is_none()) {
+    if let Err(e) = crate::outputs::check_case_outputs(dir, run.status.is_none()) {
         return Ok(fail(e));
     }
-    let h = match History::read(&dir.join("history.csv")) {
+    let full = match History::read(&dir.join("history.csv")) {
         Ok(h) if !h.rows.is_empty() => h,
         _ => return Ok(fail(format!("[IY-F113] SU2 produced no history.csv; end of su2.log:\n{}", tail(&log, 8)))),
     };
-    let full = h;
-    // Stopped by the runner: judged as decided (target reached, or practically converged); the classification of the
-    // history at the decision is `converged` by the stop rule.
-    let (h, stopped_reached) = judged_at_stop(&full, decision.get().map(|(rows, r)| (rows, Some(r))), |_| None);
+    // A freeze that could not be carried out is no decision: the stage is judged as it ended.
+    let decided = decided.filter(|(_, d)| *d != EulerDecision::Freeze);
+    // Stopped by the runner: judged as decided (the stop rule: target reached, or practically converged; the stall stop); the
+    // classification of the history at a stop-rule decision is `converged` by the rule.
+    let (h, decision) = judged_at_stop(&full, decided.map(|(rows, d)| (rows, Some(d))), |_| None);
     let n = h.rows.len();
     let window = (n / 4).clamp(2, 100);
-    let class = classify(&h, n, &run_of, &Criteria::default());
-    let stopped = stopped_reached.is_some();
-    let (reached, settled) = match stopped_reached {
-        Some(r) => (r, true),
-        None => (h.last_residual().is_some_and(|r| r <= minval), h.euler_trend_settled(setup.opt.stable_window.min(n).max(2), kind, ratio)),
+    let class = classify(&h, n, run_of, &Criteria::default());
+    let stopped = matches!(decision, Some(EulerDecision::Stop(_)));
+    let stall = match &decision {
+        Some(EulerDecision::Stall(why)) => Some(why.clone()),
+        _ => None,
     };
-    // No stop decision: the iteration limit, a timeout, or SU2's own stop at its residual floor. The classification of the
-    // history decides whether the case is kept ([`limit_outcome`]).
+    let (reached, settled) = match decision {
+        Some(EulerDecision::Stop(r)) => (r, true),
+        _ => (h.last_residual().is_some_and(|r| r <= rule.minval), h.euler_trend_settled(rule.window.min(n).max(2), rule.kind, rule.length_ratio)),
+    };
+    // No stop-rule decision: the stall stop, the iteration limit, a timeout, or SU2's own stop at its residual floor. The
+    // classification of the history decides whether the case is kept ([`limit_outcome`]).
     let ended = if run.timed_out {
         "timeout"
-    } else if n >= limit {
+    } else if stall.is_some() {
+        "stall stop"
+    } else if rows_before + n >= setup.opt.iterations {
         "iteration limit"
     } else {
         "SU2 convergence stop"
@@ -1391,35 +1666,40 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
     if !stopped {
         if let Err(why) = limit_outcome(&class) {
             // The case fails on this classification, which is also the one `failed.json` and the table of cases record.
-            return Ok(failed_on(spec, warm_flag, format!("[IY-F119] not converged ({ended}): {why}"), class));
+            return Ok(failed_on(spec, warm, format!("[IY-F119] not converged ({ended}): {why}"), class));
         }
     }
     // Converged: the stop rule holds (at the end of the run: its conditions, the classification included). Anything else that
-    // is kept is accepted with its coefficients averaged over the last rows.
+    // is kept is accepted with its coefficients averaged over the last rows (a stall stop: over the two windows it rests on).
     let converged = reached && settled && class.status == Status::Converged;
-    let mut warnings = Vec::new();
+    let avg = if stall.is_some() { (2 * rule.window).min(n) } else { window };
+    let mut warnings = notes;
     warnings.extend(finish_warning(&run));
     if run.ran_on {
         warnings.push(ran_on_warning(n, full.rows.len()));
     }
-    if !stopped && !settled {
-        warnings.push(format!(
-            "[IY-F524] the coefficients still trend or oscillate at the end ({} iterations): their range over the last \
-             stable_window iterations or their change extrapolated from the residual decay exceeds {} % of the force scale \
-             (centre of pressure: {} body lengths); coefficients averaged over the last {window} iterations",
-            n,
-            100.0 * crate::history::EULER_TREND_FORCE,
-            crate::history::EULER_TREND_XCP
-        ));
+    if let Some(why) = &stall {
+        warnings.push(format!("[IY-F520] unconverged: {why}; coefficients averaged over the last {avg} iterations"));
+    } else {
+        if !stopped && !settled {
+            warnings.push(format!(
+                "[IY-F524] the coefficients still trend or oscillate at the end ({} iterations): their range over the last \
+                 stable_window iterations or their change extrapolated from the residual decay exceeds {} % of the force scale \
+                 (centre of pressure: {} body lengths); coefficients averaged over the last {window} iterations",
+                rows_before + n,
+                100.0 * crate::history::EULER_TREND_FORCE,
+                crate::history::EULER_TREND_XCP
+            ));
+        }
+        if !stopped && !converged {
+            warnings.push(limit_warning(ended, &class, window));
+        }
     }
-    if !stopped && !converged {
-        warnings.push(limit_warning(ended, &class, window));
-    }
-    let (s, coeffs, coeffs6, axial) = match coefficients_from_history(setup, &spec, &h, if converged { 1 } else { window }) {
+    let (s, coeffs, coeffs6, axial) = match coefficients_from_history(setup, &spec, &h, if converged { 1 } else { avg }) {
         Ok(c) => c,
         Err(e) => return Ok(fail(e)),
     };
-    let first = h.col(&["rms[Rho]", "Res_Flow[0]", "rms[P]"]).map(|c| h.rows[0][c]);
+    let first = first_residual.or_else(|| h.col(&["rms[Rho]", "Res_Flow[0]", "rms[P]"]).map(|c| h.rows[0][c]));
     let result = CaseResult {
         input_hash: hash.to_string(),
         mach: spec.mach,
@@ -1428,7 +1708,7 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
         roll_hat: spec.roll_hat,
         coeffs,
         coeffs6,
-        iterations: summarize(&full, 1).map_or(s.iterations, |f| f.iterations),
+        iterations: rows_before + summarize(&full, 1).map_or(s.iterations, |f| f.iterations),
         converged,
         residual_first: first,
         residual_last: h.last_residual(),
@@ -1440,15 +1720,17 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
         yplus_p95: None,
         axial,
         warnings,
+        limiter_frozen_at: frozen_at,
         // Post-run assessment of the history up to the judged row. Every equation is measured from its peak in the cold
-        // start the case descends from: its own history, or the chain's peaks when it restarts from a neighbour.
+        // start the case descends from: its own history, or the chain's peaks when it restarts from a neighbour (a later stage:
+        // the first stage of the case as well).
         convergence: class,
     };
     for w in &result.warnings {
         eprintln!("{}", crate::coded_line("warning", &format!("aero.cfd: case {}:", spec.dir_name()), w));
     }
-    write_done(&dir, &result)?;
-    Ok(CaseOutcome { spec, result: Some(result), error: None, cached: false, warm: warm_flag, assessment: Classification::default() })
+    write_done(dir, &result)?;
+    Ok(CaseOutcome { spec, result: Some(result), error: None, cached: false, warm, assessment: Classification::default() })
 }
 
 /// RANS case: cold start in two stages (first-order startup, then second order restarted from it) or, with a warm
@@ -1497,12 +1779,12 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
                 for f in CASE_FILES {
                     let _ = std::fs::remove_file(dir.join(f));
                 }
-                let files = CaseFiles { mesh: mesh.clone(), restart_from: None, stage: Stage::Startup, conservative };
+                let files = CaseFiles { mesh: mesh.clone(), restart_from: None, stage: Stage::Startup, conservative, iterations: None };
                 let cfg = su2_config_case(opt, &spec, &setup.dims, &setup.atm, &files);
                 let names = ("case_startup.cfg", "su2_startup.log", "history_startup.csv");
                 crate::formulation::write_record(&dir.join(STARTUP_RESTART), opt)?;
                 let stop = |h: &History| if h.rans_divergence().is_some() { StopAction::Now } else { StopAction::Continue };
-                let run = match solve(setup, i, &dir, names, &cfg, deadline, &stop, tx)? {
+                let run = match solve(setup, i, &dir, names, &cfg, deadline, &stop, tx, 0)? {
                     Ok(r) => r,
                     Err(e) => return Ok(fail(e)),
                 };
@@ -1552,7 +1834,7 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
                 (r, STARTUP_RESTART.to_string())
             }
         };
-        let files = CaseFiles { mesh: mesh.clone(), restart_from: Some(restart_from), stage: Stage::Final, conservative };
+        let files = CaseFiles { mesh: mesh.clone(), restart_from: Some(restart_from), stage: Stage::Final, conservative, iterations: None };
         crate::formulation::write_record(&dir.join("restart.dat"), opt)?;
         let cfg = su2_config_case(opt, &spec, &setup.dims, &setup.atm, &files);
         // Stop when converged, or early when the solution diverges (instead of running into the iteration limit). A
@@ -1592,7 +1874,7 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
                 }
             }
         };
-        let run = match solve(setup, i, &dir, ("case.cfg", "su2.log", "history.csv"), &cfg, deadline, &stop, tx)? {
+        let run = match solve(setup, i, &dir, ("case.cfg", "su2.log", "history.csv"), &cfg, deadline, &stop, tx, 0)? {
             Ok(r) => r,
             Err(e) => return Ok(fail(e)),
         };
@@ -1724,6 +2006,7 @@ fn run_rans_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: O
             yplus_p95: yplus,
             axial,
             warnings,
+            limiter_frozen_at: None,
             // Post-run assessment of the final stage up to the judged row. Every equation is measured from its peak in
             // the cold start this case descends from (its own first-order stage, or the chain's), the density and SA
             // equations from the reference of the acceptance.
@@ -2045,7 +2328,11 @@ write_files() {
     /// -1 to -10.9, a warm start from -4 to -6.5) | nan | trend | trendlimit | writeslow (as slow, and the final write after a
     /// SIGTERM takes 2 s) | cutrestart | cutvtk | cutcsv (a file of the end of the run is cut) | ehigh (as ok, and a warm start's
     /// residual stays at 0.5, 1.5 orders above the peak of the cold start) | stubborn (as slow, ignores SIGTERM and never ends by
-    /// itself; its pid goes to `rank.pid`).
+    /// itself; its pid goes to `rank.pid`) | chatter (the first stage falls by 0.05 orders per row to -5 and then chatters
+    /// between -4.7 and -5.3 with CFx between 0.297 and 0.303, in blocks of 10 rows; the frozen stage, `LIMITER_ITER= 0`, falls
+    /// from -5 by 0.1 orders per row to -12 with CFx 0.3; a first stage resumed from `restart_free.dat` chatters) |
+    /// chatterdiverge (as chatter, but the frozen stage climbs from -5 by 0.2 orders per row) | plateau (the first stage falls
+    /// by 0.05 orders per row to -3 and stays there, CFx 0.3). The stage of each run goes to `stages_e`.
     ///
     /// The live modes (slow, trend, trendlimit, writeslow) behave like SU2 8.3: the history grows row by row, the files of an
     /// iteration are written after its history row when the iteration is a positive multiple of OUTPUT_WRT_FREQ, and a SIGTERM
@@ -2060,7 +2347,7 @@ echo "$mach $aoa $restart" >> "$(dirname "$0")/calls"
 echo "mock su2 $mode"
 [ "$mode" = fail ] && { echo "boom" >&2; exit 1; }
 #FILES#
-case "$mode" in slow|trend|trendlimit|writeslow|lostcsv|badexit|stubborn) live=1;; *) live=0;; esac
+case "$mode" in slow|trend|trendlimit|writeslow|lostcsv|badexit|stubborn|chatter|chatterdiverge|plateau) live=1;; *) live=0;; esac
 if [ $live = 1 ]; then
   stop=0; trap 'stop=1' TERM
   # stubborn: ignores SIGTERM and never exits by itself (a rank that the launcher cannot take down); its pid is written down
@@ -2070,6 +2357,9 @@ if [ $live = 1 ]; then
   sol=$(grep '^SOLUTION_FILENAME' $cfg | cut -d' ' -f2)
   [ -n "$sol" ] && { [ -f "$sol" ] && echo "$mach $aoa $sol $(cat $(dirname $sol)/restart.iter)" || echo "$mach $aoa $sol missing"; } >> "$(dirname "$0")/solutions"
   freq=$(grep '^OUTPUT_WRT_FREQ' $cfg | cut -d' ' -f2)
+  lim=$(grep '^LIMITER_ITER' $cfg | cut -d' ' -f2)
+  stage=first; [ "$lim" = 0 ] && stage=frozen; [ -z "$lim" ] && [ "$sol" = restart_free.dat ] && stage=resumed
+  echo "$mach $aoa $stage" >> "$(dirname "$0")/stages_e"
   echo '"Inner_Iter","rms[Rho]","CFx","CFz","CMy"' > history.csv
   # Rows are written by shell builtins only: a child killed inside a row (e.g. bc) would leave an empty field, which SU2 never
   # writes.
@@ -2080,6 +2370,16 @@ if [ $live = 1 ]; then
     if [ "$mode" = slow ] || [ "$mode" = lostcsv ] || [ "$mode" = badexit ] || [ "$mode" = stubborn ]; then
       r=$((100 + 2 * i))
       printf '%d,-%d.%02d,0.3,%s,%s\n' $i $((r / 100)) $((r % 100)) $fz $my >> history.csv
+    elif [ "$mode" = chatter ] || [ "$mode" = chatterdiverge ] || [ "$mode" = plateau ]; then
+      b=$(( (i / 10) % 2 )); c=300000
+      if [ $stage = frozen ]; then
+        if [ "$mode" = chatterdiverge ]; then r=$((500 - 20 * i)); [ $r -lt 50 ] && r=50; else r=$((500 + 10 * i)); [ $r -gt 1200 ] && r=1200; fi
+      elif [ "$mode" = plateau ]; then
+        r=$((100 + 5 * i)); [ $r -gt 300 ] && r=300
+      else
+        r=$((100 + 5 * i)); if [ $r -ge 500 ] || [ $stage = resumed ]; then r=$((470 + 60 * b)); c=$((297000 + 6000 * b)); fi
+      fi
+      printf '%d,-%d.%02d,0.%06d,%s,%s\n' $i $((r / 100)) $((r % 100)) $c $fz $my >> history.csv
     else
       # residual 1e-6 at row 200; CFz (1e-9 units) still falling by 3e-5 per row until row 300 (trendlimit: until 600)
       r=$((100 + 5 * i / 2))
@@ -2748,7 +3048,7 @@ exit 0
             let meshes = plans.iter().map(|(m, p)| MeshRef { mach: Some(*m), hash: p.hash.clone(), file: p.su2() }).collect();
             let setup = RunSetup { opt: &opt, dims: crate::ref_dims(&g), atm, meshes, work: work.clone(), ranks: 4, parallel: 2, tools: &tools };
             let mesh = setup.mesh_for(spec.mach).clone();
-            let files = CaseFiles { mesh: mesh.file.display().to_string(), restart_from: None, stage: Stage::Startup, conservative: false };
+            let files = CaseFiles { mesh: mesh.file.display().to_string(), restart_from: None, stage: Stage::Startup, conservative: false, iterations: None };
             let startup = su2_config_case(&opt, &spec, &setup.dims, &atm, &files);
             let text = hash_text(&setup, &spec);
             let hash = case_hash(&text, &mesh.hash);
@@ -3608,7 +3908,7 @@ exec "$d/su2_mock_rans.sh" "$@"
     #[test]
     fn the_euler_stop_waits_until_the_classification_is_converged() {
         let run = Run { window: 60, length_ratio: 10.0, target: Some(-6.0), ..Default::default() };
-        let rule = EulerStopRule { window: 60, min_iterations: 100, minval: -6.0, kind: StabilityKind::Pitch, length_ratio: 10.0, run: &run };
+        let rule = EulerStopRule { window: 60, min_iterations: 100, minval: -6.0, kind: StabilityKind::Pitch, length_ratio: 10.0, run: &run, peak: None };
         // The density falls 0.1 orders per row and is below the target of -6 from row 50; the y-momentum falls 0.025 orders
         // per row and has dropped the 2 orders it needs (and so has the largest of its last 20 rows) at row 100.
         let h = levels_hist(300, |i| (-1.0 - 0.1 * i as f64).max(-12.0), |i| (-1.0 - 0.025 * i as f64).max(-6.0), None);
@@ -3700,6 +4000,156 @@ exec "$d/su2_mock_rans.sh" "$@"
         }
         let h = History::parse(&t).unwrap();
         assert_eq!(rans_verdict(&h, reference, 200, StabilityKind::Pitch, 10.0), RansVerdict::Converged);
+    }
+
+    /// `n` rows of an Euler-like history: `f(i)` = (density residual, CFx); CFz 0, CMy 0.
+    fn cf_hist(n: usize, f: impl Fn(usize) -> (f64, f64)) -> History {
+        let mut t = String::from("\"Inner_Iter\",\"rms[Rho]\",\"CFx\",\"CFz\",\"CMy\"\n");
+        for i in 0..n {
+            let (r, fx) = f(i);
+            t += &format!("{i},{r},{fx},0,0\n");
+        }
+        History::parse(&t).unwrap()
+    }
+
+    /// The density falls by 0.05 orders per row to -5, then chatters between -4.7 and -5.3 with CFx between 0.297 and 0.303,
+    /// in blocks of 10 rows (the mock's `chatter` mode).
+    fn chatter(i: usize) -> (f64, f64) {
+        let b = ((i / 10) % 2) as f64;
+        if i < 80 {
+            (-1.0 - 0.05 * i as f64, 0.3)
+        } else {
+            (-4.7 - 0.6 * b, 0.297 + 0.006 * b)
+        }
+    }
+
+    #[test]
+    fn an_euler_case_is_frozen_when_its_residuals_stop_falling_not_before_min_iterations_and_not_while_one_climbs() {
+        let run = Run { window: 30, length_ratio: 10.0, target: Some(-6.0), ..Default::default() };
+        let rule = EulerStopRule { window: 30, min_iterations: 100, minval: -6.0, kind: StabilityKind::Pitch, length_ratio: 10.0, run: &run, peak: None };
+        let h = cf_hist(400, chatter);
+        let (row, d) = first_rows(&h, 20, |p| euler_decision(p, &rule, true)).expect("the chatter is frozen");
+        assert_eq!(d, EulerDecision::Freeze);
+        assert!((100..200).contains(&row), "frozen at {row}");
+        let status = classify(&h, row, &run, &Criteria::default()).status;
+        assert!(matches!(status, Status::Stalled | Status::LimitCycle), "{status:?}");
+        // Never before min_iterations (from there, at the first row the chatter is classified stalled or a limit cycle).
+        let late = EulerStopRule { min_iterations: 300, ..rule };
+        assert!(first_rows(&h, 20, |p| euler_decision(p, &late, true)).is_some_and(|(n, _)| (300..330).contains(&n)));
+        // When the limiter cannot be frozen, the chatter is no stall stop either: its coefficients are not stationary.
+        assert!(first_rows(&h, 20, |p| euler_decision(p, &rule, false)).is_none());
+        // A residual that turned and climbs is stalled for the classification, but it is not frozen.
+        let climbing = cf_hist(300, |i| (if i < 100 { -1.0 - 0.05 * i as f64 } else { -6.0 + 0.02 * (i - 100) as f64 }, chatter(i).1));
+        assert!(first_rows(&climbing, 20, |p| euler_decision(p, &rule, true)).is_none());
+    }
+
+    #[test]
+    fn an_euler_stage_that_cannot_freeze_stops_on_a_stall_with_stationary_coefficients() {
+        let run = Run { window: 30, length_ratio: 10.0, target: Some(-6.0), ..Default::default() };
+        let rule = EulerStopRule { window: 30, min_iterations: 100, minval: -6.0, kind: StabilityKind::Pitch, length_ratio: 10.0, run: &run, peak: None };
+        // The density falls by 0.05 orders per row to -3 (2 orders below its peak, short of the 3 it needs) and stays there; CFx
+        // constant: stalled with stationary coefficients.
+        let h = cf_hist(300, |i| ((-1.0 - 0.05 * i as f64).max(-3.0), 0.3));
+        let Some((row, EulerDecision::Stall(why))) = first_rows(&h, 20, |p| euler_decision(p, &rule, false)) else { panic!("no stall stop") };
+        assert_eq!(row, 100);
+        assert!(why.starts_with("classified stalled: ") && why.ends_with("stationary over the last 60 iterations"), "{why}");
+        // While the limiter may be frozen, the same stall is a freeze.
+        assert_eq!(first_rows(&h, 20, |p| euler_decision(p, &rule, true)), Some((100, EulerDecision::Freeze)));
+        // A later stage measures the practical drop from the peak of the first stage: 2.4 orders down from -0.6 is not enough,
+        // 3.4 orders down from -0.6 is.
+        let later = cf_hist(200, |i| ((-0.6 - 0.1 * i as f64).max(-3.0), 0.3));
+        assert!(euler_stop_candidate(&later, &EulerStopRule { minval: -14.0, min_iterations: 0, ..rule }).is_none());
+        let first_peak = EulerStopRule { minval: -14.0, min_iterations: 0, peak: Some(0.4), ..rule };
+        assert_eq!(euler_stop_candidate(&later, &first_peak), Some(false));
+    }
+
+    /// An Euler case with the mock in `mode`, `iterations` 400, `min_iterations` 100, `stable_window` 30, one case.
+    fn env_freeze(name: &str, mode: &str) -> Env {
+        let mut e = env(name, mode);
+        e.opt.machs = vec![0.5];
+        e.opt.alphas_deg = vec![0.0];
+        (e.opt.iterations, e.opt.min_iterations, e.opt.stable_window) = (400, 100, 30);
+        e
+    }
+
+    fn stages(e: &Env) -> Vec<String> {
+        std::fs::read_to_string(e.dir.join("stages_e")).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn an_euler_case_whose_residuals_stop_falling_goes_on_with_the_limiter_frozen() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let e = env_freeze("freeze", "chatter");
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
+        assert_eq!(stages(&e), ["0.500000 0.000000 first", "0.500000 0.000000 frozen"]);
+        assert!(r.converged && r.convergence.status == Status::Converged, "{r:?}");
+        let at = r.limiter_frozen_at.expect("frozen");
+        assert!((100..220).contains(&at), "frozen at {at}");
+        assert!(
+            r.warnings.iter().any(|w| w.starts_with("[IY-F533] the residuals stopped falling at iteration ") && w.contains(&format!("from iteration {at} "))),
+            "{r:?}"
+        );
+        // The iterations count both stages; the frozen stage is judged where its stop rule held (the mock writes rows faster than
+        // the runner looks, so SU2 ran on for a while) and is measured from the peak of the first.
+        assert!(r.iterations > at && (20..60).contains(&r.convergence.rows_judged), "{} {}", r.iterations, r.convergence.rows_judged);
+        assert_eq!(r.convergence.equations[0].peak, Some(-1.0));
+        assert_eq!(r.residual_first, Some(-1.0));
+        // The first stage is kept under its own names; its restart is removed once the frozen stage has converged.
+        let dir = out[0].spec.dir(&e.dir.join("work"));
+        for f in ["case_free.cfg", "su2_free.log", "history_free.csv", "surface_flow_free.csv", "surface_flow_free.vtk"] {
+            assert!(dir.join(f).exists(), "{f}");
+        }
+        assert!(!dir.join(FREE_RESTART).exists());
+        let cfg = std::fs::read_to_string(dir.join("case.cfg")).unwrap();
+        assert!(
+            cfg.contains("LIMITER_ITER= 0") && cfg.contains("SOLUTION_FILENAME= restart_free.dat") && cfg.contains(&format!("ITER= {}", 400 - at)),
+            "{cfg}"
+        );
+        assert!(!std::fs::read_to_string(dir.join("case_free.cfg")).unwrap().contains("LIMITER_ITER"));
+        assert_converged_means_classified(&out);
+        assert_eq!(done(&e, &out[0])["limiter_frozen_at"], serde_json::json!(at));
+    }
+
+    #[test]
+    fn a_frozen_stage_that_diverges_gives_way_to_the_first_stage_resumed_with_the_limiter_active() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let e = env_freeze("freeze_diverge", "chatterdiverge");
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
+        assert_eq!(stages(&e), ["0.500000 0.000000 first", "0.500000 0.000000 frozen", "0.500000 0.000000 resumed"]);
+        assert!(!r.converged && r.limiter_frozen_at.is_none(), "{r:?}");
+        assert!(
+            r.warnings.iter().any(|w| w.starts_with("[IY-F534] the stage with the frozen slope limiter failed (diverged: the density residual rose")),
+            "{r:?}"
+        );
+        // Kept, not converged (the chatter of the resumed stage, judged at the iteration limit).
+        assert!(!matches!(r.convergence.status, Status::Converged | Status::Diverged | Status::Unknown), "{:?}", r.convergence);
+        // All three stages count, within the iteration limit; the failed frozen stage is kept for the record.
+        assert!(r.iterations <= 400 + 5 && r.iterations > 300, "{}", r.iterations);
+        let dir = out[0].spec.dir(&e.dir.join("work"));
+        for f in ["case_frozen.cfg", "su2_frozen.log", "history_frozen.csv", "history_free.csv"] {
+            assert!(dir.join(f).exists(), "{f}");
+        }
+        assert!(!dir.join(FREE_RESTART).exists());
+        let cfg = std::fs::read_to_string(dir.join("case.cfg")).unwrap();
+        assert!(!cfg.contains("LIMITER_ITER") && cfg.contains("SOLUTION_FILENAME= restart_free.dat"), "{cfg}");
+    }
+
+    #[test]
+    fn a_stall_ends_an_euler_case_whose_limiter_cannot_be_frozen() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut e = env_freeze("stall_stop", "plateau");
+        e.opt.limiter_free_by_mesh = true;
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
+        assert_eq!(stages(&e), ["0.500000 0.000000 first"]);
+        assert!(!r.converged && r.convergence.status == Status::Stalled && r.convergence.rows_judged == 100, "{r:?}");
+        assert!(
+            r.warnings.iter().any(|w| w.starts_with("[IY-F520] unconverged: classified stalled: ") && w.ends_with("averaged over the last 60 iterations")),
+            "{r:?}"
+        );
+        assert!(r.iterations < 400, "stopped long before the limit: {}", r.iterations);
     }
 
     #[test]

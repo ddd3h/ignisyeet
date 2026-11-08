@@ -288,6 +288,10 @@ pub struct CaseResult {
     /// Remarks on an accepted result (e.g. a first cell above the target y+).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Euler: the iteration after which the slope limiter was frozen, when the result comes from the stage that went on with
+    /// it frozen (the residuals of the first stage stopped falling, warning IY-F533); `None` when it was never frozen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limiter_frozen_at: Option<usize>,
     /// Convergence classification of the history the result was taken from (`unknown` when the result was written
     /// without one).
     #[serde(default, skip_serializing_if = "Classification::is_blank")]
@@ -458,6 +462,7 @@ mod tests {
             yplus_p95: None,
             axial: None,
             warnings: vec![],
+            limiter_frozen_at: None,
             convergence: Default::default(),
         };
         // Euler results keep their file layout (no RANS fields, no empty classification).
@@ -519,6 +524,7 @@ mod tests {
             yplus_p95: None,
             axial: None,
             warnings: vec![],
+            limiter_frozen_at: None,
             convergence: Classification {
                 status: Status::Stalled,
                 reason: "stuck".into(),

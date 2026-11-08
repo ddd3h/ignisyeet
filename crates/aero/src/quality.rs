@@ -566,8 +566,9 @@ pub struct CfdProvenance {
     /// `None` when the record does not say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nondimensional: Option<bool>,
-    /// Euler: the slope limiter was frozen at `min_iterations` (`true`) or kept active in every case because the mesh has very
-    /// flat tetrahedra (`false`, warning `IY-F550`). `None` for RANS (never frozen), for `jst` and when the record does not say.
+    /// Euler: the slope limiter may be frozen (`true`: in a case whose residuals stopped falling, which then records the
+    /// iteration in `limiter_frozen_at` of its `done.json`) or is kept active in every case because the mesh has very flat
+    /// tetrahedra (`false`, warning `IY-F550`). `None` for RANS (never frozen), for `jst` and when the record does not say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limiter_frozen: Option<bool>,
     /// `panel_mesh` (rebuilt from the CAD geometry), `stl` or `step`.

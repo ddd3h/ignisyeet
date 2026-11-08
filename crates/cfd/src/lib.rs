@@ -888,7 +888,7 @@ fn base_record(
 /// tetrahedra ([`mesh::limiter_free_warning`]); `None` for RANS (never frozen), for `scheme = "jst"` (no limiter) and for meshes
 /// without them.
 fn limiter_free_warning<'a>(cfd: &CfdOptions, stats: impl IntoIterator<Item = &'a mesh::MeshStats>) -> Option<String> {
-    (cfd.model == FlowModel::Euler && cfd.scheme != Scheme::Jst).then(|| mesh::limiter_free_warning(stats, cfd.min_iterations)).flatten()
+    (cfd.model == FlowModel::Euler && cfd.scheme != Scheme::Jst).then(|| mesh::limiter_free_warning(stats)).flatten()
 }
 
 /// Builds the aerodynamic table with SU2: surface, mesh, case runner, table fill.
@@ -1206,7 +1206,7 @@ mod tests {
             ..Default::default()
         };
         let euler = CfdOptions::default();
-        assert!(limiter_free_warning(&euler, [&flat]).is_some_and(|w| w.contains("[IY-F550]") && w.contains("iteration 100")));
+        assert!(limiter_free_warning(&euler, [&flat]).is_some_and(|w| w.contains("[IY-F550]") && w.contains("never frozen")));
         assert!(limiter_free_warning(&euler, [&good]).is_none());
         // One flat mesh among several is enough; RANS (never frozen) and JST (no limiter) get no warning.
         assert!(limiter_free_warning(&euler, [&good, &flat]).is_some());
@@ -1801,6 +1801,7 @@ mod tests {
             yplus_p95: None,
             axial: None,
             warnings: if warn { vec!["[IY-F530] stopped at iteration 120 by the stop rule".into()] } else { vec![] },
+            limiter_frozen_at: None,
             convergence: convergence::Classification { rows_judged: decided, ..Default::default() },
         };
         let outcome = |alpha: f64, r: Option<case::CaseResult>| runner::CaseOutcome {

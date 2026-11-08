@@ -839,6 +839,7 @@ mod tests {
             thrust_line: ThrustLine::default(),
             fin_cant_deg: 0.0,
             aero_unc: None,
+            research: None,
         }
     }
 

@@ -36,7 +36,6 @@ fn history(name: &str) -> History {
 fn run(rans: bool, reference: Reference) -> Run {
     Run {
         window: if rans { 200 } else { 60 },
-        budget: if rans { 4000 } else { 3000 },
         kind: StabilityKind::Pitch,
         length_ratio: 10.0,
         reference,

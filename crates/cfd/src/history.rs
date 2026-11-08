@@ -152,8 +152,42 @@ pub const RANS_NU_DROP: f64 = 2.0;
 /// The residual drops are measured from the largest residual of this many last rows.
 pub const RANS_RESIDUAL_ROWS: usize = 20;
 /// RANS stalled residual: the median over the last window is not this much lower than over the window before; also the
-/// least fall per window that counts as still falling in the convergence classification.
+/// least fall per window that counts as still falling in the convergence classification and in [`falling_rate`].
 pub const RANS_STALL_PROGRESS: f64 = 0.2;
+/// Windows a coefficient trend is followed over once no residual falls any more ([`trend_horizon`]).
+pub const HORIZON_WINDOWS: f64 = 2.0;
+
+/// Decay rate (orders per iteration) of a residual that is still falling: its median over the last window of `window` rows
+/// is more than `falling` orders below its median over the window before (`progress`, orders). The rate is minus the
+/// least-squares `slope` of the last window when that is negative, else the fall between the windows per row. `None`: the
+/// residual is not falling.
+pub fn falling_rate(slope: f64, progress: f64, window: usize, falling: f64) -> Option<f64> {
+    (progress > falling).then(|| if slope < 0.0 { -slope } else { progress / window.max(1) as f64 })
+}
+
+/// Iterations a coefficient trend is extrapolated over, from the decay `rates` of the residuals that are still falling
+/// ([`falling_rate`]): while one falls, the time constant `1 / (r ln 10)` of the slowest, `r` its rate (a coefficient that
+/// converges with the residuals approaches its limit like `exp(-i / tau)`, so its remaining change is `|slope| tau`); once
+/// none falls, the coefficients have nothing left to converge with and the trend is followed for `windows` windows of
+/// `window` rows. The iteration limit of the run plays no part.
+pub fn trend_horizon(rates: impl IntoIterator<Item = f64>, window: usize, windows: f64) -> f64 {
+    let slowest = rates.into_iter().filter(|r| r.is_finite() && *r > 0.0).fold(f64::INFINITY, f64::min);
+    if slowest.is_finite() {
+        1.0 / (slowest * std::f64::consts::LN_10)
+    } else {
+        windows * window as f64
+    }
+}
+
+/// Median of the finite values of `v` (`None` when there is none).
+fn median(v: &[f64]) -> Option<f64> {
+    let mut s: Vec<f64> = v.iter().copied().filter(|x| x.is_finite()).collect();
+    if s.is_empty() {
+        return None;
+    }
+    s.sort_by(f64::total_cmp);
+    Some(s[s.len() / 2])
+}
 
 /// log10 RMS residual peaks of the cold start of a RANS case: the reference of its acceptance (see `runner`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -281,15 +315,28 @@ impl History {
     }
 
     /// RANS: the coefficients have settled: the change still to come, extrapolated from their trend over the last
-    /// `window` rows, is within the tolerances of [`History::rans_coefficients_stable`]. A coefficient that converges
-    /// with the residuals approaches its limit like `exp(-i / tau)`, so its remaining change is `|slope| tau`;
-    /// `tau = 1 / (r ln 10)` with `r` the slower of the density and SA residual decay rates over the window
-    /// (orders per iteration), at most `budget` iterations (a stalled residual leaves the trend over the whole budget).
+    /// `window` rows over the horizon of [`History::residual_horizon`], is within the tolerances of
+    /// [`History::rans_coefficients_stable`].
     ///
     /// The flatness check alone stopped a flat-plate case whose drag still crept by 1.9 % (TMR 273 x 193 grid,
     /// M 0.2): over a window of 200 iterations the drift of a slowly converging coefficient stays below 0.5 %.
-    pub fn rans_trend_settled(&self, window: usize, kind: StabilityKind, length_ratio: f64, budget: usize) -> bool {
-        self.trend_settled(window, kind, length_ratio, budget, RANS_FORCE_DRIFT, RANS_XCP_DRIFT)
+    pub fn rans_trend_settled(&self, window: usize, kind: StabilityKind, length_ratio: f64) -> bool {
+        self.trend_settled(window, kind, length_ratio, RANS_FORCE_DRIFT, RANS_XCP_DRIFT)
+    }
+
+    /// The horizon the trend checks extrapolate a coefficient trend over: [`trend_horizon`] of the density and SA residuals
+    /// that are still falling ([`falling_rate`], the median of the last window against the window before, windows of
+    /// `window` rows, at most half the rows), followed for [`HORIZON_WINDOWS`] windows of `window` rows once neither falls.
+    pub fn residual_horizon(&self, window: usize) -> f64 {
+        let n = self.rows.len();
+        let w = window.min(n / 2);
+        let rates = [&RHO[..], &NU[..]].into_iter().filter_map(|names| {
+            let c = self.col(names).filter(|_| w >= 2)?;
+            let v: Vec<f64> = self.rows[n - 2 * w..].iter().map(|r| r[c]).collect();
+            let (before, last) = v.split_at(w);
+            falling_rate(slope(last), median(before)? - median(last)?, w, RANS_STALL_PROGRESS)
+        });
+        trend_horizon(rates, window, HORIZON_WINDOWS)
     }
 
     /// Euler: the coefficients have settled over the last `window` rows: their range
@@ -299,9 +346,9 @@ impl History {
     /// Sample rocket, Euler, 2 mm mesh, M 0.8, alpha 4 deg from the freestream: the residual passed 1e-6 at iteration
     /// 103 with CN 0.56 % below its value at 1e-9.5 (a damped oscillation of about 0.8 %); this check accepts it at
     /// iteration 220, 0.002 % from that value.
-    pub fn euler_trend_settled(&self, window: usize, kind: StabilityKind, length_ratio: f64, budget: usize) -> bool {
+    pub fn euler_trend_settled(&self, window: usize, kind: StabilityKind, length_ratio: f64) -> bool {
         self.coefficients_tight(window, kind, length_ratio, EULER_TREND_FORCE, EULER_TREND_XCP)
-            && self.trend_settled(window, kind, length_ratio, budget, EULER_TREND_FORCE, EULER_TREND_XCP)
+            && self.trend_settled(window, kind, length_ratio, EULER_TREND_FORCE, EULER_TREND_XCP)
     }
 
     /// The forces (`CFx`, `CFz`; with sideslip `CFy`) vary over the last `window` rows (largest minus smallest value) by
@@ -348,12 +395,11 @@ impl History {
 
     /// The trend check of [`History::rans_trend_settled`] with the force tolerance `force_tol` (fraction of the force
     /// scale, plus 1e-5) and the centre-of-pressure tolerance `xcp_tol` (body lengths).
-    pub fn trend_settled(&self, window: usize, kind: StabilityKind, length_ratio: f64, budget: usize, force_tol: f64, xcp_tol: f64) -> bool {
+    pub fn trend_settled(&self, window: usize, kind: StabilityKind, length_ratio: f64, force_tol: f64, xcp_tol: f64) -> bool {
         if self.rows.len() < window.max(4) {
             return false;
         }
-        let rate = [&RHO[..], &NU[..]].iter().filter_map(|c| self.tail(c, window)).map(|v| -slope(&v)).fold(f64::INFINITY, f64::min);
-        let tau = if rate.is_finite() && rate > 0.0 { (1.0 / (rate * std::f64::consts::LN_10)).min(budget as f64) } else { budget as f64 };
+        let tau = self.residual_horizon(window);
         let side = kind == StabilityKind::Sideslip;
         let fx = self.tail(&["CFx", "CD"], window);
         let fz = self.tail(&["CFz", "CL"], window);
@@ -715,11 +761,55 @@ mod tests {
         let full = History::parse(&t).unwrap();
         let at = |n: usize| History { columns: full.columns.clone(), rows: full.rows[..n].to_vec() };
         let k = StabilityKind::Pitch;
-        let first = (60..400).find(|&n| at(n).euler_trend_settled(60, k, 18.0, 3000)).unwrap();
+        let first = (60..400).find(|&n| at(n).euler_trend_settled(60, k, 18.0)).unwrap();
         let err = |n: usize| (full.rows[n - 1][3] / 1.2023 - 1.0).abs();
         assert!(err(first) < 0.002, "settled at {first}, error {}", err(first));
         // The trend check alone accepts early, inside the oscillation.
-        let early = (60..400).find(|&n| at(n).trend_settled(60, k, 18.0, 3000, EULER_TREND_FORCE, EULER_TREND_XCP)).unwrap();
+        let early = (60..400).find(|&n| at(n).trend_settled(60, k, 18.0, EULER_TREND_FORCE, EULER_TREND_XCP)).unwrap();
         assert!(early < first, "{early} {first}");
+    }
+
+    /// `n` rows: the density residual falls by `fall` orders per row from -2 to `floor` and stays there, the SA residual is
+    /// `nu(i)`; CFx 0.3, CFz from 0.2 by `drift` per row, CMy = -10 CFz (a centre of pressure that does not move).
+    fn floor_rows(n: usize, fall: f64, floor: f64, nu: impl Fn(usize) -> f64, drift: f64) -> History {
+        let mut t = String::from("\"Inner_Iter\",\"rms[Rho]\",\"rms[nu]\",\"CFx\",\"CFz\",\"CMy\"\n");
+        for i in 0..n {
+            let fz = 0.2 + drift * i as f64;
+            t += &format!("{i},{},{},0.3,{fz},{}\n", (-2.0 - fall * i as f64).max(floor), nu(i), -10.0 * fz);
+        }
+        History::parse(&t).unwrap()
+    }
+
+    #[test]
+    fn the_decay_rate_of_a_falling_residual_and_the_horizon_of_a_trend() {
+        assert_eq!(falling_rate(-0.01, 0.6, 60, RANS_STALL_PROGRESS), Some(0.01));
+        // Fallen between the two windows but not within the last one: the fall between the windows, per row.
+        assert_eq!(falling_rate(0.001, 0.3, 60, RANS_STALL_PROGRESS), Some(0.005));
+        // Not fallen enough between the windows: not falling, whatever the slope of the last window.
+        assert_eq!(falling_rate(-0.01, 0.1, 60, RANS_STALL_PROGRESS), None);
+        let tau = |r: f64| 1.0 / (r * std::f64::consts::LN_10);
+        // The slowest of the residuals that still fall sets the horizon; when none falls, two windows.
+        assert!((trend_horizon([0.01, 0.002], 60, HORIZON_WINDOWS) - tau(0.002)).abs() < 1e-9);
+        assert_eq!(trend_horizon(std::iter::empty(), 60, HORIZON_WINDOWS), 120.0);
+    }
+
+    #[test]
+    fn at_the_residual_floor_a_trend_is_followed_for_two_windows() {
+        // The density residual at its floor from row 70 on. CFz creeps by 2e-6 per row: 1.2e-4 over the window and 2.4e-4 over
+        // two windows to come, within the tolerance of 6.1e-4 (0.2 % of the force scale 0.3, plus 1e-5).
+        let k = StabilityKind::Pitch;
+        assert!(floor_rows(300, 0.1, -9.0, |_| -12.0, 2e-6).euler_trend_settled(60, k, 10.0));
+        // 6e-6 per row: 3.5e-4 over the window passes the range, 7.2e-4 over two windows to come does not.
+        let steeper = floor_rows(300, 0.1, -9.0, |_| -12.0, 6e-6);
+        assert!(steeper.coefficients_tight(60, k, 10.0, EULER_TREND_FORCE, EULER_TREND_XCP) && !steeper.euler_trend_settled(60, k, 10.0));
+    }
+
+    #[test]
+    fn while_a_residual_falls_the_horizon_is_its_time_constant_and_a_residual_that_stopped_is_left_out() {
+        // The density residual falls by 0.01 orders per row (time constant 43 rows) while the SA residual has stopped. CFz creeps
+        // by 2e-5 per row: 8.7e-4 to come over the time constant of the density, within the RANS tolerance of 1.51e-3.
+        assert!(floor_rows(400, 0.01, -20.0, |_| -9.0, 2e-5).rans_trend_settled(200, StabilityKind::Pitch, 10.0));
+        // Both stopped: two windows (400 rows), 8e-3 to come.
+        assert!(!floor_rows(400, 0.01, -3.0, |_| -9.0, 2e-5).rans_trend_settled(200, StabilityKind::Pitch, 10.0));
     }
 }

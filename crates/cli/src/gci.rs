@@ -1341,7 +1341,6 @@ mod tests {
             let h = cfd::history::History::read(&dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
             let run = cfd::convergence::Run {
                 window: if rans { 200 } else { 60 },
-                budget: 3000,
                 kind: cfd::history::StabilityKind::Pitch,
                 length_ratio: 10.0,
                 reference: Default::default(),

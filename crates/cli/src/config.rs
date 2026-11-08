@@ -401,7 +401,9 @@ pub struct SimCfg {
     /// Fly with the quasi-steady aerodynamics only: no apparent-mass (lag and convective) terms, no
     /// Magnus force or moment, no rotation-induced (CN_q) force (sensitivity checks; default false).
     pub quasi_steady: bool,
-    /// The thrust-line check of `sim` (`[sim.thrust_line_check]`).
+    /// The thrust-line check of `sim` (`[sim.thrust_line_check]`); left out of the serialized configuration (and so of
+    /// the run hash of earlier results) when it is the default.
+    #[serde(skip_serializing_if = "ThrustLineCheckCfg::is_default")]
     pub thrust_line_check: ThrustLineCheckCfg,
 }
 
@@ -446,6 +448,12 @@ pub struct ThrustLineCheckCfg {
 impl Default for ThrustLineCheckCfg {
     fn default() -> Self {
         Self { enabled: true, tilt_deg: DEFAULT_THRUST_LINE_CHECK_DEG, warn_percent: DEFAULT_THRUST_LINE_CHECK_PERCENT }
+    }
+}
+
+impl ThrustLineCheckCfg {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -1360,6 +1368,12 @@ mod tests {
             assert!(e.contains(code) && e.contains("sim.thrust_line_check."), "`{body}`: {e}");
         }
         assert!(parse(&with("tilt_deg = 10.0")).is_ok());
+        // The default check is left out of the serialized configuration (the run hash of earlier results stays); another
+        // one is written.
+        let j = serde_json::to_value(&parse(sample).unwrap().sim).unwrap();
+        assert!(j.get("thrust_line_check").is_none(), "{j}");
+        let j = serde_json::to_value(&parse(&with("enabled = false")).unwrap().sim).unwrap();
+        assert_eq!(j["thrust_line_check"]["enabled"], serde_json::json!(false));
         let e = format!("{:#}", parse(&with("tilt = 1.0")).unwrap_err());
         assert!(e.contains("tilt"), "{e}");
     }

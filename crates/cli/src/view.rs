@@ -307,6 +307,19 @@ pub fn config_panel(cfg: &Config, config_path: &std::path::Path, sub: Sub, motor
                 if tl.enabled { format!("tilt {}{s}warn above {} %", val(tl.tilt_deg, "deg"), tl.warn_percent) } else { style("off").yellow().to_string() };
             p.row("thrust-line check", text);
         }
+        if let Some(r) = &cfg.research {
+            let text = if r.enabled {
+                let n = |k: usize, one: &str, many: &str| format!("{k} {}", if k == 1 { one } else { many });
+                let mut parts = vec![n(r.force.len(), "force", "forces"), n(r.moment.len(), "moment", "moments")];
+                if r.roll.is_some() {
+                    parts.push("roll-rate tracking".to_string());
+                }
+                style(format!("{} (not a prediction)", parts.join(", "))).yellow().to_string()
+            } else {
+                style("off (enabled = false)").dim().to_string()
+            };
+            p.row("research", text);
+        }
     }
 
     if sub == Sub::Dispersion {
@@ -763,7 +776,20 @@ mod tests {
         let plain = console::strip_ansi_codes(&ui().render_panel(&config_panel(&cfg, &dir.join("sample.toml"), Sub::Sim, None)).join("\n")).to_string();
         assert!(plain.lines().any(|l| l.contains("thrust-line check") && l.contains("tilt 1 deg") && l.contains("warn above 5 %")), "{plain}");
         let plain = console::strip_ansi_codes(&ui().render_panel(&config_panel(&cfg, &dir.join("sample.toml"), Sub::Dispersion, None)).join("\n")).to_string();
-        assert!(!plain.contains("thrust-line check"), "{plain}");
+        assert!(!plain.contains("thrust-line check"), "{plain}"); // Research disturbances are shown for sim and dispersion, also when switched off.
+        let research = format!("{text}\n[research]\n[[research.force]]\ndirection = [0, 1, 0]\nx = 1.0\nnewtons = 2\n[research.roll]\nrate = [[0, 1], [1, 1]]\ntime_constant = 0.01\n");
+        let cfg = Config::from_value(toml::from_str(&research).unwrap(), Some(&dir)).unwrap();
+        for sub in [Sub::Sim, Sub::Dispersion] {
+            let plain = console::strip_ansi_codes(&ui().render_panel(&config_panel(&cfg, &dir.join("sample.toml"), sub, None)).join("\n")).to_string();
+            assert!(
+                plain.lines().any(|l| l.contains("research") && l.contains("1 force") && l.contains("0 moments") && l.contains("roll-rate tracking")),
+                "{plain}"
+            );
+        }
+        let off = research.replace("[research]\n", "[research]\nenabled = false\n");
+        let cfg = Config::from_value(toml::from_str(&off).unwrap(), Some(&dir)).unwrap();
+        let plain = console::strip_ansi_codes(&ui().render_panel(&config_panel(&cfg, &dir.join("sample.toml"), Sub::Sim, None)).join("\n")).to_string();
+        assert!(plain.lines().any(|l| l.contains("research") && l.contains("off (enabled = false)")), "{plain}");
     }
 
     #[test]

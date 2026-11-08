@@ -44,6 +44,10 @@ pub struct Config {
     pub dispersion: sim::DispersionConfig,
     #[serde(default)]
     pub resources: ResourcesCfg,
+    /// `[research]`: research disturbances of the flight (left out: none; also left out of the serialized configuration,
+    /// so the run hash of a configuration without it does not change).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub research: Option<sim::ResearchConfig>,
     #[serde(skip)]
     pub base_dir: PathBuf,
     /// Findings of the loader that do not stop the run (keys that have no effect).
@@ -934,6 +938,10 @@ impl Config {
             bail!("[IY-C055] sim.rtol and sim.atol must be positive for the adaptive integrators (rk45, dop853)");
         }
         self.resources.validate()?;
+        if let Some(r) = &self.research {
+            // The windows that end at the burnout are checked again with the motor (`prepare`).
+            r.build(f64::NAN)?;
+        }
         self.nose_direction()?;
         Ok(())
     }

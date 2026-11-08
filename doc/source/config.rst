@@ -1341,6 +1341,249 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 ``thrust_misalignment_deg`` から ``cmq_scale`` までの 9 項目は既定で無効である。
 この 9 項目のどれを有効にしても、最初の 11 項目から引く値は変わらない。また ``lag_scale`` ``magnus_scale`` ``cmq_scale`` の設定は、ほかのどの項目の値も変えない。
 
+.. _cfg-research:
+
+``[research]``
+--------------
+
+研究用の外乱を指定する。飛翔の再現や感度の研究のために、機体のモデルにない力、モーメント、ロールの角速度を飛翔に加える。式と働き方は :ref:`sec-research` にある。
+この節があると、``sim`` と落下分散の結果に :ref:`IY-O570` が付き、``summary.json`` に ``research`` が加わる。結果は外乱の研究であり、設定した機体の予測ではない。
+``enabled = false`` のときは、結果はこの節がない設定と同じである。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1.35}
+
+.. list-table::
+   :class: longtable
+   :header-rows: 1
+   :widths: 40 60
+
+   * - キー　型・既定値
+     - 意味と値の範囲
+   * - .. _cfg-research-enabled:
+
+       ``research.enabled``
+          真偽値、``true``
+     - ``false`` にすると、この節のすべてを無視する。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1}
+
+.. _cfg-research-force:
+
+``[[research.force]]``
+----------------------
+
+機体に加える力を、1 本ずつ書く（書いた順に ``force[0]``、``force[1]``、…）。大きさは一定の分、推力に比例する分、時刻の表の和に、減衰の因子を掛けたものである（:eq:`eq-research-size`）。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1.35}
+
+.. list-table::
+   :class: longtable
+   :header-rows: 1
+   :widths: 40 60
+
+   * - キー　型・既定値
+     - 意味と値の範囲
+   * - .. _cfg-research-force-frame:
+
+       ``research.force.frame``
+          文字列、``"body"``
+     - 向きを決める座標。``"body"`` は機体座標（機体と一緒に回る）、``"launch"`` は射点の東・北・上。
+   * - .. _cfg-research-force-direction:
+
+       ``research.force.direction``
+          数値の配列（3 要素）、必須
+     - 力の向き。長さは問わず、1 に正規化する。長さが 0 か有限でない値はエラー（:ref:`IY-C147`）。
+   * - .. _cfg-research-force-x:
+
+       ``research.force.x``
+          数値、必須
+     - 力が働く点の機軸方向の位置 [m]。ノーズ先端から後方へ測る。有限。
+   * - .. _cfg-research-force-offset:
+
+       ``research.force.offset``
+          数値の配列（2 要素）、``[0, 0]``
+     - 力が働く点の機軸からの横のずれ ``[y, z]`` [m]（機体座標）。有限。
+   * - .. _cfg-research-force-newtons:
+
+       ``research.force.newtons``
+          数値、``0``
+     - 大きさのうち一定の分 [N]。有限。
+   * - .. _cfg-research-force-thrust_fraction:
+
+       ``research.force.thrust_fraction``
+          数値、``0``
+     - 大きさのうち推力に比例する分の係数（``0.025`` なら推力の 2.5 %）。有限。
+   * - .. _cfg-research-force-table:
+
+       ``research.force.table``
+          ``[時刻, 値]`` の配列、なし
+     - 働き始めてからの時刻 [s] と大きさ [N] の表。時刻は厳密に増加する。表の範囲の中は直線で補間し、外は 0（:ref:`IY-C148`）。
+   * - .. _cfg-research-force-decay:
+
+       ``research.force.decay``
+          数値、``0``
+     - 大きさ全体に掛ける :math:`e^{-(t-t_s)/\tau}` の時定数 :math:`\tau` [s]。0 は減衰なし。0 以上。
+   * - .. _cfg-research-force-start:
+
+       ``research.force.start``
+          文字列または数値、``"rail_exit"``
+     - 働き始める時刻。``"ignition"``\ （点火）、``"rail_exit"``\ （レール離脱）、``"burnout"``\ （推力曲線の終わり）、または点火からの時刻 [s]。
+   * - .. _cfg-research-force-start_offset:
+
+       ``research.force.start_offset``
+          数値、``0``
+     - ``start`` に足す時間 [s]。有限。
+   * - .. _cfg-research-force-end:
+
+       ``research.force.end``
+          文字列または数値、なし
+     - 働き終わる時刻。``start`` と同じ形。書かなければ自由飛行の終わり（開傘か着地）まで。
+   * - .. _cfg-research-force-end_offset:
+
+       ``research.force.end_offset``
+          数値、``0``
+     - ``end`` に足す時間 [s]。有限。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1}
+
+働く区間は ``start + start_offset`` から ``end + end_offset`` の手前までで、レールの上と開傘の後は働かない。
+両端が飛翔の前に決まる区間（どちらも時刻、点火、推力曲線の終わりのどれか、または両端が同じ出来事）が空のときは、設定を読むときにエラーにする（:ref:`IY-C149`）。
+片方がレール離脱の区間は飛翔の中で決まり、空になればその外乱は働かない（``summary.json`` の ``start_time`` が ``null`` になる）。
+
+.. _cfg-research-moment:
+
+``[[research.moment]]``
+-----------------------
+
+機体に加える偶力のモーメントを、1 本ずつ書く（``moment[0]``、``moment[1]``、…）。大きさの形と働く区間は力と同じである。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1.35}
+
+.. list-table::
+   :class: longtable
+   :header-rows: 1
+   :widths: 40 60
+
+   * - キー　型・既定値
+     - 意味と値の範囲
+   * - .. _cfg-research-moment-frame:
+
+       ``research.moment.frame``
+          文字列、``"body"``
+     - 軸を決める座標。``"body"`` または ``"launch"``\ （力と同じ）。
+   * - .. _cfg-research-moment-axis:
+
+       ``research.moment.axis``
+          数値の配列（3 要素）、必須
+     - モーメントの軸（右ねじの向き）。長さは問わず、1 に正規化する。長さが 0 か有限でない値はエラー（:ref:`IY-C147`）。
+   * - .. _cfg-research-moment-newton_meters:
+
+       ``research.moment.newton_meters``
+          数値、``0``
+     - 大きさのうち一定の分 [N m]。有限。
+   * - .. _cfg-research-moment-thrust_arm:
+
+       ``research.moment.thrust_arm``
+          数値、``0``
+     - 大きさのうち推力に比例する分の腕の長さ [m]。推力にこの値を掛けたものが加わる。有限。
+   * - .. _cfg-research-moment-table:
+
+       ``research.moment.table``
+          ``[時刻, 値]`` の配列、なし
+     - 働き始めてからの時刻 [s] と大きさ [N m] の表。力の ``table`` と同じ扱い（:ref:`IY-C148`）。
+   * - .. _cfg-research-moment-decay:
+
+       ``research.moment.decay``
+          数値、``0``
+     - 減衰の時定数 [s]。0 は減衰なし。0 以上。
+   * - .. _cfg-research-moment-start:
+
+       ``research.moment.start``
+          文字列または数値、``"rail_exit"``
+     - 働き始める時刻。``"ignition"``\ （点火）、``"rail_exit"``\ （レール離脱）、``"burnout"``\ （推力曲線の終わり）、または点火からの時刻 [s]。
+   * - .. _cfg-research-moment-start_offset:
+
+       ``research.moment.start_offset``
+          数値、``0``
+     - ``start`` に足す時間 [s]。有限。
+   * - .. _cfg-research-moment-end:
+
+       ``research.moment.end``
+          文字列または数値、なし
+     - 働き終わる時刻。``start`` と同じ形。書かなければ自由飛行の終わり（開傘か着地）まで。
+   * - .. _cfg-research-moment-end_offset:
+
+       ``research.moment.end_offset``
+          数値、``0``
+     - ``end`` に足す時間 [s]。有限。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1}
+
+.. _cfg-research-roll:
+
+``[research.roll]``
+-------------------
+
+機体のロール角速度を表に追従させる（:ref:`sec-research`）。働く区間の中で表の時刻の範囲にある間だけ、ロールの角加速度を置き換える。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1.35}
+
+.. list-table::
+   :class: longtable
+   :header-rows: 1
+   :widths: 40 60
+
+   * - キー　型・既定値
+     - 意味と値の範囲
+   * - .. _cfg-research-roll-rate:
+
+       ``research.roll.rate``
+          ``[時刻, 値]`` の配列、必須
+     - 働き始めてからの時刻 [s] とロール角速度 [rad/s] の表。2 行以上で、時刻は厳密に増加する（:ref:`IY-C148`）。行の間は直線で補間する。
+   * - .. _cfg-research-roll-time_constant:
+
+       ``research.roll.time_constant``
+          数値、必須
+     - 追従の時定数 [s]。正。
+   * - .. _cfg-research-roll-start:
+
+       ``research.roll.start``
+          文字列または数値、``"rail_exit"``
+     - 働き始める時刻。``"ignition"``\ （点火）、``"rail_exit"``\ （レール離脱）、``"burnout"``\ （推力曲線の終わり）、または点火からの時刻 [s]。
+   * - .. _cfg-research-roll-start_offset:
+
+       ``research.roll.start_offset``
+          数値、``0``
+     - ``start`` に足す時間 [s]。有限。
+   * - .. _cfg-research-roll-end:
+
+       ``research.roll.end``
+          文字列または数値、なし
+     - 働き終わる時刻。``start`` と同じ形。書かなければ自由飛行の終わり（開傘か着地）まで。
+   * - .. _cfg-research-roll-end_offset:
+
+       ``research.roll.end_offset``
+          数値、``0``
+     - ``end`` に足す時間 [s]。有限。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1}
+
 .. _sec-config-checks:
 
 値の検査

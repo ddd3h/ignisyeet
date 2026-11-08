@@ -2307,3 +2307,23 @@ IY-O569
 
 関連
     :ref:`sec-thrust-line-check`
+
+.. _IY-O570:
+
+IY-O570
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O570]: research mode ([research]): <n> force(s), <m> moment(s), the roll-rate tracking act on the flight; the results are a study of these disturbances, not a prediction of the configured rocket
+
+意味
+    設定に ``[research]`` があり、研究用の外乱（力、モーメント、ロールの追従）を入れて飛ばした。外乱は機体のモデルにないもので、その大きさと向きは設定に書いた値である。結果は外乱の研究であり、設定した機体の予測ではない。終了ステータスは変えない。HTML レポートの見出しの下にも同じ注記が出る。
+
+対処
+    予測として使う結果は、``[research]`` を消すか ``research.enabled = false`` にして計算し直す。外乱が実際に働いた時刻と大きさは ``summary.json`` の ``research`` で確かめる。
+
+関連
+    :ref:`sec-research`、:ref:`cfg-research`

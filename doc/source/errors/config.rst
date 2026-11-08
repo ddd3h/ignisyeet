@@ -2604,6 +2604,75 @@ IY-C146
 関連
     :ref:`sec-cfd-wake-box`
 
+.. _IY-C147:
+
+IY-C147
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C147]: research.force[<i>].direction must be a finite vector of nonzero length, found [<x>, <y>, <z>]
+
+意味
+    研究用の外乱の向き（力の ``direction``、モーメントの ``axis``）の長さが 0 か、有限でない成分がある。向きは長さを 1 に正規化して使うので、長さ 0 のベクトルからは向きが決まらない。モーメントでは ``research.moment[<i>].axis`` と書かれる。
+
+主な原因
+    向きを書き忘れて ``[0, 0, 0]`` のままにした。成分に ``nan`` や ``inf`` を書いた。
+
+対処
+    向きを 0 でないベクトルで書く。機体座標では :math:`x_b` がノーズの向き、射点の座標では東・北・上の順である。
+
+関連
+    :ref:`cfg-research-force`、:ref:`sec-research`
+
+.. _IY-C148:
+
+IY-C148
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C148]: research.force[<i>].table must hold rows [time, value] of finite numbers with strictly increasing times
+
+意味
+    研究用の外乱の表（力とモーメントの ``table``、ロールの ``rate``）に、有限でない値があるか、時刻が厳密に増加していない。ロールの ``rate`` は 2 行以上が要り、メッセージは ``must hold at least 2 rows`` になる。
+
+主な原因
+    同じ時刻の行を 2 つ書いた。時刻の列と値の列を取り違えた。ロールの表を 1 行だけにした。
+
+対処
+    行を時刻の順に並べ、同じ時刻を重ねない。値を一定にしたいときは、力とモーメントでは ``newtons`` か ``newton_meters`` を使い、ロールでは同じ値の 2 行を書く。
+
+関連
+    :ref:`cfg-research-force-table`、:ref:`cfg-research-roll-rate`
+
+.. _IY-C149:
+
+IY-C149
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C149]: research.force[<i>]: the window ends at <t1> s, not after its start at <t0> s
+
+意味
+    研究用の外乱の働く区間が空である。両端が飛翔の前に決まる区間（点火、推力曲線の終わり、点火からの時刻、または両端が同じ出来事）だけを調べる。推力曲線の終わりを使う区間は、モータを読んだあとで調べる。
+
+主な原因
+    ``start`` と ``end`` を取り違えた。``end_offset`` を書き忘れて、両端が同じ出来事になった。
+
+対処
+    ``end + end_offset`` が ``start + start_offset`` より後になるように直す。自由飛行の終わりまで働かせるなら ``end`` を書かない。
+
+関連
+    :ref:`cfg-research-force`、:ref:`sec-research`
+
 .. _IY-C500:
 
 IY-C500

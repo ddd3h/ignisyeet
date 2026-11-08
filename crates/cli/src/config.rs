@@ -44,9 +44,9 @@ pub struct Config {
     pub dispersion: sim::DispersionConfig,
     #[serde(default)]
     pub resources: ResourcesCfg,
-    /// `[research]`: research disturbances of the flight (left out: none; also left out of the serialized configuration,
-    /// so the run hash of a configuration without it does not change).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// `[research]`: research disturbances of the flight (left out: none). Left out of the serialized configuration, and so
+    /// of the run hash, when it is absent or `enabled = false`: switching it off gives the hash of a configuration without it.
+    #[serde(default, skip_serializing_if = "research_left_out")]
     pub research: Option<sim::ResearchConfig>,
     #[serde(skip)]
     pub base_dir: PathBuf,
@@ -529,6 +529,11 @@ fn rounded() -> String {
 }
 fn square() -> String {
     "square".into()
+}
+
+/// Whether `[research]` is left out of the serialized configuration: absent or switched off.
+fn research_left_out(r: &Option<sim::ResearchConfig>) -> bool {
+    r.as_ref().is_none_or(|r| !r.enabled)
 }
 
 impl Config {

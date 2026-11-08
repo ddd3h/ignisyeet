@@ -881,8 +881,8 @@ impl CfdOptions {
             }
             if self.model == FlowModel::Euler && l == Limiter::VanAlbadaEdge {
                 bail!(
-                    "[IY-C140] aero.cfd.limiter = \"van_albada_edge\" needs model = \"rans\": the Euler model uses the Venkatakrishnan limiter, frozen at \
-                     min_iterations (leave the key out or write \"venkatakrishnan\")"
+                    "[IY-C140] aero.cfd.limiter = \"van_albada_edge\" needs model = \"rans\": the Euler model uses the Venkatakrishnan limiter, frozen in \
+                     a case whose residuals stop falling (leave the key out or write \"venkatakrishnan\")"
                 );
             }
         }
@@ -987,6 +987,13 @@ impl CfdOptions {
                 "[IY-C512] aero.cfd: yplus = {} selects the standard wall function (30..150), which is not verified (the RANS verification uses \
                  a resolved wall, yplus = 1); use yplus <= 5 unless you check the results yourself",
                 self.yplus
+            ));
+        }
+        if self.min_iterations >= self.iterations {
+            w.push(format!(
+                "[IY-C513] aero.cfd: min_iterations = {} is not below iterations = {}: no case is stopped early, has its slope limiter frozen or \
+                 is stopped on a stall before the iteration limit, so every case runs to it; leave min_iterations out to use the default",
+                self.min_iterations, self.iterations
             ));
         }
         w
@@ -1230,6 +1237,17 @@ mod tests {
         assert!(CfdOptions { wall_size: 0.004, ..CfdOptions::rans() }.warnings_for(64).is_empty());
         assert!(CfdOptions { wall_size: 0.002, ..Default::default() }.warnings_for(64).is_empty());
         o.validate().unwrap();
+    }
+
+    #[test]
+    fn a_minimum_at_or_above_the_iteration_limit_is_a_warning() {
+        // No decision can come before min_iterations: with min_iterations not below iterations every case runs to the limit.
+        let w = CfdOptions { iterations: 2000, min_iterations: 3000, ..Default::default() }.warnings_for(64);
+        assert!(w.len() == 1 && w[0].starts_with("[IY-C513] aero.cfd: min_iterations = 3000 is not below iterations = 2000"), "{w:?}");
+        assert_eq!(CfdOptions { iterations: 2000, min_iterations: 2000, ..Default::default() }.warnings_for(64).len(), 1);
+        assert!(CfdOptions { iterations: 2000, min_iterations: 1999, ..Default::default() }.warnings_for(64).is_empty());
+        // The RANS defaults (4000, 400) do not warn.
+        assert!(CfdOptions::rans().warnings_for(64).is_empty());
     }
 
     #[test]

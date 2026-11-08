@@ -165,17 +165,25 @@ pub fn falling_rate(slope: f64, progress: f64, window: usize, falling: f64) -> O
     (progress > falling).then(|| if slope < 0.0 { -slope } else { progress / window.max(1) as f64 })
 }
 
-/// Iterations a coefficient trend is extrapolated over, from the decay `rates` of the residuals that are still falling
-/// ([`falling_rate`]): while one falls, the time constant `1 / (r ln 10)` of the slowest, `r` its rate (a coefficient that
-/// converges with the residuals approaches its limit like `exp(-i / tau)`, so its remaining change is `|slope| tau`); once
-/// none falls, the coefficients have nothing left to converge with and the trend is followed for `windows` windows of
-/// `window` rows. The iteration limit of the run plays no part.
-pub fn trend_horizon(rates: impl IntoIterator<Item = f64>, window: usize, windows: f64) -> f64 {
-    let slowest = rates.into_iter().filter(|r| r.is_finite() && *r > 0.0).fold(f64::INFINITY, f64::min);
-    if slowest.is_finite() {
-        1.0 / (slowest * std::f64::consts::LN_10)
+/// Iterations a coefficient trend is extrapolated over. `falling`: the decay rates of the residuals that are still falling
+/// ([`falling_rate`]); `decay`: the decay rates (minus the least-squares slope over the last window, orders per iteration) of
+/// every residual the horizon is judged on. While one falls, the time constant `1 / (r ln 10)` of the slowest of those (a
+/// coefficient that converges with the residuals approaches its limit like `exp(-i / tau)`, so its remaining change is
+/// `|slope| tau`). Once none falls, the coefficients have little left to converge with and the trend is followed for at most
+/// `windows` windows of `window` rows: for the time constant of the slowest residual when that is shorter, for the full
+/// windows when one of them does not decay. The iteration limit of the run plays no part.
+pub fn trend_horizon(falling: impl IntoIterator<Item = f64>, decay: impl IntoIterator<Item = f64>, window: usize, windows: f64) -> f64 {
+    let tau = |r: f64| 1.0 / (r * std::f64::consts::LN_10);
+    let slowest_falling = falling.into_iter().filter(|r| r.is_finite() && *r > 0.0).fold(f64::INFINITY, f64::min);
+    if slowest_falling.is_finite() {
+        return tau(slowest_falling);
+    }
+    let cap = windows * window as f64;
+    let slowest = decay.into_iter().fold(f64::INFINITY, |a, r| a.min(if r.is_finite() { r } else { f64::NEG_INFINITY }));
+    if slowest.is_finite() && slowest > 0.0 {
+        tau(slowest).min(cap)
     } else {
-        windows * window as f64
+        cap
     }
 }
 
@@ -325,18 +333,24 @@ impl History {
     }
 
     /// The horizon the trend checks extrapolate a coefficient trend over: [`trend_horizon`] of the density and SA residuals
-    /// that are still falling ([`falling_rate`], the median of the last window against the window before, windows of
-    /// `window` rows, at most half the rows), followed for [`HORIZON_WINDOWS`] windows of `window` rows once neither falls.
+    /// (the median of the last window against the window before for [`falling_rate`], the slope of the last window for the
+    /// decay; windows of `window` rows, at most half the rows), at most [`HORIZON_WINDOWS`] windows of `window` rows once
+    /// neither falls.
     pub fn residual_horizon(&self, window: usize) -> f64 {
         let n = self.rows.len();
         let w = window.min(n / 2);
-        let rates = [&RHO[..], &NU[..]].into_iter().filter_map(|names| {
-            let c = self.col(names).filter(|_| w >= 2)?;
+        let (mut falling, mut decay) = (Vec::new(), Vec::new());
+        for names in [&RHO[..], &NU[..]] {
+            let Some(c) = self.col(names).filter(|_| w >= 2) else { continue };
             let v: Vec<f64> = self.rows[n - 2 * w..].iter().map(|r| r[c]).collect();
             let (before, last) = v.split_at(w);
-            falling_rate(slope(last), median(before)? - median(last)?, w, RANS_STALL_PROGRESS)
-        });
-        trend_horizon(rates, window, HORIZON_WINDOWS)
+            let s = slope(last);
+            decay.push(-s);
+            if let (Some(b), Some(l)) = (median(before), median(last)) {
+                falling.extend(falling_rate(s, b - l, w, RANS_STALL_PROGRESS));
+            }
+        }
+        trend_horizon(falling, decay, window, HORIZON_WINDOWS)
     }
 
     /// Euler: the coefficients have settled over the last `window` rows: their range
@@ -391,6 +405,55 @@ impl History {
             moment(&["CFy"], &["CMz"], 1.0);
         }
         ok
+    }
+
+    /// The coefficients chatter: of the series of [`History::coefficients_tight`] (`CFx`, `CFz`, with sideslip `CFy`, and the
+    /// centre of pressure, or the moment where the normal force is too small to define it), one has a range over the last
+    /// `window` rows above its tolerance (the same tolerances) that is not smaller than its range over the window before: the
+    /// oscillation does not shrink. A converging case shrinks its swing window by window; the switching of a slope limiter
+    /// that is never frozen keeps it. `false` with fewer than two windows of rows.
+    pub fn coefficients_chatter(&self, window: usize, kind: StabilityKind, length_ratio: f64, force_tol: f64, xcp_tol: f64) -> bool {
+        let n = self.rows.len();
+        if window < 2 || n < 2 * window {
+            return false;
+        }
+        let two = 2 * window;
+        let side = kind == StabilityKind::Sideslip;
+        let fx = self.tail(&["CFx", "CD"], two);
+        let fz = self.tail(&["CFz", "CL"], two);
+        let fy = if side { self.tail(&["CFy"], two) } else { None };
+        if fx.is_none() && fz.is_none() {
+            return false;
+        }
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        let range = |v: &[f64]| {
+            if v.iter().any(|x| !x.is_finite()) {
+                return f64::INFINITY;
+            }
+            v.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b)) - v.iter().fold(f64::INFINITY, |a, &b| a.min(b))
+        };
+        // The range of the last window is above `tol` and not below that of the window before.
+        let kept = |v: &[f64], tol: f64| {
+            let (before, last) = v.split_at(window);
+            range(last) > tol && range(last) >= range(before)
+        };
+        let scale = [&fx, &fz, &fy].iter().filter_map(|v| v.as_ref()).map(|v| mean(&v[window..]).abs()).fold(0.0, f64::max);
+        let tol = force_tol * scale + 1e-5;
+        let mut chatter = [&fx, &fz, &fy].iter().filter_map(|v| v.as_ref()).any(|v| kept(v, tol));
+        let mut moment = |force: &[&str], mom: &[&str], sign: f64| {
+            let (Some(f), Some(m)) = (self.tail(force, two), self.tail(mom, two)) else { return };
+            if mean(&f[window..]).abs() > 20.0 * tol {
+                let x: Vec<f64> = f.iter().zip(&m).map(|(f, m)| sign * m / f).collect();
+                chatter = chatter || kept(&x, xcp_tol * length_ratio);
+            } else {
+                chatter = chatter || kept(&m, tol * length_ratio);
+            }
+        };
+        moment(&["CFz", "CL"], &["CMy"], -1.0);
+        if side {
+            moment(&["CFy"], &["CMz"], 1.0);
+        }
+        chatter
     }
 
     /// The trend check of [`History::rans_trend_settled`] with the force tolerance `force_tol` (fraction of the force
@@ -788,9 +851,14 @@ mod tests {
         // Not fallen enough between the windows: not falling, whatever the slope of the last window.
         assert_eq!(falling_rate(-0.01, 0.1, 60, RANS_STALL_PROGRESS), None);
         let tau = |r: f64| 1.0 / (r * std::f64::consts::LN_10);
-        // The slowest of the residuals that still fall sets the horizon; when none falls, two windows.
-        assert!((trend_horizon([0.01, 0.002], 60, HORIZON_WINDOWS) - tau(0.002)).abs() < 1e-9);
-        assert_eq!(trend_horizon(std::iter::empty(), 60, HORIZON_WINDOWS), 120.0);
+        let none = || std::iter::empty::<f64>();
+        // The slowest of the residuals that still fall sets the horizon.
+        assert!((trend_horizon([0.01, 0.002], none(), 60, HORIZON_WINDOWS) - tau(0.002)).abs() < 1e-9);
+        // When none falls: two windows at most, less when every residual still decays faster than that.
+        assert_eq!(trend_horizon(none(), none(), 60, HORIZON_WINDOWS), 120.0);
+        assert!((trend_horizon(none(), [0.01, 0.02], 60, HORIZON_WINDOWS) - tau(0.01)).abs() < 1e-9);
+        assert_eq!(trend_horizon(none(), [0.01, -0.001], 60, HORIZON_WINDOWS), 120.0);
+        assert_eq!(trend_horizon(none(), [0.001], 60, HORIZON_WINDOWS), 120.0);
     }
 
     #[test]
@@ -802,6 +870,29 @@ mod tests {
         // 6e-6 per row: 3.5e-4 over the window passes the range, 7.2e-4 over two windows to come does not.
         let steeper = floor_rows(300, 0.1, -9.0, |_| -12.0, 6e-6);
         assert!(steeper.coefficients_tight(60, k, 10.0, EULER_TREND_FORCE, EULER_TREND_XCP) && !steeper.euler_trend_settled(60, k, 10.0));
+    }
+
+    #[test]
+    fn a_residual_that_no_longer_falls_window_by_window_but_still_decays_sets_a_horizon_below_two_windows() {
+        // The density residual flat at -9 for 200 rows, then decaying by 1.5e-3 orders per row: the median of the last window is
+        // 0.15 orders below the one before (not falling), but its slope gives a time constant of 290 rows, shorter than two
+        // windows of 200: the shorter one counts (the trend is followed for at most two windows).
+        let h = floor_rows(400, 0.0, -9.0, |_| -12.0, 0.0);
+        let mut t = String::from("\"Inner_Iter\",\"rms[Rho]\",\"rms[nu]\",\"CFx\",\"CFz\",\"CMy\"\n");
+        for (i, r) in h.rows.iter().enumerate() {
+            let rho = if i < 200 { -9.0 } else { -9.0 - 1.5e-3 * (i - 200) as f64 };
+            t += &format!("{i},{rho},{},{},{},{}\n", r[2], r[3], r[4], r[5]);
+        }
+        let decaying = History::parse(&t).unwrap();
+        let tau = 1.0 / (1.5e-3 * std::f64::consts::LN_10);
+        // The SA residual is flat: it does not decay, so the two-window bound holds for RANS; for a density-only (Euler)
+        // history the decaying density sets the horizon.
+        assert_eq!(decaying.residual_horizon(200), 400.0);
+        let euler = History {
+            columns: decaying.columns.iter().map(|c| if c == "rms[nu]" { "unused".to_string() } else { c.clone() }).collect(),
+            rows: decaying.rows.clone(),
+        };
+        assert!((euler.residual_horizon(200) - tau).abs() < 1e-6, "{}", euler.residual_horizon(200));
     }
 
     #[test]

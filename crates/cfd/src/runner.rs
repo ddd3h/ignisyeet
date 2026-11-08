@@ -42,18 +42,20 @@
 //!   coefficients of the decision row; practically converged: accepted, `converged = false`, coefficients averaged over the
 //!   last `n / 4` rows (2 to 100).
 //! * The residuals stopped falling ([`euler_decision`]): from `min_iterations` on, the classification of the history so far is
-//!   `stalled` or `limit_cycle` (no residual rising). In the first stage, whose slope limiter is active in every iteration, the
-//!   runner asks SU2 to finish and solves the case on from that solution with the limiter frozen at the first iteration of the
-//!   restart (`Stage::Frozen` of `su2cfg`, warning IY-F533; `done.json` records the iteration in `limiter_frozen_at`): the
-//!   switching of the limiter can hold the residual at a level it then drops below. The first stage is kept as `*_free` files
+//!   `stalled` or `limit_cycle`. In the first stage, whose slope limiter is active in every iteration, when the swing of the
+//!   coefficients stopped shrinking as well ([`History::coefficients_chatter`]; a slowly converging case shrinks it window by
+//!   window and is left alone) and no residual is rising, the runner asks SU2 to finish and solves the case on from that
+//!   solution with the limiter frozen at the first iteration of the restart (`Stage::Frozen` of `su2cfg`, warning IY-F533;
+//!   `done.json` records the iteration in `limiter_frozen_at`): the switching of the limiter can hold the residual at a level it
+//!   then drops below. The first stage is kept as `*_free` files
 //!   (`case_free.cfg`, `history_free.csv`, `restart_free.dat` until the frozen stage has converged, ...). The frozen stage gets
 //!   what is left of `iterations`, a divergence stops it at once, and it is judged against the peaks of the first stage. When it
 //!   fails (a divergence, an SU2 error, cut files, a `diverged` or `unknown` classification) its files are kept as `*_frozen`
 //!   and the first stage is resumed from its solution with the limiter active (warning IY-F534), or judged as it ended when
-//!   fewer than two windows of iterations are left. A stage whose limiter is not frozen any more (the frozen stage, a resumed
-//!   first stage, a mesh with very flat tetrahedra, IY-F550, and `scheme = "jst"`) ends on a stall instead when the coefficients
-//!   are stationary over two windows: kept as not converged with that classification, coefficients averaged over the two
-//!   windows (IY-F520). The iteration limit is a backstop: no decision depends on it.
+//!   fewer than two windows of iterations are left. Any stage ends on a stall when the coefficients are stationary over two
+//!   windows: kept as not converged with that classification, coefficients averaged over the two windows (IY-F520). A mesh
+//!   with very flat tetrahedra (IY-F550) and `scheme = "jst"` are never frozen. The iteration limit is a backstop: no decision
+//!   depends on it.
 //! * No early stop (the iteration limit, a timeout, SU2's own stop at its residual floor): the history is classified and
 //!   [`limit_outcome`] decides. A case whose status is `converged`, `unfinished`, `stalled` or `limit_cycle` is *kept*,
 //!   with that status in `done.json`: `converged = true`, coefficients of the last row, when the target was reached, the
@@ -1040,18 +1042,21 @@ pub fn euler_stop_candidate(h: &History, r: &EulerStopRule) -> Option<bool> {
 pub enum EulerDecision {
     /// The stop rule ([`euler_stop`]); `true` when the residual target was reached.
     Stop(bool),
-    /// The residuals stopped falling while the limiter is active: the case goes on from this solution with the slope
-    /// limiter frozen.
+    /// The residuals stopped falling and the swing of the coefficients stopped shrinking while the limiter is active: the case
+    /// goes on from this solution with the slope limiter frozen.
     Freeze,
-    /// The stall stop: the residuals stopped falling and the coefficients are stationary over two windows, in a stage whose
-    /// limiter cannot be frozen any more; the case ends as not converged (the text says why).
+    /// The stall stop: the residuals stopped falling and the coefficients are stationary over two windows; the case ends as
+    /// not converged (the text says why).
     Stall(String),
 }
 
 /// The decision of a stage of an Euler case on the history `h`, if any. The stop rule ([`euler_stop`]) comes first. From
 /// `min_iterations` on, a history the classification calls `stalled` or `limit_cycle` (the residuals stopped falling) is
-/// then, while the limiter may still be frozen (`may_freeze`), a freeze, unless a residual is rising (a freeze of a climbing
-/// solution risks its divergence); otherwise a stall stop when the coefficients are stationary over the last two windows:
+/// then, while the limiter may still be frozen (`may_freeze`), a freeze when the coefficients chatter
+/// ([`History::coefficients_chatter`]: their swing over the last window does not shrink; a case that converges slowly shrinks
+/// it window by window and is left to converge), unless a residual is rising (a freeze of a climbing solution risks its
+/// divergence); a stall stop when the coefficients are stationary over the last two windows (a solution that does not change
+/// any more, whose limiter there is no reason to freeze):
 /// within [`crate::history::EULER_TREND_FORCE`] of the force scale and [`crate::history::EULER_TREND_XCP`] body lengths in
 /// range and in their change still to come ([`History::coefficients_tight`], [`History::trend_settled`]).
 pub fn euler_decision(h: &History, r: &EulerStopRule, may_freeze: bool) -> Option<EulerDecision> {
@@ -1066,10 +1071,11 @@ pub fn euler_decision(h: &History, r: &EulerStopRule, may_freeze: bool) -> Optio
     if !matches!(c.status, Status::Stalled | Status::LimitCycle) {
         return None;
     }
-    if may_freeze {
+    let (tf, tx) = (crate::history::EULER_TREND_FORCE, crate::history::EULER_TREND_XCP);
+    if may_freeze && h.coefficients_chatter(r.window, r.kind, r.length_ratio, tf, tx) {
         return (!c.equations.iter().any(|e| e.rising)).then_some(EulerDecision::Freeze);
     }
-    let (w, tf, tx) = (2 * r.window, crate::history::EULER_TREND_FORCE, crate::history::EULER_TREND_XCP);
+    let w = 2 * r.window;
     (n >= w && h.coefficients_tight(w, r.kind, r.length_ratio, tf, tx) && h.trend_settled(w, r.kind, r.length_ratio, tf, tx))
         .then(|| EulerDecision::Stall(format!("classified {}: {}; the coefficients are stationary over the last {w} iterations", c.status.name(), c.reason)))
 }
@@ -1423,7 +1429,7 @@ fn run_case(setup: &RunSetup, i: usize, spec: CaseSpec, hash: &str, warm: Option
     let later = EulerStopRule { min_iterations: opt.min_iterations.saturating_sub(rows1), run: &later_run, peak: free.residual_peak(), ..rule };
     let status = classify(&free, freeze_row.min(rows1), &run_of, &Criteria::default()).status;
     let frozen_note = format!(
-        "[IY-F533] the residuals stopped falling at iteration {freeze_row} (classified {}); the case was solved on from iteration {rows1} with the slope limiter frozen",
+        "[IY-F533] the residuals stopped falling and the swing of the coefficients stopped shrinking at iteration {freeze_row} (classified {}); the case was solved on from iteration {rows1} with the slope limiter frozen",
         status.name()
     );
     let frozen_files =
@@ -4044,6 +4050,25 @@ exec "$d/su2_mock_rans.sh" "$@"
     }
 
     #[test]
+    fn a_slowly_converging_euler_case_is_not_frozen() {
+        let run = Run { window: 30, length_ratio: 10.0, target: Some(-6.0), ..Default::default() };
+        let rule = EulerStopRule { window: 30, min_iterations: 100, minval: -14.0, kind: StabilityKind::Pitch, length_ratio: 10.0, run: &run, peak: None };
+        // As the chatter (the residual flat between -4.7 and -5.3 from row 80), but the swing of CFx shrinks by a factor e every 60
+        // rows: classified stalled for a while, yet converging. It is stopped by the stop rule, never frozen.
+        let h = cf_hist(600, |i| {
+            let (r, _) = chatter(i);
+            let b = if (i / 10) % 2 == 0 { -1.0 } else { 1.0 };
+            (r, if i < 80 { 0.3 } else { 0.3 + 0.003 * b * (-((i - 80) as f64) / 60.0).exp() })
+        });
+        let stalled = (100..300).any(|n| matches!(classify(&h, n, &run, &Criteria::default()).status, Status::Stalled | Status::LimitCycle));
+        assert!(stalled, "the shrinking swing is classified stalled at some row");
+        let (row, d) = first_rows(&h, 20, |p| euler_decision(p, &rule, true)).expect("stopped");
+        assert_eq!(d, EulerDecision::Stop(false), "at {row}");
+        // The swing that does not shrink is frozen (the chatter of the first test).
+        assert_eq!(first_rows(&cf_hist(400, chatter), 20, |p| euler_decision(p, &rule, true)).map(|(_, d)| d), Some(EulerDecision::Freeze));
+    }
+
+    #[test]
     fn an_euler_stage_that_cannot_freeze_stops_on_a_stall_with_stationary_coefficients() {
         let run = Run { window: 30, length_ratio: 10.0, target: Some(-6.0), ..Default::default() };
         let rule = EulerStopRule { window: 30, min_iterations: 100, minval: -6.0, kind: StabilityKind::Pitch, length_ratio: 10.0, run: &run, peak: None };
@@ -4053,8 +4078,9 @@ exec "$d/su2_mock_rans.sh" "$@"
         let Some((row, EulerDecision::Stall(why))) = first_rows(&h, 20, |p| euler_decision(p, &rule, false)) else { panic!("no stall stop") };
         assert_eq!(row, 100);
         assert!(why.starts_with("classified stalled: ") && why.ends_with("stationary over the last 60 iterations"), "{why}");
-        // While the limiter may be frozen, the same stall is a freeze.
-        assert_eq!(first_rows(&h, 20, |p| euler_decision(p, &rule, true)), Some((100, EulerDecision::Freeze)));
+        // While the limiter may be frozen, the same stall is a stall stop as well: the coefficients do not chatter, there is
+        // nothing a freeze would change.
+        assert!(matches!(first_rows(&h, 20, |p| euler_decision(p, &rule, true)), Some((100, EulerDecision::Stall(_)))));
         // A later stage measures the practical drop from the peak of the first stage: 2.4 orders down from -0.6 is not enough,
         // 3.4 orders down from -0.6 is.
         let later = cf_hist(200, |i| ((-0.6 - 0.1 * i as f64).max(-3.0), 0.3));
@@ -4087,7 +4113,10 @@ exec "$d/su2_mock_rans.sh" "$@"
         let at = r.limiter_frozen_at.expect("frozen");
         assert!((100..220).contains(&at), "frozen at {at}");
         assert!(
-            r.warnings.iter().any(|w| w.starts_with("[IY-F533] the residuals stopped falling at iteration ") && w.contains(&format!("from iteration {at} "))),
+            r.warnings
+                .iter()
+                .any(|w| w.starts_with("[IY-F533] the residuals stopped falling and the swing of the coefficients stopped shrinking at iteration ")
+                    && w.contains(&format!("from iteration {at} "))),
             "{r:?}"
         );
         // The iterations count both stages; the frozen stage is judged where its stop rule held (the mock writes rows faster than

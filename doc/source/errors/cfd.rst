@@ -2430,7 +2430,7 @@ IY-F520
     warning[IY-F520]: unconverged: <reason>; coefficients averaged over the last <n> iterations
 
 意味
-    残差が止まったままケースを受け入れた。RANS では、停滞の判定（残差が基準から下がって止まり、係数が 2 窓にわたって動かない）が成り立った。Euler では、制限関数をもう固定しない段（固定した段、固定に失敗したあとの段、:ref:`IY-F550 <IY-F550>` のメッシュ、``scheme = "jst"``）で、履歴の分類が ``stalled`` か ``limit_cycle`` になり、係数が 2 窓にわたって動かなかったので、その場で止めた。係数は 2 窓の平均である。このケースは、履歴の分類が ``converged`` でも収束したケースとは数えず、依存する係数表のノードは ``stalled`` の状態を持つ（:ref:`sec-aero-quality`）。
+    残差が止まったままケースを受け入れた。RANS では、停滞の判定（残差が基準から下がって止まり、係数が 2 窓にわたって動かない）が成り立った。Euler では、履歴の分類が ``stalled`` か ``limit_cycle`` になり、係数が 2 窓にわたって動かなかったので、その場で止めた。解が変わらないので、制限関数を固定する理由もない。係数は 2 窓の平均である。このケースは、履歴の分類が ``converged`` でも収束したケースとは数えず、依存する係数表のノードは ``stalled`` の状態を持つ（:ref:`sec-aero-quality`）。
 
 主な原因
     残差が基準まで下がらなかった。
@@ -2733,10 +2733,10 @@ IY-F533
 
 メッセージ::
 
-    warning[IY-F533]: the residuals stopped falling at iteration <n> (classified <status>); the case was solved on from iteration <m> with the slope limiter frozen
+    warning[IY-F533]: the residuals stopped falling and the swing of the coefficients stopped shrinking at iteration <n> (classified <status>); the case was solved on from iteration <m> with the slope limiter frozen
 
 意味
-    Euler のケースで、残差が下がらなくなった（履歴の分類が ``stalled`` か ``limit_cycle`` になった）ので、SU2 に終わりを頼み、その解から制限関数を固定して解き続けた。制限関数は反復ごとに作り直すと、切り替わりを繰り返して残差をその水準に留めることがある。固定した段では、制限関数を最初の反復で一度だけ作り、あとは変えない。
+    Euler のケースで、残差が下がらなくなり（履歴の分類が ``stalled`` か ``limit_cycle`` になり）、係数の振れ幅も縮まなくなった（直前の窓の振れ幅より小さくならず、許容を超える）ので、SU2 に終わりを頼み、その解から制限関数を固定して解き続けた。制限関数は反復ごとに作り直すと、切り替わりを繰り返して、残差と係数をその水準に留めることがある。ゆっくり収束しているケースは、係数の振れ幅が窓ごとに縮むので固定しない。固定した段では、制限関数を最初の反復で一度だけ作り、あとは変えない。
     ``<n>`` は判断した反復、``<m>`` は SU2 が書いた最後の反復で、固定した段はこの反復の解から始まる。ケースの結果は固定した段のもので、反復の数は二つの段の合計である。``done.json`` の ``limiter_frozen_at`` に ``<m>`` が残る。最初の段のファイルは、``case_free.cfg``、``su2_free.log``、``history_free.csv``、``surface_flow_free.csv``、``surface_flow_free.vtk`` として残る。
     ``min_iterations`` より前には固定しない。残差が上がり続けているとき（分類の理由が ``is rising``）は固定しない。
 

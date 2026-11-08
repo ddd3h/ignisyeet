@@ -9,6 +9,7 @@ pub mod geo;
 pub mod integrator;
 pub mod lie;
 pub mod motor;
+pub mod research;
 pub mod stepper;
 pub mod tableau;
 #[cfg(test)]
@@ -22,3 +23,4 @@ pub use flight::{
     ThrustLine,
 };
 pub use motor::Motor;
+pub use research::{Research, ResearchConfig, ResearchRecord};

@@ -310,6 +310,7 @@ pub fn build(cfg: &Config, ctx: &Context) -> Result<Report> {
 
     let mut page = Page { sections: Vec::new(), notices: Vec::new() };
     for (what, v) in [("flight", &summary), ("wind-grid study", &meta), ("Monte Carlo study", &mc)] {
+        page.notices.extend(research_notice(what, v.as_ref()));
         page.notices.extend(quality_notice(what, v.as_ref()));
     }
     page.add("inputs", "Inputs", inputs_section(cfg, ctx));
@@ -1138,6 +1139,13 @@ fn quality_block(v: &Value, title: &str) -> String {
         rows.push(("Rest on a failed case", cell));
     }
     format!("<h3>{}</h3>{}", t(title), kv(&rows))
+}
+
+/// The notice under the header when a result file was computed with research disturbances (IY-O570; None otherwise).
+fn research_notice(what: &str, v: Option<&Value>) -> Option<String> {
+    let w = v?.get("warnings")?.as_array()?.iter().filter_map(Value::as_str).find(|w| w.starts_with("[IY-O570]"))?;
+    let detail = w.trim_start_matches("[IY-O570] ");
+    Some(format!("<strong>Research mode in the {}.</strong> {} ({}).", t(what), esc(detail), code_link("IY-O570")))
 }
 
 /// The notice under the header when a result file used aerodynamics of doubtful quality (None otherwise).
@@ -2316,6 +2324,22 @@ mod tests {
         let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
         assert!(r.html.contains("Made by") && r.html.contains("not recorded"), "{}", &r.html[..200]);
         assert!(!r.html.contains("Origin of the table nodes") && !r.html.contains("computed hull"));
+    }
+
+    #[test]
+    fn research_mode_gets_a_notice() {
+        let d = TempDir::new("report_research");
+        write_full(&d);
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        assert!(!r.html.contains("Research mode"), "no notice without research");
+        let w = "[IY-O570] research mode ([research]): 1 force act on the flight; the results are a study of these disturbances, not a prediction of the configured rocket";
+        std::fs::write(d.join("summary.json"), summary("").replace(r#""warnings":["[IY-O514] apogee above the profile"]"#, &format!(r#""warnings":["{w}"]"#)))
+            .unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        let h = &r.html;
+        assert!(h.contains("<strong>Research mode in the flight.</strong> research mode ([research]): 1 force act on the flight"), "no flight notice");
+        assert!(h.contains("href=\"https://www.ddd3h.com/ignisyeet/errors/cli.html#iy-o570\""), "the code links to its documentation");
+        assert!(!h.contains("Research mode in the wind-grid study"));
     }
 
     #[test]

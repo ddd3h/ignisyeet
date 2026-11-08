@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 /// (source file, struct, table path). The top-level tables of the configuration file are listed here; a field that
 /// is itself a table of this list is skipped when the fields of its parent are read.
-const TABLES: [(&str, &str, &str); 18] = [
+const TABLES: [(&str, &str, &str); 22] = [
     ("crates/cli/src/config.rs", "OutputCfg", "output"),
     ("crates/cli/src/config.rs", "ResourcesCfg", "resources"),
     ("crates/cli/src/config.rs", "RocketCfg", "rocket"),
@@ -27,16 +27,23 @@ const TABLES: [(&str, &str, &str); 18] = [
     ("crates/cli/src/config.rs", "ThrustLineCheckCfg", "sim.thrust_line_check"),
     ("crates/sim/src/dispersion.rs", "DispersionConfig", "dispersion"),
     ("crates/sim/src/dispersion.rs", "MonteCarloConfig", "dispersion.monte_carlo"),
+    ("crates/sim/src/research.rs", "ResearchConfig", "research"),
+    ("crates/sim/src/research.rs", "ForceConfig", "research.force"),
+    ("crates/sim/src/research.rs", "MomentConfig", "research.moment"),
+    ("crates/sim/src/research.rs", "RollConfig", "research.roll"),
     ("crates/cli/src/config.rs", "Config", ""),
 ];
 
 /// Fields that hold a table of `TABLES` (not a key of their own).
-const NESTED: [(&str, &str); 6] = [
+const NESTED: [(&str, &str); 9] = [
     ("RocketCfg", "fin_override"),
     ("AeroCfg", "panel"),
     ("AeroCfg", "cfd"),
     ("SimCfg", "thrust_line_check"),
     ("DispersionConfig", "monte_carlo"),
+    ("ResearchConfig", "force"),
+    ("ResearchConfig", "moment"),
+    ("ResearchConfig", "roll"),
     ("Config", "*"),
 ];
 

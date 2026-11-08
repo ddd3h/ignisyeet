@@ -11,6 +11,7 @@ use crate::env::{is_pos, AtmosphereModel, AttitudeKind, Earth, IntegratorKind, W
 use crate::frame::{Frame, Local};
 use crate::integrator::{self, State};
 use crate::motor::Motor;
+use crate::research::{Load, LoadFrame, LoadKind, Research, ResearchRecord};
 use crate::stepper::Stepper;
 use aero::table::{aero_angles, induced_roll, Coeffs6, StaticMargins, TableKind};
 use aero::uncertainty::AeroUncertainty;
@@ -363,6 +364,8 @@ pub struct Simulation<'a> {
     pub fin_cant_deg: f64,
     /// The Mach-dependent uncertainty of the table (Monte Carlo with `aero_uncertainty = "table"`); None: none.
     pub aero_unc: Option<MachUncertainty<'a>>,
+    /// Research disturbances (`[research]`): forces, moments and a roll-rate tracking in free flight; None: none.
+    pub research: Option<&'a Research>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -668,6 +671,8 @@ pub struct SimResult {
     /// Largest deviation of the attitude quaternion norm from 1 over all accepted steps
     /// (measured on the state as stored, i.e. after any renormalisation the method applies).
     pub max_quat_norm_error: f64,
+    /// What each research load and the roll tracking did, in the order of the configuration (empty without research).
+    pub research: Vec<ResearchRecord>,
 }
 
 struct Aux {
@@ -699,7 +704,46 @@ struct Ctx {
     segment: std::cell::Cell<Option<usize>>,
     /// No gravity (the free-oscillation test harness: constant speed and density in level flight).
     gravity_off: bool,
+    /// State of the research disturbances in the run.
+    research: ResearchState,
 }
+
+/// Per-run state of the research disturbances: the start of the current step (it fixes which loads act in the step and
+/// on which table segment), the rail exit (NaN before it) and, from the rail exit on, the knots of the windows and
+/// tables (the steps end on them).
+struct ResearchState {
+    step_t: std::cell::Cell<f64>,
+    rail_exit: std::cell::Cell<f64>,
+    knots: std::cell::RefCell<Vec<f64>>,
+}
+
+impl Default for ResearchState {
+    fn default() -> Self {
+        Self { step_t: std::cell::Cell::new(0.0), rail_exit: std::cell::Cell::new(f64::NAN), knots: Default::default() }
+    }
+}
+
+/// What one research entry did so far in a run.
+#[derive(Clone, Copy, Default)]
+struct Tally {
+    first: Option<f64>,
+    last: Option<f64>,
+    impulse: f64,
+    angular: f64,
+}
+
+impl Tally {
+    /// A step `[t0, t1]` the entry acted in, with the integrals of its |force| and |moment about the CG| over it.
+    fn add(&mut self, t0: f64, t1: f64, impulse: f64, angular: f64) {
+        self.first.get_or_insert(t0);
+        self.last = Some(t1);
+        self.impulse += impulse;
+        self.angular += angular;
+    }
+}
+
+/// Sub-intervals of a step in the integrals of the research loads (composite Simpson rule; even).
+const TALLY_PARTS: usize = 8;
 
 impl<'a> Simulation<'a> {
     /// Body-to-frame attitude on the rail.
@@ -1087,6 +1131,14 @@ impl<'a> Simulation<'a> {
                     let c_rot = Vec3::new(0.0, -s.w.z * ub.x, s.w.y * ub.x);
                     f_body += c_rot * (-0.5 * atm.density * s_ref * l0 * fade);
                 }
+                if let Some(r) = self.research {
+                    for l in &r.loads {
+                        if let Some((f, m)) = self.research_load(l, cx, t, thrust, x_cg, ms.cg_lat, &rot) {
+                            f_body += f;
+                            m_body += m;
+                        }
+                    }
+                }
                 let acc = rot.mul_vec(f_body) / mass + g;
                 if let Some((l0, l1, fade)) = lag.filter(|l| l.2 > 0.0) {
                     // Lag (alpha-dot) and convective rotation moments of the apparent mass, known here
@@ -1134,7 +1186,14 @@ impl<'a> Simulation<'a> {
                     // fail, the NaN stops the run as a divergence instead of a wrong answer.
                     ms.inv.map_or(Vec3::new(f64::NAN, f64::NAN, f64::NAN), |inv| inv.mul_vec(m_body - gyro))
                 };
-                let dw = dwi + s.w.cross(om_b);
+                let mut dw = dwi + s.w.cross(om_b);
+                if let Some(rt) = self.research.and_then(|r| r.roll.as_ref()) {
+                    let rs = &cx.research;
+                    if let Some(p) = rt.target(t, rs.step_t.get(), rt.window.bounds(rs.rail_exit.get(), self.motor.burn_time())) {
+                        // Research roll tracking: the roll acceleration follows the target; pitch and yaw keep the dynamics.
+                        dw.x = (p - s.w.x) / rt.time_constant;
+                    }
+                }
                 (State { pos: s.vel, vel: acc, q: s.q.derivative(s.w), w: dw }, aux)
             }
             Phase::Parachute => {
@@ -1148,6 +1207,82 @@ impl<'a> Simulation<'a> {
                 aux.mach = v / atm.sound_speed;
                 aux.qdyn = 0.5 * atm.density * v * v;
                 (State { pos: s.vel, vel: drag + g, ..zero }, aux)
+            }
+        }
+    }
+
+    /// Force and moment about the CG (body axes) of the research load `l` at time `t` of the current step, with the
+    /// thrust `thrust`, the CG at `x_cg` and `cg_lat` and the body-to-frame rotation `rot`; None when it does not act.
+    #[allow(clippy::too_many_arguments)]
+    fn research_load(&self, l: &Load, cx: &Ctx, t: f64, thrust: f64, x_cg: f64, cg_lat: [f64; 2], rot: &Mat3) -> Option<(Vec3, Vec3)> {
+        let rs = &cx.research;
+        let size = l.size(t, rs.step_t.get(), l.window.bounds(rs.rail_exit.get(), self.motor.burn_time()), thrust)?;
+        let dir = match l.frame {
+            LoadFrame::Body => l.dir,
+            LoadFrame::Launch => rot.transpose_mul_vec(cx.frame.from_launch_enu(l.dir)),
+        };
+        Some(match l.kind {
+            LoadKind::Force { point } => {
+                let f = dir * size;
+                (f, (point - Vec3::new(-x_cg, cg_lat[0], cg_lat[1])).cross(f))
+            }
+            LoadKind::Moment => (Vec3::ZERO, dir * size),
+        })
+    }
+
+    /// (|force|, |moment about the CG|) of each research load at `(t, s)` in the current step, None where it does not act.
+    fn research_values(&self, cx: &Ctx, t: f64, s: &State) -> Vec<Option<(f64, f64)>> {
+        let Some(r) = self.research else { return Vec::new() };
+        let thrust = self.motor.thrust_on_segment(t, cx.segment.get());
+        let ms = self.mass_at(t);
+        let rot = s.q.to_mat();
+        r.loads.iter().map(|l| self.research_load(l, cx, t, thrust, ms.x_cg, ms.cg_lat, &rot).map(|(f, m)| (f.norm(), m.norm()))).collect()
+    }
+
+    /// Adds the free-flight step from `(t0, s0)` to `(t1, s1)` to the tallies of the research entries (the loads, then
+    /// the roll tracking). The integrals use the composite Simpson rule on [`TALLY_PARTS`] sub-intervals; the step does
+    /// not straddle a switch of a load, and the attitude between its ends is interpolated (normalised linear
+    /// interpolation of the quaternions, for the loads fixed to the launch site).
+    fn research_tally(&self, cx: &Ctx, tallies: &mut [Tally], (t0, s0): (f64, &State), (t1, s1): (f64, &State)) {
+        let Some(r) = self.research else { return };
+        let h = t1 - t0;
+        let n = TALLY_PARTS;
+        let mut sums = vec![(0.0, 0.0); r.loads.len()];
+        let mut acted = vec![false; r.loads.len()];
+        for j in 0..=n {
+            let f = j as f64 / n as f64;
+            let q = Quat {
+                w: s0.q.w + f * (s1.q.w - s0.q.w),
+                x: s0.q.x + f * (s1.q.x - s0.q.x),
+                y: s0.q.y + f * (s1.q.y - s0.q.y),
+                z: s0.q.z + f * (s1.q.z - s0.q.z),
+            };
+            let st = State { q: q.normalized(), ..*s0 };
+            let wgt = if j == 0 || j == n {
+                1.0
+            } else if j % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            for (k, v) in self.research_values(cx, t0 + f * h, &st).into_iter().enumerate() {
+                if let Some((a, m)) = v {
+                    acted[k] = true;
+                    sums[k].0 += wgt * a;
+                    sums[k].1 += wgt * m;
+                }
+            }
+        }
+        let c = h / (3.0 * n as f64);
+        for (k, (a, m)) in sums.into_iter().enumerate() {
+            if acted[k] {
+                tallies[k].add(t0, t1, c * a, c * m);
+            }
+        }
+        if let Some(rt) = &r.roll {
+            let rs = &cx.research;
+            if rt.target(t0, rs.step_t.get(), rt.window.bounds(rs.rail_exit.get(), self.motor.burn_time())).is_some() {
+                tallies[r.loads.len()].add(t0, t1, 0.0, 0.0);
             }
         }
     }
@@ -1227,8 +1362,14 @@ impl<'a> Simulation<'a> {
             bail!("[IY-S079] sim.rtol, sim.atol and sim.output_interval must be positive for the adaptive integrators (rk45, dop853)");
         }
         let frame = Frame::new(&self.earth, &self.launch);
-        let cx =
-            Ctx { frame, rail: frame.from_launch_enu(self.launch.rail_dir_enu()), cd_s: Default::default(), segment: Default::default(), gravity_off: false };
+        let cx = Ctx {
+            frame,
+            rail: frame.from_launch_enu(self.launch.rail_dir_enu()),
+            cd_s: Default::default(),
+            segment: Default::default(),
+            gravity_off: false,
+            research: Default::default(),
+        };
         let mut s = State { pos: frame.origin(), vel: Vec3::ZERO, q: self.initial_attitude(&frame), w: Vec3::ZERO };
         cx.cd_s.set(self.recovery.cd_s);
         let main = if self.recovery.enabled { self.recovery.main() } else { None };
@@ -1281,7 +1422,11 @@ impl<'a> Simulation<'a> {
         // Roll-resonance check: trim forcing fixed in the body, and (t, Mach, |p| - omega_n, |p|) of the previous ascent step.
         // Trim forcing fixed in the body: a lateral CG offset, a misaligned thrust line or a general table
         // with a pitch or yaw moment at zero angles. A symmetric fin cant only rolls the rocket.
-        let trim = self.mass.cg_lateral_dry != [0.0, 0.0] || !self.thrust_line.is_aligned() || self.table.max_zero_angle_moment() > ZERO_ANGLE_MOMENT_TRIM;
+        // A research load fixed in the body is such a forcing as well.
+        let trim = self.mass.cg_lateral_dry != [0.0, 0.0]
+            || !self.thrust_line.is_aligned()
+            || self.table.max_zero_angle_moment() > ZERO_ANGLE_MOMENT_TRIM
+            || self.research.is_some_and(|r| r.loads.iter().any(|l| l.frame == LoadFrame::Body));
         let mut res_prev: Option<(f64, f64, f64, f64)> = None;
         let mut deploy_at = f64::INFINITY;
         let mut past_apogee = false;
@@ -1295,8 +1440,16 @@ impl<'a> Simulation<'a> {
         let mut fsal: Option<(State, Aux)> = None;
         let mut loc = frame.local(s.pos);
         let max_time = self.settings.max_time;
+        // Tallies of the research loads, then of the roll tracking.
+        let mut tallies = vec![Tally::default(); self.research.map_or(0, |r| r.loads.len() + usize::from(r.roll.is_some()))];
 
         loop {
+            // Which research loads act, and on which table segment, is fixed by the step start; on a knot of their windows
+            // and tables that may change, which invalidates the carried derivative.
+            cx.research.step_t.set(t);
+            if phase == Phase::Free && self.research.is_some() && Research::on_knot(&cx.research.knots.borrow(), t) {
+                fsal = None;
+            }
             // The thrust-curve segment is fixed per step; a new one invalidates the carried derivative.
             let seg = self.motor.segment_after(t);
             if seg != cx.segment.get() {
@@ -1359,6 +1512,13 @@ impl<'a> Simulation<'a> {
             }
             if descent == Descent::Parachute && phase == Phase::Free && deploy_at > t + 1e-12 {
                 limit = limit.min(deploy_at);
+            }
+            // The free-flight steps also end on the knots of the research windows and tables.
+            let research_step = phase == Phase::Free && self.research.is_some();
+            if research_step {
+                if let Some(tk) = Research::next_knot(&cx.research.knots.borrow(), t) {
+                    limit = limit.min(tk);
+                }
             }
             let prev = s;
             let t0 = t;
@@ -1450,6 +1610,10 @@ impl<'a> Simulation<'a> {
                     phase = Phase::Free;
                     sum.rail_exit_time = t;
                     sum.rail_exit_speed = s.vel.norm();
+                    if let Some(r) = self.research {
+                        cx.research.rail_exit.set(t);
+                        *cx.research.knots.borrow_mut() = r.knots(t, burn);
+                    }
                     let (_, aux) = self.deriv(&cx, t, &s, phase);
                     sum.stability_at_rail_exit = margins.add(&self.margins(&aux), t, aux.mach);
                     if aux.airspeed > 10.0 {
@@ -1527,6 +1691,9 @@ impl<'a> Simulation<'a> {
                 // Full touchdown state: Hermite position and velocity, the rest linear between the last two states.
                 let st = event_state(&prev, &s, h, f);
                 sum.landing_speed = st.vel.norm();
+                if research_step {
+                    self.research_tally(&cx, &mut tallies, (t0, &prev), (sum.landing_time, &st));
+                }
                 // The touchdown state counts for the maxima as every step start does.
                 let (_, aux) = self.deriv(&cx, sum.landing_time, &st, phase);
                 sum.max_speed = sum.max_speed.max(sum.landing_speed);
@@ -1553,6 +1720,9 @@ impl<'a> Simulation<'a> {
                     s = event_state(&prev, &s, h, fe);
                     t = if f_deploy.is_some() { deploy_at } else { t0 + fe * h };
                     loc = frame.local(s.pos);
+                }
+                if research_step {
+                    self.research_tally(&cx, &mut tallies, (t0, &prev), (t, &s));
                 }
                 // Airspeed and dynamic pressure the opening canopy meets.
                 let (v_air, q_air) = self.airspeed_q(&s, &loc);
@@ -1584,6 +1754,9 @@ impl<'a> Simulation<'a> {
                 }
                 continue;
             }
+            if research_step {
+                self.research_tally(&cx, &mut tallies, (t0, &prev), (t, &s));
+            }
             fsal = next_fsal;
         }
         if !sum.min_stability_cal.is_finite() {
@@ -1595,7 +1768,25 @@ impl<'a> Simulation<'a> {
         if burn > t_end + 1e-9 {
             sum.burnout_time = f64::NAN;
         }
-        Ok(SimResult { samples, summary: sum, evals: evals.get(), max_quat_norm_error: max_qerr })
+        let research = self.research.map_or_else(Vec::new, |r| {
+            let names =
+                r.loads.iter().map(|l| (l.name.clone(), matches!(l.kind, LoadKind::Force { .. }))).chain(r.roll.iter().map(|_| ("roll".to_string(), false)));
+            names
+                .zip(&tallies)
+                .enumerate()
+                .map(|(k, ((name, force), y))| {
+                    let load = k < r.loads.len();
+                    ResearchRecord {
+                        name,
+                        start_time: y.first,
+                        end_time: y.last,
+                        impulse: force.then_some(y.impulse),
+                        angular_impulse: load.then_some(y.angular),
+                    }
+                })
+                .collect()
+        });
+        Ok(SimResult { samples, summary: sum, evals: evals.get(), max_quat_norm_error: max_qerr, research })
     }
 }
 
@@ -1801,6 +1992,7 @@ mod tests {
             thrust_line: ThrustLine::default(),
             fin_cant_deg: 0.0,
             aero_unc: None,
+            research: None,
         }
     }
 
@@ -1828,6 +2020,7 @@ mod tests {
             cd_s: Default::default(),
             segment: std::cell::Cell::new(sim.motor.segment_after(10.0)),
             gravity_off: false,
+            research: Default::default(),
         };
         let q = sim.initial_attitude(&frame);
         let x_b = q.to_mat().col(0);
@@ -2112,6 +2305,7 @@ mod tests {
             thrust_line: ThrustLine::default(),
             fin_cant_deg: 0.0,
             aero_unc: None,
+            research: None,
         }
     }
 
@@ -2565,6 +2759,7 @@ mod tests {
             cd_s: Default::default(),
             segment: std::cell::Cell::new(sim.motor.segment_after(100.0)),
             gravity_off: false,
+            research: Default::default(),
         };
         let stepper = Stepper::new(i, at);
         let t0 = 100.0; // after burnout: no thrust, no propellant
@@ -2634,6 +2829,7 @@ mod tests {
             cd_s: Default::default(),
             segment: std::cell::Cell::new(aligned.motor.segment_after(1.0)),
             gravity_off: false,
+            research: Default::default(),
         };
         let s = State { pos: cx.frame.origin(), vel: Vec3::ZERO, q: Quat::IDENTITY, w: Vec3::ZERO };
         let (a, _) = aligned.deriv(&cx, 1.0, &s, Phase::Free);
@@ -2682,6 +2878,7 @@ mod tests {
             cd_s: Default::default(),
             segment: std::cell::Cell::new(sim.motor.segment_after(1.0)),
             gravity_off: false,
+            research: Default::default(),
         };
         let s = State { pos: cx.frame.origin(), vel: Vec3::ZERO, q: Quat::IDENTITY, w: Vec3::ZERO };
         let (b, _) = sim.deriv(&cx, 1.0, &s, Phase::Free);
@@ -3311,6 +3508,7 @@ mod tests {
             cd_s: Default::default(),
             segment: std::cell::Cell::new(sim.motor.segment_after(10.0)),
             gravity_off: true,
+            research: Default::default(),
         };
         let q = sim.initial_attitude(&frame);
         let axes = q.to_mat();

@@ -735,6 +735,9 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - ``thrust_line_check``
      - 推力軸の誤差への感度（:ref:`sec-thrust-line-check`）。設定した推力軸に加えた傾き ``tilt_deg`` [deg]（``sim.thrust_line_check.tilt_deg``、既定 0.5）と、四つの向きに傾けた飛翔の頂点高度の変化の最小 ``apogee_change_min`` と最大 ``apogee_change_max``\ （比。−0.1 が −10 %）を持つ。
        どちらかの絶対値が ``sim.thrust_line_check.warn_percent``\ （既定 10 %）を超えると警告する（:ref:`IY-O569`）。``sim.thrust_line_check.enabled = false`` のとき、頂点が求まらない飛翔のとき、傾けた飛翔が失敗したときは ``null``
+   * - ``research``
+     - ``[research]`` があり、``research.enabled`` が ``true`` のときだけ書く（:ref:`sec-research`）。``entries`` に、外乱ごとの名前 ``name``\ （``force[0]``、``moment[0]``、``roll``）、実際に働き始めた時刻 ``start_time`` と働き終わった時刻 ``end_time`` [s]（働かなかったときは ``null``）、
+       力積 ``impulse`` [N s]（力だけ。ほかは ``null``）、重心まわりの角力積 ``angular_impulse`` [N m s]（ロールの追従は ``null``）を、設定に書いた順に持つ
    * - ``max_time``
      - 打ち切り時刻 ``sim.max_time`` [s]
    * - ``config_hash``

@@ -152,6 +152,7 @@ fn base_sim<'a>(table: &'a AeroTable, motor: &'a Motor, b: &Body, wind: Wind, at
         thrust_line: ThrustLine::default(),
         fin_cant_deg: 0.0,
         aero_unc: None,
+        research: None,
     }
 }
 
@@ -161,7 +162,14 @@ fn calm() -> Wind {
 
 fn ctx(sim: &Simulation, gravity_off: bool) -> Ctx {
     let frame = Frame::new(&sim.earth, &sim.launch);
-    Ctx { frame, rail: Vec3::new(0.0, 0.0, 1.0), cd_s: Default::default(), segment: std::cell::Cell::new(sim.motor.segment_after(100.0)), gravity_off }
+    Ctx {
+        frame,
+        rail: Vec3::new(0.0, 0.0, 1.0),
+        cd_s: Default::default(),
+        segment: std::cell::Cell::new(sim.motor.segment_after(100.0)),
+        gravity_off,
+        research: Default::default(),
+    }
 }
 
 /// Integrates the free flight (RK4, step `h`) from an angle of attack `alpha0` [rad] in the x-z
@@ -433,6 +441,7 @@ fn sample_sim<'a>(table: &'a AeroTable, motor: &'a Motor, wind: f64) -> Simulati
         thrust_line: ThrustLine::default(),
         fin_cant_deg: 0.0,
         aero_unc: None,
+        research: None,
     }
 }
 
@@ -658,3 +667,9 @@ fn damping_sums_clamped_to_zero_give_no_strip_force() {
     let (off, _) = deriv_at(&b, AeroScale { cnq: 0.0, ..AeroScale::default() }, calm(), &s);
     assert_eq!(on.vel, off.vel);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Research disturbances (they use the sample flight of this module).
+
+#[path = "flight_research_tests.rs"]
+mod research_tests;

@@ -876,6 +876,31 @@ fn thrust_line_json(range: Option<[f64; 2]>, tilt_deg: f64) -> serde_json::Value
     range.map_or(serde_json::Value::Null, |[lo, hi]| serde_json::json!({ "tilt_deg": tilt_deg, "apogee_change_min": lo, "apogee_change_max": hi }))
 }
 
+/// The warning of a flight with research disturbances (`[research]`).
+fn research_warning(r: &sim::Research) -> String {
+    let (forces, moments, roll) = r.counts();
+    let n = |k: usize, one: &str, many: &str| format!("{k} {}", if k == 1 { one } else { many });
+    let mut parts = Vec::new();
+    if forces > 0 {
+        parts.push(n(forces, "force", "forces"));
+    }
+    if moments > 0 {
+        parts.push(n(moments, "moment", "moments"));
+    }
+    if roll {
+        parts.push("the roll-rate tracking".to_string());
+    }
+    let what = if parts.is_empty() { "no disturbance acts".to_string() } else { format!("{} act", parts.join(", ")) };
+    format!(
+        "[IY-O570] research mode ([research]): {what} on the flight; the results are a study of these disturbances, not a prediction of the configured rocket"
+    )
+}
+
+/// `research` of summary.json: what each research load and the roll tracking did.
+fn research_json(records: &[sim::ResearchRecord]) -> serde_json::Value {
+    serde_json::json!({ "entries": records })
+}
+
 /// Landing speed [m/s] above which a parachute descent is reported as too fast.
 const MAX_PARACHUTE_LANDING_SPEED: f64 = 15.0;
 
@@ -2073,6 +2098,8 @@ struct Prepared {
     motor: Motor,
     motor_aft_x: f64,
     geometry_warnings: Vec<String>,
+    /// The research disturbances of `[research]` (None: none or `enabled = false`).
+    research: Option<sim::Research>,
 }
 
 fn prepare(cfg: &Config) -> Result<Prepared> {
@@ -2087,7 +2114,11 @@ fn prepare(cfg: &Config) -> Result<Prepared> {
         geometry_warnings.extend(table.sanity_warnings());
     }
     geometry_warnings.extend(quality_map_warning(&table));
-    Ok(Prepared { table, motor, motor_aft_x, geometry_warnings })
+    let research = match &cfg.research {
+        Some(r) => r.build(motor.burn_time())?,
+        None => None,
+    };
+    Ok(Prepared { table, motor, motor_aft_x, geometry_warnings, research })
 }
 
 fn simulation<'a>(cfg: &Config, p: &'a Prepared) -> Result<Simulation<'a>> {
@@ -2118,6 +2149,7 @@ fn simulation<'a>(cfg: &Config, p: &'a Prepared) -> Result<Simulation<'a>> {
         thrust_line: cfg.motor.thrust_line(),
         fin_cant_deg: r.cant_deg(),
         aero_unc: None,
+        research: p.research.as_ref(),
     })
 }
 
@@ -2263,6 +2295,7 @@ fn run_sim(cfg: &Config, descent: Option<Descent>) -> Result<Option<String>> {
     warnings.extend(grid_warnings(cfg));
     warnings.extend(flight_warnings(cfg, s));
     warnings.extend(thrust_line_warning(thrust_line, &cfg.sim.thrust_line_check));
+    warnings.extend(p.research.as_ref().map(research_warning));
     warnings.extend(range_warnings(&range, &p.table));
     warnings.extend(calibration::warnings(&p.table));
     let found = aero_quality::findings(&quality, &p.table);
@@ -2274,6 +2307,9 @@ fn run_sim(cfg: &Config, descent: Option<Descent>) -> Result<Option<String>> {
     json["aero_table_range"] = aero_range_json(&range);
     json["aero_quality"] = aero_quality::json(&quality, &p.table, &method_name(cfg));
     json["thrust_line_check"] = thrust_line_json(thrust_line, cfg.sim.thrust_line_check.tilt_deg);
+    if p.research.is_some() {
+        json["research"] = research_json(&r.research);
+    }
     if simu.wind.model == sim::WindModel::Profile {
         json["wind_at_ref_height"] = ref_height_wind_json(&simu.wind);
     }
@@ -2537,6 +2573,7 @@ fn reference_wind_speed(cfg: &Config) -> f64 {
 /// Also returns the summary of the nominal ballistic flight (None when it failed).
 fn nominal_warnings(cfg: &Config, p: &Prepared, base: &Simulation) -> (Vec<String>, Option<Summary>) {
     let mut w = p.geometry_warnings.clone();
+    w.extend(p.research.as_ref().map(research_warning));
     w.extend(size_warnings(cfg, p.table.meta.length, p.table.meta.ref_diameter));
     w.extend(grid_warnings(cfg));
     let ref_speed = reference_wind_speed(cfg);
@@ -4510,6 +4547,83 @@ mod tests {
         assert_eq!(o569(&j), 1);
         let w = j["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).find(|w| w.starts_with("[IY-O569]")).unwrap();
         assert!(w.starts_with("[IY-O569] a thrust-line tilt of 2 deg changes") && w.contains("more than 0.1 %:"), "{w}");
+    }
+
+    /// The sample configuration with `extra` appended, its output in a temporary directory.
+    fn sample_config_with(tag: &str, extra: &str) -> (Config, TempDir) {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let text = format!("{}\n{extra}\n", include_str!("../../../examples/sample.toml"));
+        let mut cfg = Config::from_value(toml::from_str(&text).unwrap(), Some(&dir)).unwrap();
+        let td = TempDir::new(&format!("cli_{tag}"));
+        cfg.output.dir = td.to_path_buf();
+        (cfg, td)
+    }
+
+    const RESEARCH: &str = "[research]\n[[research.force]]\ndirection = [0, 0, -1]\nx = 1.4\nthrust_fraction = 0.02\nend = \"burnout\"\n\
+                            [[research.moment]]\naxis = [0, 1, 0]\nnewton_meters = 0.5\nstart_offset = 0.1\nend = \"rail_exit\"\nend_offset = 0.4\n\
+                            [research.roll]\nrate = [[0, 0], [1, 5]]\ntime_constant = 0.02\n";
+
+    fn summary_of(cfg: &Config) -> serde_json::Value {
+        assert!(run_sim(cfg, Some(Descent::Ballistic)).unwrap().is_none(), "exit status unchanged");
+        serde_json::from_str(&std::fs::read_to_string(cfg.out_dir().join("summary.json")).unwrap()).unwrap()
+    }
+
+    fn codes(j: &serde_json::Value, code: &str) -> usize {
+        j["warnings"].as_array().unwrap().iter().filter(|w| w.as_str().unwrap().starts_with(code)).count()
+    }
+
+    #[test]
+    fn research_mode_flies_the_disturbances_records_them_and_warns() {
+        let (plain, _g0) = sample_config("research_plain");
+        let (cfg, _g1) = sample_config_with("research_on", RESEARCH);
+        let (j0, j1) = (summary_of(&plain), summary_of(&cfg));
+        assert!(j0.get("research").is_none() && codes(&j0, "[IY-O570]") == 0);
+        assert_eq!(codes(&j1, "[IY-O570]"), 1);
+        let w = j1["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).find(|w| w.starts_with("[IY-O570]")).unwrap();
+        assert_eq!(
+            w,
+            "[IY-O570] research mode ([research]): 1 force, 1 moment, the roll-rate tracking act on the flight; the results are a study of these disturbances, not a prediction of the configured rocket"
+        );
+        let e = j1["research"]["entries"].as_array().unwrap();
+        let names: Vec<&str> = e.iter().map(|x| x["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["force[0]", "moment[0]", "roll"]);
+        let exit = j1["rail_exit_time"].as_f64().unwrap();
+        assert!((e[0]["start_time"].as_f64().unwrap() - exit).abs() < 1e-12 && e[0]["impulse"].as_f64().unwrap() > 0.0, "{}", e[0]);
+        assert!((e[1]["end_time"].as_f64().unwrap() - (exit + 0.4)).abs() < 1e-12 && e[1]["impulse"].is_null(), "{}", e[1]);
+        assert!(e[2]["angular_impulse"].is_null() && (e[2]["end_time"].as_f64().unwrap() - (exit + 1.0)).abs() < 1e-12, "{}", e[2]);
+        // The disturbances change the flight and its thrust-line check (the tilted flights carry them too).
+        assert_ne!(j0["apogee"], j1["apogee"]);
+        assert_ne!(j0["thrust_line_check"], j1["thrust_line_check"]);
+        // The dispersion studies carry the warning in their nominal warnings.
+        let p = prepare(&cfg).unwrap();
+        let base = simulation(&cfg, &p).unwrap();
+        assert!(base.research.is_some());
+        assert_eq!(nominal_warnings(&cfg, &p, &base).0.iter().filter(|w| w.starts_with("[IY-O570]")).count(), 1);
+    }
+
+    #[test]
+    fn research_mode_switched_off_changes_no_result() {
+        let (plain, _g0) = sample_config("research_none");
+        let (off, _g1) = sample_config_with("research_off", &RESEARCH.replace("[research]\n", "[research]\nenabled = false\n"));
+        let (j0, j1) = (summary_of(&plain), summary_of(&off));
+        assert!(j1.get("research").is_none() && codes(&j1, "[IY-O570]") == 0);
+        for k in ["apogee", "apogee_time", "landing_east", "landing_north", "max_mach", "rail_exit_time", "thrust_line_check"] {
+            assert_eq!(j0[k], j1[k], "{k}");
+        }
+        let p = prepare(&off).unwrap();
+        assert!(simulation(&off, &p).unwrap().research.is_none());
+        // An empty window known before the flight is refused when the configuration is read, one at the burnout when
+        // the motor is known.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let bad = |extra: &str| {
+            let text = format!("{}\n{extra}\n", include_str!("../../../examples/sample.toml"));
+            Config::from_value(toml::from_str(&text).unwrap(), Some(&dir))
+        };
+        let e = format!("{:#}", bad("[research]\n[[research.force]]\ndirection = [0, 0, 0]\nx = 1\n").unwrap_err());
+        assert!(e.contains("IY-C147"), "{e}");
+        let late = bad("[research]\n[[research.force]]\ndirection = [0, 1, 0]\nx = 1\nstart = \"burnout\"\nend = 1.0\n").unwrap();
+        let e = format!("{:#}", prepare(&late).err().unwrap());
+        assert!(e.contains("IY-C149"), "{e}");
     }
 
     #[test]

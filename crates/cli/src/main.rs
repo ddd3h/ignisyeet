@@ -3686,6 +3686,9 @@ mod tests {
     fn cache_key_ignores_unused_blocks_and_cfd_resources_but_not_the_model() {
         let text = include_str!("../../../examples/sample.toml");
         let base = source_hash(&load_sample(text)).unwrap();
+        // The flight-only sections do not touch the table: research disturbances and the thrust-line check.
+        assert_eq!(base, source_hash(&load_sample(&format!("{text}\n{RESEARCH}"))).unwrap());
+        assert_eq!(base, source_hash(&load_sample(&format!("{text}\n[sim.thrust_line_check]\nenabled = false\ntilt_deg = 2.0\n"))).unwrap());
         // Panel settings are not used by the Barrowman method.
         assert_eq!(base, source_hash(&load_sample(&text.replace("body_axial = 80", "body_axial = 90"))).unwrap());
         // A [aero.cfd] block is unused unless method = "cfd".
@@ -4607,9 +4610,12 @@ mod tests {
         let (off, _g1) = sample_config_with("research_off", &RESEARCH.replace("[research]\n", "[research]\nenabled = false\n"));
         let (j0, j1) = (summary_of(&plain), summary_of(&off));
         assert!(j1.get("research").is_none() && codes(&j1, "[IY-O570]") == 0);
-        for k in ["apogee", "apogee_time", "landing_east", "landing_north", "max_mach", "rail_exit_time", "thrust_line_check"] {
+        // The run hash too: results computed without the section stay current when it is added switched off.
+        for k in ["apogee", "apogee_time", "landing_east", "landing_north", "max_mach", "rail_exit_time", "thrust_line_check", "config_hash"] {
             assert_eq!(j0[k], j1[k], "{k}");
         }
+        let (on, _g2) = sample_config_with("research_on_hash", RESEARCH);
+        assert_ne!(run_hash(&on, RunKind::Flight), run_hash(&plain, RunKind::Flight));
         let p = prepare(&off).unwrap();
         assert!(simulation(&off, &p).unwrap().research.is_none());
         // An empty window known before the flight is refused when the configuration is read, one at the burnout when

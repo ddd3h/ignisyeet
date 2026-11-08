@@ -1107,6 +1107,45 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 ``output_interval`` は ``max_time`` 以下で、``max_time / output_interval`` は 10\ :sup:`7` 以下である。
 ``descent = "parachute"`` は ``recovery.enabled = true`` のときだけ指定できる。コマンドラインの ``sim --descent parachute`` も同じである。
 
+.. _cfg-sim-thrust_line_check:
+
+``[sim.thrust_line_check]``
+---------------------------
+
+``sim`` が確かめる推力軸の誤差への感度を指定する（:ref:`sec-thrust-line-check`）。
+キーが既定と違うと、``sim`` の設定の一覧に ``thrust-line check`` の行が出る（オフなら ``off``、そうでなければ傾きとしきい値）。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1.35}
+
+.. list-table::
+   :class: longtable
+   :header-rows: 1
+   :widths: 40 60
+
+   * - キー　型・既定値
+     - 意味と値の範囲
+   * - .. _cfg-sim-thrust_line_check-enabled:
+
+       ``sim.thrust_line_check.enabled``
+          真偽値、``true``
+     - 推力軸の誤差への感度を確かめるか。``false`` では傾けた飛翔を計算せず、:ref:`IY-O569` も出さず、``summary.json`` の ``thrust_line_check`` は ``null`` になる。
+   * - .. _cfg-sim-thrust_line_check-tilt_deg:
+
+       ``sim.thrust_line_check.tilt_deg``
+          数値、``0.5``
+     - 設定した推力軸に加える傾き [deg]。0 より大きく 10 以下。
+   * - .. _cfg-sim-thrust_line_check-warn_percent:
+
+       ``sim.thrust_line_check.warn_percent``
+          数値、``10``
+     - 頂点高度の変化の大きいほうがこの値 [%] を超えると :ref:`IY-O569` を出す。正。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1}
+
 .. _page-reference-config-dispersion:
 
 .. _cfg-dispersion:

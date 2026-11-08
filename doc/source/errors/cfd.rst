@@ -2724,6 +2724,51 @@ IY-F532
 関連
     :ref:`sec-cfd-int-rans-stages`
 
+.. _IY-F535:
+
+IY-F535
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F535]: the cold start stalled <d> orders below the peak of its startup (a converged case needs 3); solved again from the converged case <case>: converged; CA differs by <x> % of the force scale, CN by <y> %, the centre of pressure by <z> body lengths (tolerances 0.5 % of the force scale and 0.002 body lengths)
+
+意味
+    RANS のケースで、一様流から始めたケースが、密度の残差を起動の段の最大値から 3 桁下げられずに停滞した。起動の段の最大値は 2 次精度の段で残差が下がりきる値の 2〜3 桁上にしかないので、収束の条件に届かない。そこで、同じ Mach 数で迎角が最も近い収束したケースの解から、2 次精度の段を解き直した。解き直しは通常の規則で収束と判定され、係数も冷えた始めの結果と許容（力の大きさの 0.5 %、圧力中心は機体長の 0.002。法線力が小さいときはモーメント）以内で一致したので、解き直しの結果をこのケースの結果にした。
+    冷えた始めのファイルは、``case_cold.cfg``、``su2_cold.log``、``history_cold.csv``、``history_startup_cold.csv``、``surface_flow_cold.csv``、``surface_flow_cold.vtk``、``done_cold.json`` として残る。
+    隣のケースは冷えた始めの解から始めているので、一致は、解が始め方によらないことまでは示さない。
+
+対処
+    対応は不要である。
+
+関連
+    :ref:`IY-F536 <IY-F536>`、:ref:`sec-cfd-int-rans-accept`
+
+.. _IY-F536:
+
+IY-F536
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F536]: the cold start stalled <d> orders below the peak of its startup (a converged case needs 3); solved again from the converged case <case>: <reason>; the cold result is kept
+
+意味
+    :ref:`IY-F535 <IY-F535>` と同じく、停滞した冷えた始めのケースを隣の収束したケースから解き直したが、解き直しが収束しなかったか、収束しても係数が許容を超えて違った。理由に、そのどちらかと差の数値が出る。ケースの結果は冷えた始めの停滞した結果のままで、係数表のノードは ``stalled`` の状態を持つ。解き直しのファイルは ``case_warm.cfg``、``su2_warm.log``、``history_warm.csv``、``surface_flow_warm.csv``、``surface_flow_warm.vtk``、``done_warm.json`` として残る。
+
+主な原因
+    係数が違うときは、解が始め方によって違うところに落ち着いた（流れが一つに定まらない）か、冷えた始めの係数がまだ動いていた。
+
+対処
+    二つの履歴を比べる。``iterations`` を増やしても係数が動き続けるなら、その Mach 数と迎角の結果は使わないか、メッシュを見直す。
+
+関連
+    :ref:`IY-F535 <IY-F535>`、:ref:`sec-cfd-int-rans-accept`
+
 .. _IY-F540:
 
 IY-F540

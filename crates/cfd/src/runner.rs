@@ -30,9 +30,9 @@
 //! constant of the density residual while it still falls, over two windows once it does not
 //! ([`History::residual_horizon`]). The iteration limit takes no part in any rule.
 //!
-//! * Early stop, checked once a second ([`euler_stop`]): the residual target reached (and at least `stable_window` rows),
-//!   or practically converged (after `min_iterations`, the density residual 3 orders below its peak and the coefficients
-//!   flat over `stable_window`, see `History::coefficients_stable`), each with the coefficients settled, **and** the
+//! * Early stop, checked once a second from `min_iterations` on, like every decision ([`euler_stop`]): the residual target
+//!   reached (and at least `stable_window` rows), or practically converged (the density residual 3 orders below its peak and
+//!   the coefficients flat over `stable_window`, see `History::coefficients_stable`), each with the coefficients settled, **and** the
 //!   classification of the history so far ([`crate::convergence::classify`]) is `converged`. The classifier takes the
 //!   level of an equation as the largest residual of the last 20 rows, so a residual that has just crossed the target does
 //!   not satisfy it yet; the case runs on until it does, or to the iteration limit. SU2 is then asked to finish (see
@@ -1040,19 +1040,18 @@ pub enum EulerDecision {
     Stall(String),
 }
 
-/// The decision of an Euler case on the history `h`, if any. The stop rule ([`euler_stop`]) comes first. From
-/// `min_iterations` on, a history the classification calls `stalled` or `limit_cycle` (the residuals stopped falling) is then a
-/// stall stop when the coefficients are stationary over the last two windows (a solution that does not change any more): within
+/// The decision of an Euler case on the history `h`, if any; none before `min_iterations` rows. The stop rule ([`euler_stop`])
+/// comes first. A history the classification calls `stalled` or `limit_cycle` (the residuals stopped falling) is then a stall stop when the coefficients are stationary over the last two windows (a solution that does not change any more): within
 /// [`crate::history::EULER_TREND_FORCE`] of the force scale and [`crate::history::EULER_TREND_XCP`] body lengths in range and in
 /// their change still to come ([`History::coefficients_tight`], [`History::trend_settled`]). Coefficients that keep
 /// oscillating (the switching of the slope limiter) are no stall stop: such a case runs on, to the iteration limit if need be.
 pub fn euler_decision(h: &History, r: &EulerStopRule) -> Option<EulerDecision> {
-    if let Some(reached) = euler_stop(h, r) {
-        return Some(EulerDecision::Stop(reached));
-    }
     let n = h.rows.len();
     if n < r.min_iterations.max(1) {
         return None;
+    }
+    if let Some(reached) = euler_stop(h, r) {
+        return Some(EulerDecision::Stop(reached));
     }
     let c = classify(h, n, r.run, &Criteria::default());
     if !matches!(c.status, Status::Stalled | Status::LimitCycle) {
@@ -4173,6 +4172,18 @@ exec "$d/su2_mock_rans.sh" "$@"
     }
 
     #[test]
+    fn no_euler_decision_comes_before_min_iterations() {
+        let run = Run { window: 60, length_ratio: 10.0, target: Some(-6.0), ..Default::default() };
+        // The stop rule holds from about row 100 (see the next test); with min_iterations 150 the case is stopped at row 150.
+        let h = levels_hist(300, |i| (-1.0 - 0.1 * i as f64).max(-12.0), |i| (-1.0 - 0.025 * i as f64).max(-6.0), None);
+        let early = EulerStopRule { window: 60, min_iterations: 100, minval: -6.0, kind: StabilityKind::Pitch, length_ratio: 10.0, run: &run };
+        let (now, _) = first_rows(&h, 1, |p| euler_stop(p, &early)).unwrap();
+        assert!(now < 150, "{now}");
+        let late = EulerStopRule { min_iterations: 150, ..early };
+        assert_eq!(first_rows(&h, 1, |p| euler_decision(p, &late)), Some((150, EulerDecision::Stop(true))));
+    }
+
+    #[test]
     fn the_euler_stop_waits_until_the_classification_is_converged() {
         let run = Run { window: 60, length_ratio: 10.0, target: Some(-6.0), ..Default::default() };
         let rule = EulerStopRule { window: 60, min_iterations: 100, minval: -6.0, kind: StabilityKind::Pitch, length_ratio: 10.0, run: &run };
@@ -4385,6 +4396,8 @@ exec "$d/su2_mock_rans.sh" "$@"
         let mut e = env("euler_eflip", "eflip");
         e.opt.machs = vec![0.5];
         e.opt.alphas_deg = vec![0.0];
+        // No decision before min_iterations: at stable_window (60) it allows one at row 60.
+        e.opt.min_iterations = 60;
         let out = run_all(&e.setup(), &|_| {}).unwrap();
         let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
         assert!(r.converged && r.warnings.is_empty(), "{r:?}");

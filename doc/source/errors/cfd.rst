@@ -2736,7 +2736,7 @@ IY-F535
     warning[IY-F535]: the cold start stalled <d> orders below the peak of its startup (a converged case needs 3); solved again from the converged case <case>: converged; CA differs by <x> % of the force scale, CN by <y> %, the centre of pressure by <z> body lengths (tolerances 0.5 % of the force scale and 0.002 body lengths)
 
 意味
-    RANS のケースで、一様流から始めたケースが、密度の残差を起動の段の最大値から 3 桁下げられずに停滞した。起動の段の最大値は 2 次精度の段で残差が下がりきる値の 2〜3 桁上にしかないので、収束の条件に届かない。そこで、同じ Mach 数で迎角が最も近い収束したケースの解から、2 次精度の段を解き直した。解き直しは通常の規則で収束と判定され、係数も冷えた始めの結果と許容（力の大きさの 0.5 %、圧力中心は機体長の 0.002。法線力が小さいときはモーメント）以内で一致したので、解き直しの結果をこのケースの結果にした。
+    RANS のケースで、一様流から始めたケースが、密度の残差を起動の段の最大値から 3 桁下げられずに停滞した。下がりは、停滞の判定が測る直近の窓の中央値と、収束の判定が測る直近 20 反復の最大値の小さい方で、``<d>`` はその値である。起動の段の最大値は 2 次精度の段で残差が下がりきる値の 2〜3 桁上にしかないので、収束の条件に届かない。そこで、同じ Mach 数で迎角が最も近い収束したケースの解から、2 次精度の段を解き直した。解き直しは通常の規則で収束と判定され、係数も冷えた始めの結果と許容（力の大きさの 0.5 %、圧力中心は機体長の 0.002。法線力が小さいときはモーメント）以内で一致したので、解き直しの結果をこのケースの結果にした。
     冷えた始めのファイルは、``case_cold.cfg``、``su2_cold.log``、``history_cold.csv``、``history_startup_cold.csv``、``surface_flow_cold.csv``、``surface_flow_cold.vtk``、``done_cold.json`` として残る。
     隣のケースは冷えた始めの解から始めているので、一致は、解が始め方によらないことまでは示さない。
 

@@ -1878,18 +1878,26 @@ fn run_rans_case(
 }
 
 /// Cause 1 of the RANS stalls: a case started from the freestream (its startup history is in `dir`) whose verdict was a stall with
-/// the density residual short of [`RANS_RHO_DROP`] below the peak of its own startup, sideslip 0, no roll, not checked yet. The
-/// reference of a cold case lies only 2-3 orders above the floor of the second-order stage, so it cannot converge by the rule
-/// although its coefficients are those a warm start reaches; [`recheck_cold_stall`] checks that.
+/// the density residual short of [`RANS_RHO_DROP`] below the peak of its own startup ([`cold_stall_drop`]), sideslip 0, no roll,
+/// not checked yet. The reference of a cold case lies only 2-3 orders above the floor of the second-order stage, so it cannot
+/// converge by the rule although its coefficients are those a warm start reaches; [`recheck_cold_stall`] checks that.
 fn cold_stall(o: &CaseOutcome, dir: &Path) -> bool {
     let Some(r) = o.result.as_ref() else { return false };
     o.spec.beta_deg == 0.0
         && o.spec.roll_hat == 0.0
         && r.stalled
         && !r.converged
-        && r.residual_drop.is_some_and(|d| d < RANS_RHO_DROP)
         && dir.join("history_startup.csv").exists()
         && !r.warnings.iter().any(|w| w.starts_with("[IY-F535]") || w.starts_with("[IY-F536]"))
+        && cold_stall_drop(r, dir).is_some_and(|d| d < RANS_RHO_DROP)
+}
+
+/// The density drop below the reference that kept a stalled RANS case in `dir` from converging: the smaller of the median drop of
+/// its Stalled verdict (`residual_drop`) and the drop of the largest residual of the last rows that the Converged verdict needs
+/// ([`rans_density_drop`] of its `history.csv` against its `reference_peak`). The median can clear 3 orders while that does not.
+fn cold_stall_drop(r: &CaseResult, dir: &Path) -> Option<f64> {
+    let level = r.reference_peak.and_then(|p| History::read(&dir.join("history.csv")).ok().and_then(|h| rans_density_drop(&h, p)));
+    [r.residual_drop, level].into_iter().flatten().reduce(f64::min)
 }
 
 /// The converged case of the Mach number of case `c` nearest to it in angle of attack (sideslip 0, no roll); of two at the same
@@ -1984,6 +1992,8 @@ fn recheck_cold_stall(setup: &RunSetup, i: usize, cold: CaseOutcome, nb: &CaseOu
     let dir = spec.dir(&setup.work);
     let cold_result = cold.result.clone().expect("a cold stall has a result");
     let neighbour = nb.result.as_ref().expect("a converged neighbour has a result");
+    // Read before the cold files are renamed.
+    let cold_drop = cold_stall_drop(&cold_result, &dir);
     keep_stage_files(&dir, &COLD_FILES)?;
     crate::formulation::remove_restart(&dir.join("restart.dat"));
     let warm = WarmStart {
@@ -1993,7 +2003,7 @@ fn recheck_cold_stall(setup: &RunSetup, i: usize, cold: CaseOutcome, nb: &CaseOu
     };
     let head = format!(
         "the cold start stalled {:.1} orders below the peak of its startup (a converged case needs {RANS_RHO_DROP}); solved again from the converged case {}",
-        cold_result.residual_drop.unwrap_or(f64::NAN),
+        cold_drop.unwrap_or(f64::NAN),
         nb.spec.dir_name()
     );
     let again = run_rans_case(setup, i, spec, hash, Some(warm), false, tx)?;
@@ -2987,8 +2997,10 @@ if [ "$conv" = history ] && [ $warm = 1 ]; then
 fi
 case "$mode" in markers*) mk=1;; *) mk=0;; esac
 # coldstall / coldstall_differ: the cold final stage of alpha 0 ends at a floor 2.4 orders below the peak of its startup (-1); a warm
-# start of alpha 0 (the re-solve from its neighbour) starts high (+1) and ends at the same floor, with CFx 0.31 in coldstall_differ
-cs=0; case "$mode" in coldstall|coldstall_differ) cs=1;; esac
+# start of alpha 0 (the re-solve from its neighbour) starts high (+1) and ends at the same floor, with CFx 0.31 in coldstall_differ;
+# coldspike: the cold final stage ends at a floor 3.2 orders below that peak with a spike to 2.9 orders every 5th row from row 15
+# (the median drop clears 3 orders, the largest residual of the last 20 rows does not)
+cs=0; case "$mode" in coldstall|coldstall_differ|coldspike) cs=1;; esac
 # The history appears at once when the run is complete (except the slow mode), so the runner's once-a-second poll
 # never judges a part of it: the outcome does not depend on the timing (as with a real run, whose early stop the
 # slow mode tests).
@@ -3016,6 +3028,9 @@ while [ $i -lt $nrows ]; do
     r=$(echo "a = 1.0 - 0.2*$i; if (a < -3.4) a = -3.4; a" | bc -l); nu=$(echo "a = -1.0 - 0.2*$i; if (a < -6.4) a = -6.4; a" | bc -l)
   elif [ $cs = 1 ] && [ $warm = 0 ]; then
     r=$(echo "a = -2.0 - 0.2*$i; if (a < -3.4) a = -3.4; a" | bc -l); nu=$(echo "a = -5.0 - 0.2*$i; if (a < -6.4) a = -6.4; a" | bc -l)
+    if [ "$mode" = coldspike ]; then
+      r=$(echo "a = -2.0 - 0.2*$i; if (a < -4.2) a = -4.2; a" | bc -l); [ $i -ge 15 ] && [ $((i % 5)) = 0 ] && r=-3.9
+    fi
   elif [ $warm = 1 ]; then r=$(echo "-4.5 - 0.1*$i" | bc -l); nu=$(echo "-6.5 - 0.1*$i" | bc -l)
   elif [ "$mode" = weak ]; then r=$(echo "-2.0 - 0.03*$i" | bc -l); nu=$(echo "-5.0 - 0.03*$i" | bc -l)
   elif [ $cyc = 1 ]; then r=$(echo "-2.0 - 0.08*$i" | bc -l); nu=$(echo "-5.0 - 0.02*$i" | bc -l)
@@ -3141,6 +3156,19 @@ exit 0
         }
         let seen = std::fs::read_to_string(e.dir.join("resolve_seen")).unwrap();
         assert_eq!(seen.lines().filter(|l| l.ends_with(" together")).count(), 2, "{seen}");
+    }
+
+    #[test]
+    fn a_cold_stall_whose_median_drop_clears_three_orders_but_whose_level_does_not_is_checked() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let e = env_cold("cold_spike", "coldspike");
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
+        // The cold run stalled with a median drop of 3.2 orders (above 3) and a 20-row drop of 2.9 (short of 3): checked.
+        let dir = out[0].spec.dir(&e.dir.join("work"));
+        let cold: CaseResult = serde_json::from_str(&std::fs::read_to_string(dir.join("done_cold.json")).unwrap()).unwrap();
+        assert!(cold.stalled && cold.residual_drop.is_some_and(|d| d > 3.0), "{cold:?}");
+        assert!(r.converged && r.warnings.iter().any(|w| w.starts_with("[IY-F535] the cold start stalled 2.9 orders below")), "{r:?}");
     }
 
     #[test]

@@ -263,6 +263,14 @@ fn aft_step_in_wall(model: &AeroModel) -> bool {
 /// The additions are multiplied by the model's `axial_alpha_factor`, like the Barrowman path.
 #[allow(clippy::too_many_arguments)]
 pub fn hybrid_axial(flow: FlowModel, fin_edges_in_cfd: bool, base_from_cfd: bool, model: &AeroModel, mach: f64, alpha_rad: f64, ca_cfd: f64) -> (f64, f64) {
+    let (add_on, add_off) = axial_addition(flow, fin_edges_in_cfd, base_from_cfd, model, mach, alpha_rad);
+    ((ca_cfd + add_on).max(0.0), (ca_cfd + add_off).max(0.0))
+}
+
+/// The axial coefficients (power-on, power-off) that [`hybrid_axial`] adds to the CFD axial coefficient at `mach` / `alpha_rad`:
+/// the terms CFD does not supply, times the model's `axial_alpha_factor`. The table holds the CFD axial coefficient plus these
+/// (never below 0).
+pub fn axial_addition(flow: FlowModel, fin_edges_in_cfd: bool, base_from_cfd: bool, model: &AeroModel, mach: f64, alpha_rad: f64) -> (f64, f64) {
     let k = axial_alpha_factor(alpha_rad);
     let (on, off) = (model.cd0(mach, true), model.cd0(mach, false));
     let rough = roughness_increment(model, mach);
@@ -285,7 +293,7 @@ pub fn hybrid_axial(flow: FlowModel, fin_edges_in_cfd: bool, base_from_cfd: bool
             (on.base + on.extra + rough, off.base + off.extra + rough)
         }
     };
-    ((ca_cfd + add_on * k).max(0.0), (ca_cfd + add_off * k).max(0.0))
+    (add_on * k, add_off * k)
 }
 
 /// The axial force coefficient of one table node split into its CFD part and every empirical increment.
@@ -537,6 +545,27 @@ mod tests {
     fn model(nozzle: f64) -> AeroModel {
         let g = extract(&SampleRocket::default().mesh(), &ExtractOptions::default()).unwrap();
         AeroModel::new(g, AeroOptions { nozzle_exit_area: nozzle, extra_cd: 0.02, ..Default::default() })
+    }
+
+    #[test]
+    fn the_axial_addition_is_what_hybrid_axial_adds_to_the_cfd_axial_force() {
+        for nozzle in [0.0, 0.002] {
+            let m = model(nozzle);
+            for flow in [FlowModel::Euler, FlowModel::Rans] {
+                for (fin_edges_in_cfd, base_from_cfd) in [(false, false), (true, false), (false, true), (true, true)] {
+                    for mach in [0.05, 0.3, 0.9, 2.0] {
+                        for alpha_deg in [0.0, 4.0, 20.0] {
+                            let a = f64::to_radians(alpha_deg);
+                            let (add_on, add_off) = axial_addition(flow, fin_edges_in_cfd, base_from_cfd, &m, mach, a);
+                            for ca in [-0.5, -0.01, 0.0, 0.21] {
+                                let total = hybrid_axial(flow, fin_edges_in_cfd, base_from_cfd, &m, mach, a, ca);
+                                assert_eq!(total, ((ca + add_on).max(0.0), (ca + add_off).max(0.0)), "{flow:?} M {mach} a {alpha_deg} ca {ca}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

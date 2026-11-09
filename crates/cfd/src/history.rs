@@ -357,9 +357,9 @@ impl History {
     /// ([`History::coefficients_tight`]) and their extrapolated remaining change ([`History::trend_settled`]) are
     /// within [`EULER_TREND_FORCE`] of the force scale and [`EULER_TREND_XCP`] body lengths.
     ///
-    /// Sample rocket, Euler, 2 mm mesh, M 0.8, alpha 4 deg from the freestream: the residual passed 1e-6 at iteration
-    /// 103 with CN 0.56 % below its value at 1e-9.5 (a damped oscillation of about 0.8 %); this check accepts it at
-    /// iteration 220, 0.002 % from that value.
+    /// Sample rocket, Euler, 2 mm mesh, M 0.8, alpha 4 deg (started from a neighbouring solution, the limiter active in every
+    /// iteration): the residual passed 1e-6 at iteration 43 with CN 1.4 % below its value at iteration 135, where this check
+    /// first accepts it (the case stopped there; one row later CN differs by 0.002 %).
     pub fn euler_trend_settled(&self, window: usize, kind: StabilityKind, length_ratio: f64) -> bool {
         self.coefficients_tight(window, kind, length_ratio, EULER_TREND_FORCE, EULER_TREND_XCP)
             && self.trend_settled(window, kind, length_ratio, EULER_TREND_FORCE, EULER_TREND_XCP)

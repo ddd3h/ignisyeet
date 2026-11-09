@@ -430,9 +430,16 @@ impl Drop for Group {
     }
 }
 
-/// Text the input hash is taken of: the SU2 configuration and, for RANS, the base treatment (it decides which
-/// force the stored axial coefficient holds but is not part of the SU2 configuration).
+/// Text the input hash is taken of: the SU2 configuration with the work directory written as `<work>` (the mesh path is the
+/// only place it appears; a table moved to another work directory keeps its hashes) and, for RANS, the base treatment (it
+/// decides which force the stored axial coefficient holds but is not part of the SU2 configuration).
 fn hash_text(setup: &RunSetup, spec: &CaseSpec) -> String {
+    absolute_hash_text(setup, spec).replace(&format!("{}/", setup.work.display()), "<work>/")
+}
+
+/// [`hash_text`] with the absolute paths, the text the input hash was taken of before the work directory was left out of it. A
+/// result recorded under its hash is reused in its own work directory and recorded again under the hash of [`hash_text`].
+fn absolute_hash_text(setup: &RunSetup, spec: &CaseSpec) -> String {
     let cfg = base_config(setup, spec);
     if setup.opt.model == FlowModel::Rans {
         format!("{cfg}\n# base_from_cfd = {}", setup.opt.base_from_cfd())
@@ -2043,16 +2050,25 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
     let _sig = SignalGuard::new();
     std::fs::create_dir_all(&setup.work)?;
     let hashes: Vec<String> = cases.iter().map(|c| case_hash(&hash_text(setup, c), &setup.mesh_for(c.mach).hash)).collect();
+    let absolute: Vec<String> = cases.iter().map(|c| case_hash(&absolute_hash_text(setup, c), &setup.mesh_for(c.mach).hash)).collect();
     let sources: Vec<Option<usize>> = (0..n).map(|i| warm_start_source_for(&cases, i, setup.opt.model != FlowModel::Rans)).collect();
     let mut outcomes: Vec<Option<CaseOutcome>> = vec![None; n];
     let mut state = vec![St::Pending; n];
     for i in 0..n {
         // Results stored before the six coefficients existed cannot feed a general table or the roll pair.
         let need6 = cases[i].is_roll() || setup.opt.general_table();
-        let finished = read_done(&cases[i].dir(&setup.work), &hashes[i]).filter(|r| !need6 || r.coeffs6.is_some());
+        let dir = cases[i].dir(&setup.work);
+        // A result recorded under the hash of the absolute paths (in this work directory) is recorded again under the hash
+        // without them, so that the table can be moved.
+        let recorded = read_done(&dir, &hashes[i]).or_else(|| {
+            let r = CaseResult { input_hash: hashes[i].clone(), ..read_done(&dir, &absolute[i])? };
+            let _ = write_done(&dir, &r);
+            Some(r)
+        });
+        let finished = recorded.filter(|r| !need6 || r.coeffs6.is_some());
         // A result whose restart file is still there but cut (a stop that was cut short) is not reused: its warm successors would
         // read the cut file. The case is solved again.
-        let restart = cases[i].dir(&setup.work).join("restart.dat");
+        let restart = dir.join("restart.dat");
         let whole = finished.as_ref().is_none() || !restart.exists() || crate::outputs::restart_incomplete(&restart).is_none();
         if !whole {
             eprintln!("note: aero.cfd: case {}: its restart.dat is incomplete; the case is solved again", cases[i].dir_name());
@@ -2571,6 +2587,60 @@ exit 0
 
     // The runner tests share the process-wide cancel flag; run them one at a time.
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// The setup of `e` with its work directory at `work` and the mesh inside it (`work/mesh/mesh.su2`, where the CFD mode makes it).
+    fn setup_in<'a>(e: &'a Env, work: &Path) -> RunSetup<'a> {
+        let file = work.join("mesh/mesh.su2");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        if !file.exists() {
+            std::fs::write(&file, "x").unwrap();
+        }
+        RunSetup { meshes: vec![MeshRef { mach: None, hash: "mh".into(), file }], work: work.to_path_buf(), ..e.setup() }
+    }
+
+    #[test]
+    fn a_table_moved_to_another_work_directory_reuses_its_cases() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let e = env("moved", "ok");
+        let a = e.dir.join("first/work");
+        assert!(run_all(&setup_in(&e, &a), &|_| {}).unwrap().iter().all(|o| o.result.is_some()));
+        let n0 = e.calls().len();
+        // The whole work directory, the mesh with it, copied to another place.
+        let b = e.dir.join("second/work");
+        std::fs::create_dir_all(b.parent().unwrap()).unwrap();
+        assert!(std::process::Command::new("cp").arg("-a").arg(&a).arg(&b).status().unwrap().success());
+        let again = run_all(&setup_in(&e, &b), &|_| {}).unwrap();
+        assert_eq!(e.calls().len(), n0, "no case is solved again: {:?}", e.calls());
+        assert!(again.iter().all(|o| o.cached && o.result.is_some()));
+    }
+
+    #[test]
+    fn a_result_recorded_under_the_hash_of_the_absolute_mesh_path_is_reused_in_its_own_work_directory() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let e = env("absolute_hash", "ok");
+        let w = e.dir.join("work");
+        let s = setup_in(&e, &w);
+        let out = run_all(&s, &|_| {}).unwrap();
+        // Every result recorded under the hash of the text with the absolute mesh path.
+        for o in &out {
+            let dir = o.spec.dir(&w);
+            let r = CaseResult { input_hash: case_hash(&absolute_hash_text(&s, &o.spec), "mh"), ..o.result.clone().unwrap() };
+            write_done(&dir, &r).unwrap();
+        }
+        let n0 = e.calls().len();
+        let again = run_all(&s, &|_| {}).unwrap();
+        assert_eq!(e.calls().len(), n0, "{:?}", e.calls());
+        // Reused, and recorded again under the hash without the work directory.
+        for o in &again {
+            assert!(o.cached);
+            let r = read_done(&o.spec.dir(&w), &case_hash(&hash_text(&s, &o.spec), "mh"));
+            assert!(r.is_some(), "{}", o.spec.dir_name());
+        }
+        // The two texts differ only in the work directory.
+        let spec = out[0].spec;
+        assert_eq!(absolute_hash_text(&s, &spec).replace(&format!("{}/", w.display()), "<work>/"), hash_text(&s, &spec));
+        assert_ne!(absolute_hash_text(&s, &spec), hash_text(&s, &spec));
+    }
 
     #[test]
     fn runs_matrix_with_warm_starts_and_progress() {

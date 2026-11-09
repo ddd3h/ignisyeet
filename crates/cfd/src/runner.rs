@@ -2194,23 +2194,55 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
     if CANCEL.load(Ordering::SeqCst) {
         bail!("[IY-F111] interrupted");
     }
-    // RANS: every cold stall is solved again from its converged neighbour ([`recheck_cold_stall`]).
+    // RANS: every cold stall is solved again from its converged neighbour ([`recheck_cold_stall`]). The cases of one Mach number are
+    // checked in the order of the case list (a checked case can be the converged neighbour of the next one); the Mach numbers,
+    // whose cases never start from one another, side by side, as many at a time as cases run in parallel.
     if rans {
+        let is_stall = |o: &Option<CaseOutcome>, c: usize| o.as_ref().is_some_and(|o| cold_stall(o, &cases[c].dir(&setup.work)));
+        let mut machs: Vec<f64> = Vec::new();
         for c in 0..n {
-            if !outcomes[c].as_ref().is_some_and(|o| cold_stall(o, &cases[c].dir(&setup.work))) {
-                continue;
+            if is_stall(&outcomes[c], c) && !machs.contains(&cases[c].mach) {
+                machs.push(cases[c].mach);
             }
-            let Some(nb) = converged_neighbour(&cases, &outcomes, c).filter(|&nb| cases[nb].dir(&setup.work).join("restart.dat").exists()) else { continue };
-            progress(CfdStage::Case { index: c, total: n, mach: cases[c].mach, alpha: cases[c].alpha_deg, iter: 0, residual: 0.0 });
-            let cold = outcomes[c].take().expect("a cold stall has an outcome");
-            let (tx, _rx) = mpsc::channel::<Event>();
-            let o = recheck_cold_stall(setup, c, cold, outcomes[nb].as_ref().expect("a converged neighbour"), &hashes[c], &tx)?;
-            if CANCEL.load(Ordering::SeqCst) {
-                bail!("[IY-F111] interrupted");
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let before = &outcomes;
+        let checked: Vec<Result<Vec<(usize, CaseOutcome)>>> = std::thread::scope(|sc| {
+            let workers: Vec<_> = (0..setup.parallel.max(1).min(machs.len()))
+                .map(|_| {
+                    sc.spawn(|| -> Result<Vec<(usize, CaseOutcome)>> {
+                        let mut out = Vec::new();
+                        while let Some(&m) = machs.get(next.fetch_add(1, Ordering::SeqCst)) {
+                            let mut local = before.clone();
+                            for c in (0..n).filter(|&c| cases[c].mach == m) {
+                                if !is_stall(&local[c], c) {
+                                    continue;
+                                }
+                                let restart = |nb: &usize| cases[*nb].dir(&setup.work).join("restart.dat").exists();
+                                let Some(nb) = converged_neighbour(&cases, &local, c).filter(restart) else { continue };
+                                progress(CfdStage::Case { index: c, total: n, mach: cases[c].mach, alpha: cases[c].alpha_deg, iter: 0, residual: 0.0 });
+                                let cold = local[c].take().expect("a cold stall has an outcome");
+                                let (tx, _rx) = mpsc::channel::<Event>();
+                                let o = recheck_cold_stall(setup, c, cold, local[nb].as_ref().expect("a converged neighbour"), &hashes[c], &tx)?;
+                                if CANCEL.load(Ordering::SeqCst) {
+                                    bail!("[IY-F111] interrupted");
+                                }
+                                let conv = o.result.as_ref().is_some_and(|r| r.converged);
+                                progress(CfdStage::CaseDone { index: c, total: n, mach: cases[c].mach, alpha: cases[c].alpha_deg, converged: conv });
+                                local[c] = Some(o.clone());
+                                out.push((c, o));
+                            }
+                        }
+                        Ok(out)
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|w| w.join().expect("a re-check worker panicked")).collect()
+        });
+        for r in checked {
+            for (c, o) in r? {
+                outcomes[c] = Some(o);
             }
-            let conv = o.result.as_ref().is_some_and(|r| r.converged);
-            progress(CfdStage::CaseDone { index: c, total: n, mach: cases[c].mach, alpha: cases[c].alpha_deg, converged: conv });
-            outcomes[c] = Some(o);
         }
         cleanup(&state, &outcomes, false);
     }
@@ -2900,6 +2932,13 @@ else
   xh=""; [ $divp = 1 ] && [ "$conv" = history ] && xh=',"rms[RhoE]"'
   echo '"Inner_Iter","rms[Rho]","rms[nu]","CFx","CFz","CMy"'"$xh" > $hf
 fi
+# coldstall with a file resolve_expect next to the script: a re-solve (the warm start of alpha 0) waits up to 3 s until as many
+# re-solves have started as the file names, and writes to resolve_seen whether they met ("together") or it waited alone
+if [ $cs = 1 ] && [ $warm = 1 ] && [ "$aoa" = 0.000000 ] && [ "$conv" = history ] && [ -f "$(dirname "$0")/resolve_expect" ]; then
+  d=$(dirname "$0"); echo "$mach" >> "$d/resolve_started"; want=$(cat "$d/resolve_expect"); t=0
+  while [ $(wc -l < "$d/resolve_started") -lt $want ] && [ $t -lt 30 ]; do sleep 0.1; t=$((t+1)); done
+  if [ $t -lt 30 ]; then echo "$mach together" >> "$d/resolve_seen"; else echo "$mach alone" >> "$d/resolve_seen"; fi
+fi
 nrows=40; [ "$mode" = slow ] && [ "$conv" = history ] && nrows=400; case "$mode" in stall_live|stall_trans) [ "$conv" = history ] && nrows=120;; esac
 i=0
 while [ $i -lt $nrows ]; do
@@ -3016,6 +3055,23 @@ exit 0
         assert!(cold.stalled && !cold.converged && cold.residual_drop.is_some_and(|d| (d - 2.4).abs() < 1e-6), "{cold:?}");
         assert!(!dir.join("restart.dat").exists() && !out[1].spec.dir(&e.dir.join("work")).join("restart.dat").exists());
         assert_converged_means_classified(&out);
+    }
+
+    #[test]
+    fn cold_stalls_of_different_mach_numbers_are_checked_side_by_side() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut e = env_rans("cold_parallel", "coldstall");
+        e.opt.machs = vec![0.5, 2.0];
+        e.opt.alphas_deg = vec![0.0, 4.0];
+        e.opt.parallel_cases = 2;
+        // Each re-solve waits (up to 3 s) for the other to start.
+        std::fs::write(e.dir.join("resolve_expect"), "2").unwrap();
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        for o in out.iter().filter(|o| o.spec.alpha_deg == 0.0) {
+            assert!(o.result.as_ref().is_some_and(|r| r.converged && r.warnings.iter().any(|w| w.starts_with("[IY-F535]"))), "{o:?}");
+        }
+        let seen = std::fs::read_to_string(e.dir.join("resolve_seen")).unwrap();
+        assert_eq!(seen.lines().filter(|l| l.ends_with(" together")).count(), 2, "{seen}");
     }
 
     #[test]

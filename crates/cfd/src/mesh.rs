@@ -652,26 +652,9 @@ pub const BL_TOP_JUMP: f64 = 100.0;
 /// 10 000). The same levels have 4.7e-5, 3.1e-5 and 9.9e-5 (the earlier mesh of the finest level had 3.0e-4).
 pub const BL_TOP_JUMP_FRACTION_WARN: f64 = 1e-4;
 
-/// The share of tetrahedra with a SICN below [`SICN_FLAT`] is above [`SICN_FLAT_FRACTION_WARN`] (`IY-F514`). On such a mesh the
-/// Euler cases keep the slope limiter active, also when their residuals stop falling ([`limiter_free_warning`]).
+/// The share of tetrahedra with a SICN below [`SICN_FLAT`] is above [`SICN_FLAT_FRACTION_WARN`] (`IY-F514`).
 pub fn flat_cells_exceed(q: &QualityCounts) -> bool {
     q.tets > 0 && q.sicn_below_0_01 as f64 > SICN_FLAT_FRACTION_WARN * q.tets as f64
-}
-
-/// The warning `IY-F550` of the Euler cases that keep the slope limiter active because a mesh has very flat tetrahedra
-/// (`None` when no mesh of the run has them).
-pub fn limiter_free_warning<'a>(stats: impl IntoIterator<Item = &'a MeshStats>) -> Option<String> {
-    let worst = stats.into_iter().filter_map(|s| s.quality_counts.as_ref()).filter(|q| flat_cells_exceed(q)).max_by_key(|q| q.sicn_below_0_01)?;
-    Some(format!(
-        "[IY-F550] the slope limiter of the Euler cases is never frozen: {} of {} tetrahedra ({:.1e}) have a SICN below {SICN_FLAT} \
-         (smallest {:.4}), and a limiter frozen on such a mesh can diverge. The limiter stays active also when the residuals of a case stop falling, \
-         so such a case ends on the stall stop or at the iteration limit; the coefficients, the axial force most of all, can differ from those of a \
-         frozen limiter by several percent. On a mesh without very flat tetrahedra a case whose residuals stop falling goes on with the limiter frozen",
-        worst.sicn_below_0_01,
-        worst.tets,
-        worst.sicn_below_0_01 as f64 / worst.tets as f64,
-        worst.sicn_min
-    ))
 }
 
 /// Warnings about the quality of the mesh (they do not stop a run), from the counts of [`QualityCounts`]: the share of
@@ -1355,22 +1338,10 @@ mod tests {
     }
 
     #[test]
-    fn flat_tetrahedra_keep_the_euler_limiter_active_and_say_so() {
-        let stats = |tets: usize, flat: usize| MeshStats {
-            quality_counts: Some(QualityCounts { tets, sicn_below_0_01: flat, sicn_min: 0.0022, ..Default::default() }),
-            ..Default::default()
-        };
-        // The share of the warning IY-F514: 1 in 100 000 is not above it, 3.3 in 100 000 is.
+    fn the_share_of_flat_tetrahedra_is_that_of_iy_f514() {
+        // 1 in 100 000 is not above it, 1.1 in 100 000 is; a mesh without tetrahedra has none.
         let q = |t, f| QualityCounts { tets: t, sicn_below_0_01: f, ..Default::default() };
         assert!(!flat_cells_exceed(&q(1_000_000, 10)) && flat_cells_exceed(&q(1_000_000, 11)) && !flat_cells_exceed(&q(0, 0)));
-        // A mesh without flat tetrahedra, with no counts at all, and the mesh list of a run without any: no warning.
-        assert!(limiter_free_warning([&stats(3_500_000, 0)]).is_none());
-        assert!(limiter_free_warning([&MeshStats::default()]).is_none());
-        assert!(limiter_free_warning(std::iter::empty::<&MeshStats>()).is_none());
-        // 227 of 6 931 574 (3.3e-5): the warning names the counts, and the worst mesh of several is shown.
-        let w = limiter_free_warning([&stats(3_500_000, 0), &stats(6_931_574, 227), &stats(1_000_000, 20)]).unwrap();
-        assert!(w.starts_with("[IY-F550] the slope limiter of the Euler cases is never frozen: 227 of 6931574 tetrahedra"), "{w}");
-        assert!(w.contains("3.3e-5") && w.contains("0.0022"), "{w}");
     }
 
     #[test]

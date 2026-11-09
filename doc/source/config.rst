@@ -781,7 +781,7 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 
        ``aero.cfd.min_iterations``
           整数、``100``\ （RANS は ``400``）
-     - 判断を下さない最初の反復数。これより前には、ケースを止めず、Euler の制限関数も固定せず、停滞でも止めない。判断そのものは解の状態（残差と係数）で決まり、この値は下限にすぎない（:ref:`sec-cfd-int-convergence`）。``stable_window`` 以上。``iterations`` 以上にすると、どの判断も下されず、すべてのケースが反復の上限まで解かれる（:ref:`IY-C513 <IY-C513>`）。
+     - 早期終了の最小反復数。これより前には、ケースを止めず、停滞でも止めない。判断そのものは解の状態（残差と係数）で決まり、この値は下限にすぎない（:ref:`sec-cfd-int-convergence`）。``stable_window`` 以上。``iterations`` 以上にすると、どの判断も下されず、すべてのケースが反復の上限まで解かれる（:ref:`IY-C513 <IY-C513>`）。
    * - .. _cfg-aero-cfd-stable_window:
 
        ``aero.cfd.stable_window``

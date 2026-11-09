@@ -407,55 +407,6 @@ impl History {
         ok
     }
 
-    /// The coefficients chatter: of the series of [`History::coefficients_tight`] (`CFx`, `CFz`, with sideslip `CFy`, and the
-    /// centre of pressure, or the moment where the normal force is too small to define it), one has a range over the last
-    /// `window` rows above its tolerance (the same tolerances) that is not smaller than its range over the window before: the
-    /// oscillation does not shrink. A converging case shrinks its swing window by window; the switching of a slope limiter
-    /// that is never frozen keeps it. `false` with fewer than two windows of rows.
-    pub fn coefficients_chatter(&self, window: usize, kind: StabilityKind, length_ratio: f64, force_tol: f64, xcp_tol: f64) -> bool {
-        let n = self.rows.len();
-        if window < 2 || n < 2 * window {
-            return false;
-        }
-        let two = 2 * window;
-        let side = kind == StabilityKind::Sideslip;
-        let fx = self.tail(&["CFx", "CD"], two);
-        let fz = self.tail(&["CFz", "CL"], two);
-        let fy = if side { self.tail(&["CFy"], two) } else { None };
-        if fx.is_none() && fz.is_none() {
-            return false;
-        }
-        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
-        let range = |v: &[f64]| {
-            if v.iter().any(|x| !x.is_finite()) {
-                return f64::INFINITY;
-            }
-            v.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b)) - v.iter().fold(f64::INFINITY, |a, &b| a.min(b))
-        };
-        // The range of the last window is above `tol` and not below that of the window before.
-        let kept = |v: &[f64], tol: f64| {
-            let (before, last) = v.split_at(window);
-            range(last) > tol && range(last) >= range(before)
-        };
-        let scale = [&fx, &fz, &fy].iter().filter_map(|v| v.as_ref()).map(|v| mean(&v[window..]).abs()).fold(0.0, f64::max);
-        let tol = force_tol * scale + 1e-5;
-        let mut chatter = [&fx, &fz, &fy].iter().filter_map(|v| v.as_ref()).any(|v| kept(v, tol));
-        let mut moment = |force: &[&str], mom: &[&str], sign: f64| {
-            let (Some(f), Some(m)) = (self.tail(force, two), self.tail(mom, two)) else { return };
-            if mean(&f[window..]).abs() > 20.0 * tol {
-                let x: Vec<f64> = f.iter().zip(&m).map(|(f, m)| sign * m / f).collect();
-                chatter = chatter || kept(&x, xcp_tol * length_ratio);
-            } else {
-                chatter = chatter || kept(&m, tol * length_ratio);
-            }
-        };
-        moment(&["CFz", "CL"], &["CMy"], -1.0);
-        if side {
-            moment(&["CFy"], &["CMz"], 1.0);
-        }
-        chatter
-    }
-
     /// The trend check of [`History::rans_trend_settled`] with the force tolerance `force_tol` (fraction of the force
     /// scale, plus 1e-5) and the centre-of-pressure tolerance `xcp_tol` (body lengths).
     pub fn trend_settled(&self, window: usize, kind: StabilityKind, length_ratio: f64, force_tol: f64, xcp_tol: f64) -> bool {

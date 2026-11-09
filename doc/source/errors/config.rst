@@ -2452,10 +2452,10 @@ IY-C140
 
 メッセージ::
 
-    error[IY-C140]: aero.cfd.limiter = "van_albada_edge" needs model = "rans": the Euler model uses the Venkatakrishnan limiter, frozen in a case whose residuals stop falling (leave the key out or write "venkatakrishnan")
+    error[IY-C140]: aero.cfd.limiter = "van_albada_edge" needs model = "rans": the Euler model uses the Venkatakrishnan limiter, active in every iteration (leave the key out or write "venkatakrishnan")
 
 意味
-    Euler で ``limiter = "van_albada_edge"`` を指定した。``"van_albada_edge"`` は RANS の 2 次精度の段の制限関数で、Euler の制限関数は選べない。Euler は Venkatakrishnan の制限関数を使い、残差が下がらず係数の振れ幅が縮まなくなったケースで固定する（:ref:`IY-F533 <IY-F533>`）。
+    Euler で ``limiter = "van_albada_edge"`` を指定した。``"van_albada_edge"`` は RANS の 2 次精度の段の制限関数で、Euler の制限関数は選べない。Euler は Venkatakrishnan の制限関数を使い、すべての反復で働かせる。
 
 主な原因
     RANS の設定を Euler に流用した。``model = "rans"`` への変更を忘れた。
@@ -2843,10 +2843,10 @@ IY-C513
 
 メッセージ::
 
-    warning[IY-C513]: aero.cfd: min_iterations = <n> is not below iterations = <m>: no case is stopped early, has its slope limiter frozen or is stopped on a stall before the iteration limit, so every case runs to it; leave min_iterations out to use the default
+    warning[IY-C513]: aero.cfd: min_iterations = <n> is not below iterations = <m>: no case is stopped early or on a stall before the iteration limit, so every case runs to it; leave min_iterations out to use the default
 
 意味
-    ``min_iterations`` は、ケースを止める判断、Euler の制限関数を固定する判断、停滞で止める判断のどれも、それより前には下さない反復である。反復の上限 ``iterations`` 以上にすると、どの判断も下されず、すべてのケースが上限まで解かれる。結果は上限での履歴から判定する。
+    ``min_iterations`` は、ケースを止める判断と停滞で止める判断のどちらも、それより前には下さない反復である。反復の上限 ``iterations`` 以上にすると、どちらの判断も下されず、すべてのケースが上限まで解かれる。結果は上限での履歴から判定する。
 
 主な原因
     ``min_iterations`` を ``iterations`` 以上にした。

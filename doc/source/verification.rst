@@ -853,7 +853,7 @@ V8 は既定の設定（節点ごとの Venkatakrishnan の制限関数と無次
    V4¦円すい（半頂角 10°、:math:`M=2`）の表面の :math:`C_p` を Taylor–Maccoll の解と比べる¦平均 :math:`+1.48` %、先端に最も近い区間で :math:`+2.02` %¦各区間 2 %¦不合格（境界）
    V5¦底面の後流（Herrin–Dutton の円柱）¦実施していない¦―¦―
    V6¦サンプル機体のメッシュ収束（3 段、:math:`\alpha=4^\circ` の GCI）と :math:`\alpha=0` の :math:`|C_N|`¦GCI は :math:`C_N` 0.44 / 0.47 %、:math:`C_A` 1.86 / 0.11 %、:math:`x_{cp}` 1.3 / 0.1 mm（:math:`M=0.8` / 2）。:math:`|C_N(0)|` は :math:`M=0.8` で 0.011〜0.034¦3 %、5 %、10 mm、0.005¦GCI は合格、:math:`|C_N(0)|` は :math:`M=0.8` で不合格
-   V7¦サンプル機体の Euler の CFD、Barrowman 法との相互比較（:math:`M=0.8,2`）¦:math:`C_N(4^\circ)` が Euler より :math:`+3.6` / :math:`+5.1` %、:math:`x_{cp}` が :math:`+3.6` / :math:`+3.5` mm、摩擦が滑らかな壁の Barrowman 法より :math:`+9.7` / :math:`+5.5` %¦8 %、30 mm、25 %¦合格
+   V7¦サンプル機体の Euler の CFD、Barrowman 法との相互比較（:math:`M=0.8,2`）¦:math:`C_N(4^\circ)` が Euler より :math:`+5.0` / :math:`+3.3` %、:math:`x_{cp}` が :math:`+3.3` / :math:`+0.2` mm、摩擦が滑らかな壁の Barrowman 法より :math:`+9.7` / :math:`+5.5` %¦8 %、30 mm、25 %¦合格
    V8¦サンプル機体の係数表（既定の設定、4 Mach 数、20 ケース）の収束したケースの割合¦17 / 20（85 %）¦90 %¦不合格
 
 V7 の :math:`M=2`、:math:`\alpha=4^\circ` の値は、:math:`\alpha=-4^\circ` のケースが通常の実行で失敗したため、:math:`-4^\circ` を別に解き直して :math:`+4^\circ` と組み合わせた値である（``rans_mesh_study.json``）。
@@ -1002,8 +1002,8 @@ V6 の 3 mm の結果を、Euler の CFD（既定の設定。2 mm、フィンの
    :widths: 10 30 30 30
 
    :math:`M`¦:math:`C_N`\ （RANS / Euler / Barrowman）¦:math:`x_{cp}` [m]（RANS / Euler / Barrowman）¦摩擦の軸力（RANS / 滑らかな壁の Barrowman）
-   0.8¦1.2621 / 1.2021 / 0.9493¦1.2239 / 1.2206 / 1.1374¦0.1877 / 0.1712（:math:`+9.7` %）
-   2¦0.9655 / 0.9347 / 0.8793¦1.1572 / 1.1570 / 1.1392¦0.1287 / 0.1220（:math:`+5.5` %）
+   0.8¦1.2621 / 1.2022 / 0.9493¦1.2239 / 1.2206 / 1.1374¦0.1877 / 0.1712（:math:`+9.7` %）
+   2¦0.9655 / 0.9348 / 0.8793¦1.1572 / 1.1570 / 1.1392¦0.1287 / 0.1220（:math:`+5.5` %）
 
 RANS の :math:`C_N` は Euler より 5.0 % と 3.3 % 大きく、圧力中心は 3.3 mm と 0.2 mm 後ろにある（基準は 8 % と 30 mm）。差の原因（底面の扱い、フィンの縁、粘性）は切り分けていない。
 どちらの CFD も、Barrowman 法より :math:`C_N` が大きく、圧力中心が後ろにある（:ref:`sec-vaero-compare-three`）。摩擦の軸力は :math:`\alpha=0` のケースの壁面の摩擦応力の積分（底面を除く）で、粗さ 0 の Barrowman 法の摩擦の項と比べた。

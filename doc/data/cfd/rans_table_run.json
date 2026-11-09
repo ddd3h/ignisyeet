@@ -1,20 +1,20 @@
 {
  "cases": 20,
- "converged": 17,
- "unconverged": 3,
+ "converged": 20,
+ "unconverged": 0,
  "accepted": 0,
  "failed": 0,
- "converged_fraction": 0.85,
+ "converged_fraction": 1.0,
  "threshold": 0.9,
- "pass": false,
- "run_wall_h": 2.213138888888889,
- "machine": "one node with 2 x AMD EPYC 7742 (128 cores, 125 GB), PBS job of 16 cores (another RANS job held 48 cores of the same node at the same time), 8 ranks per case, 2 cases at a time, SU2 8.3.0 (conda-forge), Open MPI; IgnisYeet commit 1c7a048 (its tables record version 0.4.0; defaults and numerics as in 0.5.0), 2026-10-20",
+ "pass": true,
+ "run_wall_h": 1.6377499999999998,
+ "machine": "one node with 2 x AMD EPYC 7742 64-Core Processor (128 logical CPUs, 126 GB), PBS job of 32 cores (another CFD job, Euler, held 80 cores of the same node at the same time), 8 ranks per case, 4 cases at a time, SU2 8.3.0 (conda-forge), Open MPI; IgnisYeet commit b039850",
  "settings": {
   "scheme": "roe",
   "limiter": "venkatakrishnan",
   "nondimensional": true,
   "ranks_per_case": 8,
-  "parallel_cases": 2
+  "parallel_cases": 4
  },
  "mesh_nodes": 735366,
  "mesh_cells": 1676099,
@@ -23,99 +23,95 @@
    "mach": 0.3,
    "nodes": 611433,
    "cells": 1422882,
-   "seconds_mesh": 18.5
+   "seconds_mesh": 20.0
   },
   {
    "mach": 0.8,
    "nodes": 677894,
    "cells": 1549960,
-   "seconds_mesh": 18.9
+   "seconds_mesh": 20.3
   },
   {
    "mach": 1.2,
    "nodes": 705459,
    "cells": 1606162,
-   "seconds_mesh": 18.6
+   "seconds_mesh": 20.8
   },
   {
    "mach": 2.0,
    "nodes": 735366,
    "cells": 1676099,
-   "seconds_mesh": 20.0
+   "seconds_mesh": 22.9
   }
  ],
  "bytes_per_case_estimate": 9144392000,
- "unconverged_cases": [
-  "M0.3 alpha 0 (stalled, cold start)",
-  "M0.8 alpha 0 (stalled, cold start)",
-  "M2 alpha 0 (stalled, cold start)"
- ],
+ "unconverged_cases": [],
  "comparison": [
   {
    "mach": 0.3,
    "alpha_deg": 0.0,
-   "rans_ca_off": 0.5404481168650362,
+   "rans_ca_off": 0.5407911745075364,
    "euler_ca_off": 0.4618,
-   "ca_off_diff_percent": 17.030774548513694
+   "ca_off_diff_percent": 17.10506160838814
   },
   {
    "mach": 0.3,
    "alpha_deg": 4.0,
-   "rans_cn": 1.16723804,
+   "rans_cn": 1.16829989,
    "euler_cn": 1.1791,
-   "rans_xcp_m": 1.20626051,
-   "euler_xcp_m": 1.2102,
-   "rans_ca_off": 0.5434413447011301,
+   "rans_xcp_m": 1.20633735,
+   "euler_xcp_m": 1.2105,
+   "rans_ca_off": 0.5435525781011301,
    "euler_ca_off": 0.4756,
-   "cn_diff_percent": -1.0060181494360165,
-   "xcp_diff_m": -0.0039394900000000455,
-   "ca_off_diff_percent": 14.264370206293119
+   "cn_diff_percent": -0.9159621745399193,
+   "xcp_diff_m": -0.0041626499999998234,
+   "ca_off_diff_percent": 14.28775822143189
   },
   {
    "mach": 0.3,
    "alpha_deg": 8.0,
-   "rans_cn": 2.4630453,
-   "euler_cn": 2.4797,
-   "rans_xcp_m": 1.20790591,
-   "euler_xcp_m": 1.2194,
-   "rans_ca_off": 0.5533419072448181,
-   "euler_ca_off": 0.5078,
-   "cn_diff_percent": -0.671641730854522,
-   "xcp_diff_m": -0.011494090000000012,
-   "ca_off_diff_percent": 8.968473266013799
+   "rans_cn": 2.46347015,
+   "euler_cn": 2.4826,
+   "rans_xcp_m": 1.20772935,
+   "euler_xcp_m": 1.22,
+   "rans_ca_off": 0.5538263425948181,
+   "euler_ca_off": 0.5079,
+   "cn_diff_percent": -0.7705570772577164,
+   "xcp_diff_m": -0.01227065000000005,
+   "ca_off_diff_percent": 9.042398620755687
   },
   {
    "mach": 0.8,
    "alpha_deg": 0.0,
-   "rans_ca_off": 0.6587817616739913,
-   "euler_ca_off": 0.6093,
-   "ca_off_diff_percent": 8.121083484981352
+   "rans_ca_off": 0.6592451192589915,
+   "euler_ca_off": 0.6091,
+   "ca_off_diff_percent": 8.232657898373263
   },
   {
    "mach": 0.8,
    "alpha_deg": 4.0,
-   "rans_cn": 1.2659916,
-   "euler_cn": 1.2021,
-   "rans_xcp_m": 1.22153392,
+   "rans_cn": 1.26604369,
+   "euler_cn": 1.2022,
+   "rans_xcp_m": 1.22151289,
    "euler_xcp_m": 1.2206,
-   "rans_ca_off": 0.6652956976558765,
+   "rans_ca_off": 0.6653352798558765,
    "euler_ca_off": 0.6272,
-   "cn_diff_percent": 5.314998752183686,
-   "xcp_diff_m": 0.0009339200000000325,
-   "ca_off_diff_percent": 6.073931386459908
+   "cn_diff_percent": 5.310571452337398,
+   "xcp_diff_m": 0.0009128900000001661,
+   "ca_off_diff_percent": 6.080242323959895
   },
   {
    "mach": 0.8,
    "alpha_deg": 8.0,
-   "rans_cn": 2.72693232,
-   "euler_cn": 2.6194,
-   "rans_xcp_m": 1.22520762,
+   "rans_cn": 2.72716158,
+   "euler_cn": 2.619,
+   "rans_xcp_m": 1.22518902,
    "euler_xcp_m": 1.2349,
-   "rans_ca_off": 0.6907325116279193,
+   "rans_ca_off": 0.6907732838279192,
    "euler_ca_off": 0.6672,
-   "cn_diff_percent": 4.105227151256008,
-   "xcp_diff_m": -0.009692380000000167,
-   "ca_off_diff_percent": 3.527055100107801
+   "cn_diff_percent": 4.1298808705612755,
+   "xcp_diff_m": -0.009710980000000147,
+   "ca_off_diff_percent": 3.533166041354807
   },
   {
    "mach": 1.2,
@@ -127,63 +123,63 @@
   {
    "mach": 1.2,
    "alpha_deg": 4.0,
-   "rans_cn": 1.41201944,
+   "rans_cn": 1.41199482,
    "euler_cn": 1.3291,
-   "rans_xcp_m": 1.24413095,
+   "rans_xcp_m": 1.2441285,
    "euler_xcp_m": 1.2396,
-   "rans_ca_off": 0.8045561839597364,
+   "rans_ca_off": 0.8045504437597364,
    "euler_ca_off": 0.777,
-   "cn_diff_percent": 6.238766082311331,
-   "xcp_diff_m": 0.0045309499999999225,
-   "ca_off_diff_percent": 3.5464844221024805
+   "cn_diff_percent": 6.236913701000679,
+   "xcp_diff_m": 0.004528499999999935,
+   "ca_off_diff_percent": 3.5457456576237334
   },
   {
    "mach": 1.2,
    "alpha_deg": 8.0,
-   "rans_cn": 2.87953663,
+   "rans_cn": 2.88047368,
    "euler_cn": 2.7849,
-   "rans_xcp_m": 1.23676876,
+   "rans_xcp_m": 1.23680423,
    "euler_xcp_m": 1.248,
-   "rans_ca_off": 0.8464577389981967,
+   "rans_ca_off": 0.8464261777481966,
    "euler_ca_off": 0.8349,
-   "cn_diff_percent": 3.398205680634847,
-   "xcp_diff_m": -0.011231240000000087,
-   "ca_off_diff_percent": 1.3843261466279344
+   "cn_diff_percent": 3.4318532083737363,
+   "xcp_diff_m": -0.01119577000000005,
+   "ca_off_diff_percent": 1.380545903485042
   },
   {
    "mach": 2.0,
    "alpha_deg": 0.0,
-   "rans_ca_off": 0.6081884010931753,
+   "rans_ca_off": 0.6090444273614253,
    "euler_ca_off": 0.5992,
-   "ca_off_diff_percent": 1.5000669381133758
+   "ca_off_diff_percent": 1.6429284648573628
   },
   {
    "mach": 2.0,
    "alpha_deg": 4.0,
-   "rans_cn": 0.974740939,
-   "euler_cn": 0.9347,
-   "rans_xcp_m": 1.15413068,
+   "rans_cn": 0.974672065,
+   "euler_cn": 0.9348,
+   "rans_xcp_m": 1.15411101,
    "euler_xcp_m": 1.157,
-   "rans_ca_off": 0.6257331710811787,
+   "rans_ca_off": 0.6257388007811786,
    "euler_ca_off": 0.6205,
-   "cn_diff_percent": 4.283827859206157,
-   "xcp_diff_m": -0.002869320000000064,
-   "ca_off_diff_percent": 0.843379706878089
+   "cn_diff_percent": 4.265304343175025,
+   "xcp_diff_m": -0.00288898999999998,
+   "ca_off_diff_percent": 0.8442869913261264
   },
   {
    "mach": 2.0,
    "alpha_deg": 8.0,
-   "rans_cn": 2.03386545,
+   "rans_cn": 2.03387726,
    "euler_cn": 1.9143,
-   "rans_xcp_m": 1.13040689,
+   "rans_xcp_m": 1.13040518,
    "euler_xcp_m": 1.1428,
-   "rans_ca_off": 0.6636004802036455,
-   "euler_ca_off": 0.6692,
-   "cn_diff_percent": 6.24590973201693,
-   "xcp_diff_m": -0.012393110000000096,
-   "ca_off_diff_percent": -0.8367483258150843
+   "rans_ca_off": 0.6635930160536455,
+   "euler_ca_off": 0.6691,
+   "cn_diff_percent": 6.246526667711438,
+   "xcp_diff_m": -0.01239482000000014,
+   "ca_off_diff_percent": -0.8230434832393496
   }
  ],
- "note": "examples/sample_rans.toml (model rans, wall_size 5 mm by the RANS default, machs [0.3, 0.8, 1.2, 2.0], alphas [0, 4, 8] (+ -4, -8 solved), the RANS defaults: scheme roe, limiter venkatakrishnan, nondimensional true), IgnisYeet commit 1c7a048 (its tables record version 0.4.0; defaults and numerics as in 0.5.0), SU2 8.3.0, 8 ranks x 2 cases on one 2 x AMD EPYC 7742 node, 2026-10-20. Euler: 2 mm, sample_euler_vs_models.csv (fin_size auto, coefficient-trend acceptance; ignisyeet commit b6a9bf5, 4 ranks, Intel Core i7-12700).",
+ "note": "examples/sample_rans.toml (model rans, wall_size 5 mm by the RANS default, machs [0.3, 0.8, 1.2, 2.0], alphas [0, 4, 8] (+ -4, -8 solved), the RANS defaults: scheme roe, limiter venkatakrishnan, nondimensional true), solved in one run from an empty work directory, IgnisYeet commit b039850, SU2 8.3.0, 8 ranks x 4 cases on one 2 x AMD EPYC 7742 node of which the job held 32 cores while another CFD job (Euler) held 80 cores of the same node, 2026-11-09. The alpha 0 cases at M 0.3, 0.8 and 2 stalled from the freestream and were solved again from the converged alpha 4 case (IY-F535); their wall_seconds and iterations are those of the re-solve (the stalled solves from the freestream took 1749, 1029 and 1065 s more). Euler: 2 mm, sample_euler_vs_models.csv (the slope limiter active in every iteration; ignisyeet commit 05e8ffd, 4 ranks, one case at a time, one 2 x AMD EPYC 7742 node).",
  "provenance": "rans_table.csv"
 }

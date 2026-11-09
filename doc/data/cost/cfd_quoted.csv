@@ -1,13 +1,13 @@
 # CFD costs quoted from the committed CFD records (nothing here was measured for this chapter; SU2 was not run). The source column names the file below doc/data/, the machine column the computer of the record.
-# euler: one node with 2 x AMD EPYC 7742 (128 cores) of which the job held 4, SU2 8.3.0, gmsh 4.15.2 (IgnisYeet commit 05e8ffd, the slope limiter active in every iteration). rans: one node with 2 x AMD EPYC 7742 (128 cores) of which the job held 16 while another RANS job held 48 of the same node, SU2 8.3.0, the RANS defaults (examples/sample_rans.toml; IgnisYeet commit 1c7a048, defaults and numerics as in 0.5.0).
+# euler: one node with 2 x AMD EPYC 7742 (128 cores) of which the job held 4, SU2 8.3.0, gmsh 4.15.2 (IgnisYeet commit 05e8ffd, the slope limiter active in every iteration). rans: one node with 2 x AMD EPYC 7742 (128 cores) of which the job held 32 while another CFD job (Euler) held 80 of the same node, SU2 8.3.0, the RANS defaults (examples/sample_rans.toml; IgnisYeet commit b039850, solved in one run from an empty work directory; the case times of the alpha 0 cases at M 0.3, 0.8 and 2 are those of their re-solve from alpha 4).
 item,model,wall_s,cases,cells,nodes,ranks_per_case,parallel_cases,source,machine
 euler_matrix_16_cases,euler,3862,16,1415566,302875,4,1,cfd/run_summary.json,EPYC 7742
 euler_case_median,euler,195.9,1,1415566,302875,4,1,cfd/sample_euler_cases.csv,EPYC 7742
 euler_case_min,euler,159.8,1,1415566,302875,4,1,cfd/sample_euler_cases.csv,EPYC 7742
 euler_case_max,euler,395.1,1,1415566,302875,4,1,cfd/sample_euler_cases.csv,EPYC 7742
 euler_mesh_generation,euler,34,1,1415566,302875,1,1,cfd/run_summary.json,EPYC 7742
-rans_table_20_cases,rans,7967,20,1676099,735366,8,2,cfd/rans_table_run.json,EPYC 7742
-rans_case_median,rans,628.65,1,1676099,735366,8,2,cfd/rans_table_cases.csv,EPYC 7742
-rans_case_min,rans,567.6,1,1676099,735366,8,2,cfd/rans_table_cases.csv,EPYC 7742
-rans_case_max,rans,1333.7,1,1676099,735366,8,2,cfd/rans_table_cases.csv,EPYC 7742
-rans_mesh_generation,rans,20.0,1,1676099,735366,1,1,cfd/rans_table_run.json,EPYC 7742
+rans_table_20_cases,rans,5896,20,1676099,735366,8,4,cfd/rans_table_run.json,EPYC 7742
+rans_case_median,rans,738.85,1,1676099,735366,8,4,cfd/rans_table_cases.csv,EPYC 7742
+rans_case_min,rans,652.4,1,1676099,735366,8,4,cfd/rans_table_cases.csv,EPYC 7742
+rans_case_max,rans,1545.4,1,1676099,735366,8,4,cfd/rans_table_cases.csv,EPYC 7742
+rans_mesh_generation,rans,22.9,1,1676099,735366,1,1,cfd/rans_table_run.json,EPYC 7742

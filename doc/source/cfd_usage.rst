@@ -255,16 +255,14 @@ RANS で解く
 
 1 ケースのメモリと時間は Euler よりずっと大きい（:ref:`sec-cost-cfd`）。4 mm より細かくすると、メモリの目安を示す警告が出る。
 
-``sample_rans.toml`` の 20 ケース（:math:`M=0.3, 0.8, 1.2, 2`、:math:`\alpha=0, \pm4, \pm8^\circ`）を既定の設定のまま、8 ランク、2 ケースずつ同時に解くと、17 ケースが ``converged``、:math:`M=0.3`、0.8、2 の :math:`\alpha=0` の 3 ケースが ``unconverged``\ （``rans_verdict`` は ``stalled``）で、失敗したケースはなかった。全体で 2.2 時間、1 ケースは 568〜1334 s であった（``doc/data/cfd/rans_table_run.json``。計算機と設定は同ファイルの ``machine`` と ``settings`` の欄。:ref:`sec-cfd-rans-table`）。
+``sample_rans.toml`` の 20 ケース（:math:`M=0.3, 0.8, 1.2, 2`、:math:`\alpha=0, \pm4, \pm8^\circ`）を既定の設定のまま、8 ランク、4 ケースずつ同時に解くと、20 ケースすべてが ``converged`` で、失敗したケースはなかった。:math:`M=0.3`、0.8、2 の :math:`\alpha=0` は、一様流から始めた解が停滞と判定され（:ref:`IY-F520`）、同じ Mach 数の :math:`\alpha=4^\circ` の解から解き直して収束した（:ref:`IY-F535`）。全体で 1.6 時間、1 ケースは 652〜1545 s であった（解き直したケースは解き直しの時間で、その前の一様流からの解に 1029〜1749 s かかった。``doc/data/cfd/rans_table_run.json``。計算機と設定は同ファイルの ``machine`` と ``settings`` の欄。:ref:`sec-cfd-rans-table`）。
 収束していないケースの数は、実行の最後の ``CFD`` の完了の行（プレーンモードでは ``Aero table: CFD`` の行）の ``unconverged`` に出て、名前は ``cfd_report.json`` の ``unconverged_cases`` にある。
 そのケースの ``cfd_cases.csv`` の ``rans_verdict``、``residual_drop``、``convergence``、``worst_equation`` を読む。
 警告は判定ごとに違う。停滞したケースは実行の最後の ``warning[IY-F508]`` に並ぶ。振動と受け入れ（未収束）のケースは、そのケースを解いたときの行（``warning[IY-F521]``、``warning[IY-F529]``）にだけ出て、前の実行の結果を再利用したケースには出ない。``warning[IY-F528]`` は分類が収束していないケースだけを並べる（:ref:`sec-cfd-int-rans-accept`）。
 係数表に使う前に、RANS の検証の範囲を確かめる（:ref:`page-vv-rans-verification`）。
 
-この表は RANS の手順と費用を示す作例で、飛翔計算には使えない。
-停滞した 3 ケースに依存する節点が、:math:`M=1.2` を除くすべての Mach 数の、迎角 0° から数度の範囲にある。上昇する飛翔は小さい迎角でこの節点を通るので、避けられない。
-この表を ``aero.method = "table"`` で読み込んでサンプルの飛翔を計算すると、``sim`` は結果のファイルを書いたあと :ref:`IY-O034` で終わる（終了ステータス 3、結果は使えない）。
-飛翔に使うには、停滞したケースを収束させて表を作り直す（反復数やメッシュを見直す。対処は :ref:`IY-O034` にある）。依存の及ぶ範囲は :ref:`sec-aero-quality` にある。
+この表を ``aero.method = "table"`` で読み込んでサンプルの飛翔を計算すると、``sim`` は終了ステータス 0 で終わる。
+停滞や振動のまま残ったケースのある表では、そのケースに依存する節点を飛翔が通ると、``sim`` は結果のファイルを書いたあと :ref:`IY-O034` で終わる（終了ステータス 3、結果は使えない。対処は :ref:`IY-O034` にある）。依存の及ぶ範囲は :ref:`sec-aero-quality` にある。
 
 .. _sec-cfd-size-series:
 

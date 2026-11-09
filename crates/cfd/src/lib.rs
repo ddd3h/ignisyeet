@@ -924,6 +924,10 @@ pub fn build_table_with_progress(
     if let Some(why) = &plan.over_budget {
         bail!("{}", scoped("aero.cfd:", why));
     }
+    let model = aero::AeroModel::new(geom.clone(), aero.clone());
+    // Euler: the axial coefficient the table adds to the CFD axial force at a node (its Euler terms do not depend on where the
+    // base term comes from), which the cases are judged against.
+    let table_axial = |mach: f64, alpha: f64| forces::axial_addition(cfd.model, cfd.surface_is_user_shape(), false, &model, mach, alpha).0;
     let run = runner::RunSetup {
         opt: cfd,
         dims,
@@ -933,10 +937,10 @@ pub fn build_table_with_progress(
         ranks: plan.ranks,
         parallel: plan.parallel,
         tools: &tools,
+        table_axial: (cfd.model == FlowModel::Euler).then_some(&table_axial as &(dyn Fn(f64, f64) -> f64 + Sync)),
     };
     let results = runner::run_all(&run, progress)?;
     progress(CfdStage::Table);
-    let model = aero::AeroModel::new(geom.clone(), aero.clone());
     let first_error = |e: anyhow::Error| match results.iter().find_map(|r| r.error.as_ref().map(|m| (r.spec, m))) {
         Some((s, m)) => anyhow::anyhow!("{e}\nfirst failed case M={} alpha={} beta={} deg ({}): {m}", s.mach, s.alpha_deg, s.beta_deg, s.dir(&work).display()),
         None => e,

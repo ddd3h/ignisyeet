@@ -1346,6 +1346,7 @@ mod tests {
                 reference: Default::default(),
                 target: None,
                 aborted_diverging: false,
+                ..Default::default()
             };
             let c = cfd::convergence::classify(&h, h.rows.len(), &run, &cfd::convergence::Criteria::default());
             let back: Classification = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();

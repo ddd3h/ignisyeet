@@ -460,7 +460,13 @@ fn base_config(setup: &RunSetup, spec: &CaseSpec) -> String {
         spec,
         &setup.dims,
         &setup.atm,
-        &CaseFiles { mesh: setup.mesh_for(spec.mach).file.display().to_string(), restart_from: None, stage: Stage::Final, conservative: false },
+        &CaseFiles {
+            mesh: setup.mesh_for(spec.mach).file.display().to_string(),
+            restart_from: None,
+            stage: Stage::Final,
+            conservative: false,
+            reduced_turb_cfl: false,
+        },
     )
 }
 
@@ -1643,7 +1649,7 @@ fn run_rans_case(
                 for f in CASE_FILES {
                     let _ = std::fs::remove_file(dir.join(f));
                 }
-                let files = CaseFiles { mesh: mesh.clone(), restart_from: None, stage: Stage::Startup, conservative };
+                let files = CaseFiles { mesh: mesh.clone(), restart_from: None, stage: Stage::Startup, conservative, reduced_turb_cfl: false };
                 let cfg = su2_config_case(opt, &spec, &setup.dims, &setup.atm, &files);
                 let names = ("case_startup.cfg", "su2_startup.log", "history_startup.csv");
                 crate::formulation::write_record(&dir.join(STARTUP_RESTART), opt)?;
@@ -1698,7 +1704,7 @@ fn run_rans_case(
                 (r, STARTUP_RESTART.to_string())
             }
         };
-        let files = CaseFiles { mesh: mesh.clone(), restart_from: Some(restart_from), stage: Stage::Final, conservative };
+        let files = CaseFiles { mesh: mesh.clone(), restart_from: Some(restart_from), stage: Stage::Final, conservative, reduced_turb_cfl: false };
         crate::formulation::write_record(&dir.join("restart.dat"), opt)?;
         let cfg = su2_config_case(opt, &spec, &setup.dims, &setup.atm, &files);
         // Stop when converged, or early when the solution diverges (instead of running into the iteration limit). A
@@ -3548,7 +3554,8 @@ exit 0
             let setup =
                 RunSetup { opt: &opt, dims: crate::ref_dims(&g), atm, meshes, work: work.clone(), ranks: 4, parallel: 2, tools: &tools, table_axial: None };
             let mesh = setup.mesh_for(spec.mach).clone();
-            let files = CaseFiles { mesh: mesh.file.display().to_string(), restart_from: None, stage: Stage::Startup, conservative: false };
+            let files =
+                CaseFiles { mesh: mesh.file.display().to_string(), restart_from: None, stage: Stage::Startup, conservative: false, reduced_turb_cfl: false };
             let startup = su2_config_case(&opt, &spec, &setup.dims, &atm, &files);
             let text = hash_text(&setup, &spec);
             let hash = case_hash(&text, &mesh.hash);

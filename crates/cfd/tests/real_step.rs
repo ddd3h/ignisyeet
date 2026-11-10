@@ -389,7 +389,13 @@ fn the_rans_mesh_of_a_mach_number_is_the_same_alone_and_among_other_mach_numbers
     // The SU2 input of the cases of M 1.832, apart from the paths.
     let spec = cfd::case::CaseSpec::new(1.832, 2.0);
     let input = |m: &cfd::mesh::MeshResult, d: &Path| {
-        let files = cfd::su2cfg::CaseFiles { mesh: m.su2.display().to_string(), restart_from: None, stage: cfd::su2cfg::Stage::Final, conservative: false };
+        let files = cfd::su2cfg::CaseFiles {
+            mesh: m.su2.display().to_string(),
+            restart_from: None,
+            stage: cfd::su2cfg::Stage::Final,
+            conservative: false,
+            reduced_turb_cfl: false,
+        };
         cfd::su2cfg::su2_config_case(&ropt, &spec, &cfd::ref_dims(&g), &atm, &files).replace(work(d).to_str().unwrap(), "<work>")
     };
     assert_eq!(input(a, &alone_dir), input(b, &three_dir), "case.cfg differs");

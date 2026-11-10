@@ -42,6 +42,7 @@ fn written(cfg: &Config, name: &str, stored: &str) -> String {
         restart_from: key("SOLUTION_FILENAME"),
         stage: if kind == "case_startup" { Stage::Startup } else { Stage::Final },
         conservative: false,
+        reduced_turb_cfl: false,
     };
     let g = geometry(cfg).unwrap();
     let atm = aero_options(cfg).unwrap().atmosphere.at(cfg.launch.altitude);

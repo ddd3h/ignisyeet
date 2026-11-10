@@ -7,6 +7,7 @@ import pathlib
 import pytest
 
 from nasa_vv.cases import iterative as it
+from nasa_vv.cases.existing_data import frozen_input
 from test_sample_euler import make_level
 
 GCI_COLS = ("study,condition,quantity,triplet,h_basis,n1,n2,n3,r21,r32,f1,f2,f3,order,extrapolated,"
@@ -200,6 +201,23 @@ def test_flatplate_pairs_the_stop_error_with_the_flatplate_gci_of_the_same_mach(
     assert all(r["quantity_match"].startswith("different") for r in rows)
     assert "indicative" in fine["note"]
     assert "0.15" in rows[1]["note"]  # the 137x97 grid's own GCI (gci_coarse_pct)
+
+
+# ------------------------------------------------------------------ fields histories
+
+
+def test_fields_rows_are_those_of_the_copies_as_of_the_release():
+    """doc/data/cfd/fields was solved again after the release of the report: the rows come from the copies under inputs/
+    (the residual 1e-6 reached at iterations 99, 101 and 81 of the 299 written), not from the product's current files."""
+    gci = [gci_row("M=0.8 alpha=0", "ca_alpha0", study="sample_euler"),
+           gci_row("M=2 alpha=4 (raw)", "cna", study="sample_euler"),
+           gci_row("M=2 alpha=0", "ca_alpha0", study="sample_euler")]
+    fine = {"cells": "1416454", "wall_size_mm": "2", "fin_size_mm": "1"}
+    rows = it.fields_rows(it.FIELDS_COPY, frozen_input(it.PROVENANCE_JSON), gci, fine, source="x")
+    assert len(rows) == 3
+    for stop, r in zip((99, 101, 81), rows):
+        assert f"(iteration {stop})" in r["case"] and r["case"].endswith("against iteration 299")
+    assert float(rows[0]["value_at_stop"]) == pytest.approx(-0.01317955064)
 
 
 # ------------------------------------------------------------------ the Task 14 levels

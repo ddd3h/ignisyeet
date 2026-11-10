@@ -58,9 +58,9 @@ CI（``.github/workflows/ci.yml``）は、``cargo test --release --locked``、�
    ``geom``¦33¦0¦33
    ``panel``¦35¦1¦36
    ``sim``¦161¦0¦161
-   ``cfd``¦451¦25¦476
+   ``cfd``¦460¦25¦485
    ``cli``¦288¦1¦289
-   Rust の合計¦1063¦27¦1090
+   Rust の合計¦1072¦27¦1099
    Python（``python/test_plot.py``）¦42¦0¦42
    shell（``scripts/test-install-codes.sh``）¦1 本¦¦
 
@@ -283,7 +283,7 @@ CFD の SU2 設定ファイルの文字列は、そのハッシュ値を固定�
 擬似の SU2 と外部ツールのテスト
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-CFD の実行制御（``crates/cfd/src/runner.rs`` の 79 件の多く）は、SU2 を使わずに確かめる。
+CFD の実行制御（``crates/cfd/src/runner.rs`` の 86 件の多く）は、SU2 を使わずに確かめる。
 テストは、設定ファイルから ``MACH_NUMBER``、``AOA``、``RESTART_SOL`` を読み、擬似の ``history.csv`` を書く shell スクリプトを SU2 の代わりに実行する。
 スクリプトの動作は、同じ場所の ``mode`` ファイルで切り替える。
 

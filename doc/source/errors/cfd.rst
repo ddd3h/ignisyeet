@@ -2430,7 +2430,7 @@ IY-F520
     warning[IY-F520]: unconverged: <reason>; coefficients averaged over the last <n> iterations
 
 意味
-    残差が止まったままケースを受け入れた。このケースは、履歴の分類が ``converged`` でも収束したケースとは数えず、依存する係数表のノードは ``stalled`` の状態を持つ（:ref:`sec-aero-quality`）。
+    残差が止まったままケースを受け入れた。RANS では、停滞の判定（残差が基準から下がって止まり、係数が 2 窓にわたって動かない）が成り立った。Euler では、履歴の分類が ``stalled`` か ``limit_cycle`` になり、係数が 2 窓にわたって動かなかったので、その場で止めた。係数は 2 窓の平均である。このケースは、履歴の分類が ``converged`` でも収束したケースとは数えず、依存する係数表のノードは ``stalled`` の状態を持つ（:ref:`sec-aero-quality`）。
 
 主な原因
     残差が基準まで下がらなかった。
@@ -2439,7 +2439,7 @@ IY-F520
     cfd_cases.csv を確認する。
 
 関連
-    :ref:`sec-cfd-int-rans-accept`
+    :ref:`sec-cfd-int-rans-accept`、:ref:`sec-cfd-int-convergence`
 
 .. _IY-F521:
 
@@ -2955,27 +2955,3 @@ IY-F549
 関連
     :ref:`sec-cfd-gci`、:ref:`sec-cfd-wake-box`
 
-.. _IY-F550:
-
-IY-F550
--------
-
-重大度: ワーニング
-
-メッセージ::
-
-    warning[IY-F550]: aero.cfd: the slope limiter of the Euler cases is not frozen at iteration <n>: <m> of <N> tetrahedra (<fraction>) have a SICN below 0.01 (smallest <value>), and a limiter frozen on such a mesh can diverge. The limiter stays active, so the residual stays at the limiter-chatter level and the coefficient trend ends a case; the coefficients, the axial force most of all, can differ from those of a frozen limiter by several percent. A mesh without very flat tetrahedra is frozen as usual
-
-意味
-    Euler のメッシュに、SICN が 0.01 を下回る四面体が、:ref:`IY-F514 <IY-F514>` の基準（10 万分の 1）を超えて含まれる。この実行では、Euler の制限関数を ``min_iterations`` で固定せず、すべてのケースで働かせたままにした。固定した制限関数は、このようなメッシュで発散したことがある。
-    制限関数を固定しないので、残差は制限関数の切り替わりの水準（密度の残差で 1e-4 程度）までしか下がらず、ケースは係数の落ち着きで終わる。固定した制限関数の結果と比べると、係数が数 % ずれうる。ずれは軸力で最も大きく、法線力の傾きと圧力中心では小さい。
-    係数表の出所の記録（``limiter_frozen``）に、固定したか（``true``）、固定しなかったか（``false``）が残る。
-
-主な原因
-    扁平な四面体が、細い面や、フィンと胴体の取り付け部のように形状が細かく変わる場所にできた。
-
-対処
-    平らな四面体の原因になる細い面や極端に小さな縁を、CAD で直すか取り除く。メッシュを作り直すときは ``wall_size`` を変える。
-
-関連
-    :ref:`IY-F514 <IY-F514>`、:ref:`sec-cfd-int-convergence`

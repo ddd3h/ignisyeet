@@ -39,10 +39,12 @@
 //!   change still to come: the slope of the window times a horizon. The slope counts only when it is statistically
 //!   significant (more than [`Criteria::trend_sigmas`] standard errors from zero, the standard error taken from the
 //!   scatter of the window about its line), so that the noise of a converged coefficient is not extrapolated. While a
-//!   residual is still falling the horizon is its time constant, `tau = 1 / (r ln 10)` with `r` the decay in orders per
-//!   iteration of the slower of the density and turbulence residuals, at most the iteration budget; once nothing falls any
-//!   more the coefficients have nothing left to converge with, and the trend is followed for [`Criteria::horizon_windows`]
-//!   windows only. It is a conservative estimate of the distance of the reported value from the fully converged one and is
+//!   residual of the falling set (the lagging equations, or the density and turbulence residuals when none lags) is still
+//!   falling ([`crate::history::falling_rate`]: more than [`Criteria::falling`] orders between the window before the last and
+//!   the last), the horizon is the time constant of the slowest of those, `tau = 1 / (r ln 10)` with `r` its decay in orders
+//!   per iteration; once none falls any more the coefficients have nothing left to converge with, and the trend is followed
+//!   for at most [`Criteria::horizon_windows`] windows, less when the density and turbulence residuals still decay with a
+//!   shorter time constant ([`crate::history::trend_horizon`]). The iteration limit of the run plays no part. It is a conservative estimate of the distance of the reported value from the fully converged one and is
 //!   reported in the units of the series and relative to its scale.
 //!
 //! # Decision
@@ -82,9 +84,10 @@
 //! ([`RANS_RHO_DROP`], [`RANS_NU_DROP`], [`RANS_STALL_PROGRESS`], [`RANS_FORCE_DRIFT`], [`RANS_XCP_DRIFT`],
 //! [`DIVERGENCE_RHO_RISE`], ...); they live in [`crate::history`], so that this module depends on the history only.
 
+pub use crate::history::HORIZON_WINDOWS;
 use crate::history::{
-    Equation, History, ResidualPeak, StabilityKind, ABSURD_FORCE, DIVERGENCE_NU_RISE, DIVERGENCE_RHO_RISE, DIVERGENCE_ROWS, RANS_FORCE_DRIFT, RANS_NU_DROP,
-    RANS_RESIDUAL_ROWS, RANS_RHO_DROP, RANS_STALL_PROGRESS, RANS_XCP_DRIFT,
+    falling_rate, trend_horizon, Equation, History, ResidualPeak, StabilityKind, ABSURD_FORCE, DIVERGENCE_NU_RISE, DIVERGENCE_RHO_RISE, DIVERGENCE_ROWS,
+    RANS_FORCE_DRIFT, RANS_NU_DROP, RANS_RESIDUAL_ROWS, RANS_RHO_DROP, RANS_STALL_PROGRESS, RANS_XCP_DRIFT,
 };
 use serde::{Deserialize, Serialize};
 
@@ -111,8 +114,6 @@ pub const TREND_SIGMAS: f64 = 2.0;
 /// A rising residual counts when, at its rate over the last window, it would be back at the level it needs within this
 /// many windows (a residual that drifts upwards far below that level is not a threat to the convergence).
 pub const RISE_WINDOWS: f64 = 4.0;
-/// Windows a trend is followed over once no residual falls any more.
-pub const HORIZON_WINDOWS: f64 = 2.0;
 /// Rise of an equation above its cold-start reference peak taken as divergence (orders).
 pub const ABOVE_REFERENCE: f64 = 1.0;
 /// The centre of pressure is judged (instead of the moment) where the mean force is more than this many times its
@@ -313,8 +314,6 @@ pub struct Run {
     /// Rows of the window the coefficient statistics and the falling test are taken over (`stable_window`); at most
     /// half the judged rows.
     pub window: usize,
-    /// Iteration limit of the stage (the longest extrapolation of a coefficient trend).
-    pub budget: usize,
     /// Which coefficients the case is run for.
     pub kind: StabilityKind,
     /// Body length / reference length (the scale of the moments).
@@ -330,15 +329,7 @@ pub struct Run {
 
 impl Default for Run {
     fn default() -> Self {
-        Self {
-            window: DEFAULT_WINDOW,
-            budget: 3000,
-            kind: StabilityKind::Pitch,
-            length_ratio: 15.0,
-            reference: Reference::default(),
-            target: None,
-            aborted_diverging: false,
-        }
+        Self { window: DEFAULT_WINDOW, kind: StabilityKind::Pitch, length_ratio: 15.0, reference: Reference::default(), target: None, aborted_diverging: false }
     }
 }
 
@@ -857,13 +848,13 @@ pub fn classify(h: &History, rows_judged: usize, run: &Run, c: &Criteria) -> Cla
         // Still converging: a lagging equation is still falling; when none lags, the density or turbulence residual is.
         let falling_set: Vec<usize> = if dropped { (0..primary.len()).filter(|&i| primary[i]).collect() } else { lagging };
         falling = falling_set.iter().map(|&i| &out.equations[i]).find(|e| e.progress.is_some_and(|p| p > c.falling)).cloned();
-        // The horizon of the extrapolation of a coefficient trend: while a residual is still falling, the time constant
-        // of the slower of the density and turbulence residuals (at most the iteration budget); otherwise the coefficients
-        // have nothing left to converge with and the trend is followed for a few windows only.
-        let rate = eq_slopes.iter().zip(&primary).filter(|(_, p)| **p).map(|(s, _)| -s).fold(f64::INFINITY, f64::min);
-        let budget = run.budget.max(1) as f64;
-        let tau = if rate.is_finite() && rate > 0.0 { (1.0 / (rate * std::f64::consts::LN_10)).min(budget) } else { budget };
-        let horizon = if falling.is_some() { tau } else { tau.min(c.horizon_windows * w as f64) };
+        // The horizon of the extrapolation of a coefficient trend: the time constant of the slowest equation of the falling
+        // set that is still falling; once none falls, the coefficients have little left to converge with and the trend is
+        // followed for a few windows at most (less when the density and turbulence residuals still decay faster). The
+        // iteration limit of the run plays no part.
+        let rates = falling_set.iter().filter_map(|&i| falling_rate(eq_slopes[i], out.equations[i].progress.unwrap_or(f64::NAN), w, c.falling));
+        let decay = eq_slopes.iter().zip(&primary).filter(|(_, p)| **p).map(|(s, _)| -s);
+        let horizon = trend_horizon(rates, decay, w, c.horizon_windows);
         out.horizon = horizon.round() as usize;
         let tail = (c.tail_windows * w).min(m / 2).max(w);
         stats = series_stats(&judged_items(h, &cols, m, w, tail, run, c), w, horizon, c);
@@ -1123,7 +1114,7 @@ mod tests {
     }
 
     fn run() -> Run {
-        Run { window: 60, budget: 3000, length_ratio: 10.0, ..Default::default() }
+        Run { window: 60, length_ratio: 10.0, ..Default::default() }
     }
 
     fn classify_all(h: &History) -> Classification {
@@ -1388,15 +1379,38 @@ mod tests {
         let scale = cfz.uncertainty.unwrap() / cfz.uncertainty_rel.unwrap();
         assert!((scale - (0.4 + 1e-4 * 169.5 + 0.002)).abs() < 1e-9, "{scale}");
         assert_eq!(c.horizon, tau.round() as usize);
-        // Once no residual falls the trend is followed for two windows, whatever the iteration budget.
+        // Once no residual falls the trend is followed for two windows.
         let flat = history(200, |_| -2.0, |_| -7.0, |i| (0.3, 0.4 + 1e-4 * i as f64));
-        let f = classify(&flat, 200, &Run { budget: 1000, ..run() }, &Criteria::default());
+        let f = classify(&flat, 200, &run(), &Criteria::default());
         assert_eq!(f.horizon, 120);
         assert!((f.coefficients[1].uncertainty.unwrap() - (half + 1e-4 * 120.0)).abs() < 1e-9);
-        // A residual that is still falling extrapolates over its own time constant, at most the budget.
+        // A residual that is still falling extrapolates over its own time constant, however long that is (0.25 orders per
+        // window of 500 rows: 869 rows).
         let slow = history(1200, |i| -2.0 - 0.0005 * i as f64, |i| -7.0 - 0.0005 * i as f64, |i| (0.3, 0.4 + 1e-4 * i as f64));
-        let s = classify(&slow, 1200, &Run { budget: 500, window: 500, ..run() }, &Criteria::default());
-        assert_eq!(s.horizon, 500, "{}", s.reason);
+        let s = classify(&slow, 1200, &Run { window: 500, ..run() }, &Criteria::default());
+        assert_eq!(s.horizon, (1.0 / (0.0005 * std::f64::consts::LN_10)).round() as usize, "{}", s.reason);
+    }
+
+    #[test]
+    fn where_no_residual_falls_the_horizon_is_the_shorter_of_the_residual_time_constant_and_two_windows() {
+        // Flat for 200 rows, then both residuals decay by 1.5e-3 orders per row: 0.15 orders between the window medians (not
+        // falling), a time constant of 290 rows from the slope, below two windows of 200.
+        let decay = |i: usize, base: f64| if i < 200 { base } else { base - 1.5e-3 * (i - 200) as f64 };
+        let h = history(400, |i| decay(i, -9.0), |i| decay(i, -12.0), |_| (0.3, 0.4));
+        let reference = Reference::from_peak(ResidualPeak { rho: -2.0, nu: -5.0 });
+        let c = classify(&h, 400, &Run { window: 200, reference, ..run() }, &Criteria::default());
+        assert_eq!(c.horizon, (1.0 / (1.5e-3 * std::f64::consts::LN_10)).round() as usize, "{}", c.reason);
+    }
+
+    #[test]
+    fn the_horizon_is_the_time_constant_of_the_slowest_residual_that_still_falls() {
+        // Both residuals dropped enough below the cold-start peaks; the density still falls by 0.01 orders per row, the SA
+        // residual has stopped. The stopped one is left out: the horizon is the time constant of the density (43 rows).
+        let h = history(400, |i| -4.0 - 0.01 * i as f64, |_| -9.0, |i| (0.3, 0.4 + 1e-6 * i as f64));
+        let reference = Reference::from_peak(ResidualPeak { rho: -2.0, nu: -5.0 });
+        let c = classify(&h, 400, &Run { window: 200, reference, ..run() }, &Criteria::default());
+        assert!(c.equations.iter().all(|e| e.dropped_enough()), "{:?}", c.equations);
+        assert_eq!(c.horizon, (1.0 / (0.01 * std::f64::consts::LN_10)).round() as usize, "{}", c.reason);
     }
 
     #[test]
@@ -1455,18 +1469,18 @@ mod tests {
     }
 
     fn euler_run() -> Run {
-        Run { window: 60, budget: 3000, length_ratio: 10.0, target: Some(-6.0), ..Default::default() }
+        Run { window: 60, length_ratio: 10.0, target: Some(-6.0), ..Default::default() }
     }
 
     fn rans_run() -> Run {
-        Run { window: 200, budget: 4000, length_ratio: 10.0, ..Default::default() }
+        Run { window: 200, length_ratio: 10.0, ..Default::default() }
     }
 
     #[test]
     fn the_noise_of_a_converged_coefficient_is_not_a_trend() {
         // Residuals 8 orders down and flat, the coefficients scattered by +-0.05 % (uniform): once nothing falls the trend is
-        // followed for two windows, and only when it is significant. Extrapolating the slope of the noise over the whole
-        // iteration budget made these cases `stalled`.
+        // followed for two windows, and only when it is significant. Extrapolating the slope of the noise over a whole
+        // iteration limit made these cases `stalled`.
         for (amp, name) in [(0.0005, "+-0.05 %"), (0.001, "+-0.1 %")] {
             for run in [euler_run(), rans_run()] {
                 let n = if run.window == 60 { 400 } else { 1200 };

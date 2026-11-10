@@ -62,13 +62,13 @@
 //!
 //! Euler: Roe (`scheme = "roe"`) or HLLC (`scheme = "hllc"`, the same file with `CONV_NUM_METHOD_FLOW= HLLC`) with MUSCL
 //! reconstruction (weighted-least-squares gradients) and the Venkatakrishnan limiter (`VENKAT_LIMITER_COEFF = 0.05`),
-//! frozen at `min_iterations` (`LIMITER_ITER`; unfrozen, the limiter switching keeps the residual near 1e-4). A mesh with very
-//! flat tetrahedra ([`crate::mesh::flat_cells_exceed`]) keeps the limiter active in every case (no `LIMITER_ITER`, `IY-F550`).
-//! `aero.cfd.limiter` does not change the Euler file (`"van_albada_edge"` is refused for Euler). `scheme = "jst"` writes
-//! the Jameson-Schmidt-Turkel scheme (`JST_SENSOR_COEFF = ( 0.5, 0.02 )`) without reconstruction. Time integration is
-//! implicit Euler (pseudo time) with FGMRES + ILU (tolerance 1e-6, 10 iterations); the adaptive CFL starts at `cfl`
-//! (default 5), grows by 1.2 while the residual falls, shrinks by 0.5 when it worsens, between `0.2 cfl` and `50 cfl`.
-//! `iterations` is `ITER`; the convergence field is the density RMS residual. `multigrid` (0..4) writes `MGLEVEL` and
+//! active in every iteration (no `LIMITER_ITER`: SU2 8.3.0 recomputes the limiter while the inner iteration is at most
+//! `LIMITER_ITER`, default 999999). `aero.cfd.limiter` does not change the Euler file (`"van_albada_edge"` is refused for
+//! Euler). `scheme = "jst"` writes the Jameson-Schmidt-Turkel scheme (`JST_SENSOR_COEFF = ( 0.5, 0.02 )`) without
+//! reconstruction. Time integration is implicit Euler (pseudo time) with FGMRES + ILU (tolerance 1e-6, 10 iterations); the
+//! adaptive CFL starts at `cfl` (default 5), grows by 1.2 while the residual falls, shrinks by 0.5 when it worsens, between
+//! `0.2 cfl` and `50 cfl`. `iterations` is `ITER`; the convergence field is the density RMS residual. `multigrid` (0..4)
+//! writes `MGLEVEL` and
 //! `MGCYCLE`; on the sample meshes SU2 builds no coarse grid and the setting has no effect.
 //!
 //! RANS (`scheme = "roe"` or `"hllc"`): the second-order stage uses MUSCL with the limiter of `aero.cfd.limiter`, never
@@ -328,12 +328,6 @@ pub fn su2_config_case(opt: &CfdOptions, spec: &CaseSpec, dims: &RefDims, atm: &
                     c.kv("VENKAT_LIMITER_COEFF", VENKAT_LIMITER_COEFF);
                 }
             }
-            if !rans && !opt.limiter_free_by_mesh {
-                // Freeze the limiter once the flow has developed: without it the limiter chatter keeps the
-                // residual at about 1e-4 and the base wake of the Euler model prevents convergence. A mesh with very
-                // flat tetrahedra keeps the limiter active (`limiter_free_by_mesh`): frozen, the cases diverged on such meshes.
-                c.kv("LIMITER_ITER", opt.min_iterations);
-            }
         }
         if rans && !hllc {
             // SU2 8.3 reads this flag in the AUSM+up(2) and SLAU(2) fluxes only; it is written with Roe, not with HLLC.
@@ -466,7 +460,6 @@ mod tests {
             "CONV_NUM_METHOD_FLOW= ROE",
             "MUSCL_FLOW= YES",
             "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN",
-            "LIMITER_ITER= 100",
             "TIME_DISCRE_FLOW= EULER_IMPLICIT",
             "CFL_ADAPT= YES",
             "CFL_NUMBER= 5",
@@ -484,6 +477,8 @@ mod tests {
         let area = 0.5 * std::f64::consts::PI * 0.05 * 0.05;
         assert!(has(&s, &format!("REF_AREA= {area:.10}")), "{s}");
         assert!(!s.contains("KIND_TURB_MODEL") && !s.contains("MARKER_HEATFLUX"));
+        // The first stage never freezes the limiter (SU2's default: active in every iteration).
+        assert!(!s.contains("LIMITER_ITER"), "{s}");
         // The residual floor stays below a deep convergence target.
         let deep = su2_config(&CfdOptions { convergence: 1e-13, ..o.clone() }, 2.0, 4.0, &dims(), &atm(), &CaseFiles::default());
         assert!(has(&deep, "CONV_RESIDUAL_MINVAL= -15"), "{deep}");
@@ -492,14 +487,14 @@ mod tests {
     }
 
     #[test]
-    fn multigrid_and_limiter_freeze_lines() {
+    fn multigrid_lines() {
         // Single grid by default: no multigrid lines.
         let d = su2_config(&CfdOptions::default(), 0.8, 2.0, &dims(), &atm(), &CaseFiles::default());
         assert!(!d.contains("MGLEVEL") && !d.contains("MGCYCLE"), "{d}");
         let o =
             CfdOptions { multigrid: Some(3), multigrid_cycle: crate::config::MultigridCycle::V, min_iterations: 100, stable_window: 60, ..Default::default() };
         let s = su2_config(&o, 0.8, 2.0, &dims(), &atm(), &CaseFiles::default());
-        for l in ["MGLEVEL= 3", "MGCYCLE= V_CYCLE", "LIMITER_ITER= 100"] {
+        for l in ["MGLEVEL= 3", "MGCYCLE= V_CYCLE"] {
             assert!(has(&s, l), "missing {l:?} in\n{s}");
         }
         let w = su2_config(&CfdOptions { multigrid: Some(2), ..Default::default() }, 0.8, 2.0, &dims(), &atm(), &CaseFiles::default());
@@ -552,7 +547,7 @@ mod tests {
     #[test]
     fn rans_full_model_with_warm_start() {
         let o = CfdOptions { model: FlowModel::Rans, symmetry: false, scheme: Scheme::Jst, ..Default::default() };
-        let f = CaseFiles { mesh: "../mesh.su2".into(), restart_from: Some("../m0.600_a02.00/restart.dat".into()), stage: Stage::Final, conservative: false };
+        let f = CaseFiles { restart_from: Some("../m0.600_a02.00/restart.dat".into()), mesh: "../mesh.su2".into(), ..Default::default() };
         let s = su2_config(&o, 0.6, 8.0, &dims(), &atm(), &f);
         for l in [
             "SOLVER= RANS",
@@ -670,8 +665,7 @@ mod tests {
     }
     fn rans_files() -> (CaseFiles, CaseFiles) {
         let own = CaseFiles { restart_from: Some("restart.dat".into()), ..Default::default() };
-        let warm =
-            CaseFiles { mesh: "../mesh.su2".into(), restart_from: Some("../m0.600_a02.00/restart.dat".into()), stage: Stage::Final, conservative: false };
+        let warm = CaseFiles { mesh: "../mesh.su2".into(), restart_from: Some("../m0.600_a02.00/restart.dat".into()), ..Default::default() };
         (own, warm)
     }
 
@@ -922,42 +916,23 @@ mod tests {
             let spelled = su2_config(&CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..o.clone() }, 0.8, 4.0, &dims(), &atm(), &warm);
             assert_eq!(none, spelled);
             assert!(has(&none, "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN") && has(&none, "VENKAT_LIMITER_COEFF= 0.05"));
-            assert!(has(&none, &format!("LIMITER_ITER= {}", o.min_iterations)), "{none}");
+            assert!(!none.contains("LIMITER_ITER"), "{none}");
         }
-    }
-
-    #[test]
-    fn a_mesh_with_flat_tetrahedra_keeps_the_euler_limiter_active() {
-        let (_, warm) = rans_files();
-        for scheme in [Scheme::Roe, Scheme::Hllc] {
-            let o = CfdOptions { scheme, ..Default::default() };
-            let frozen = su2_config(&o, 0.3, 4.0, &dims(), &atm(), &warm);
-            let free = su2_config(&CfdOptions { limiter_free_by_mesh: true, ..o.clone() }, 0.3, 4.0, &dims(), &atm(), &warm);
-            assert!(has(&frozen, &format!("LIMITER_ITER= {}", o.min_iterations)), "{frozen}");
-            // The limiter is the same, only the freezing line is gone; nothing else changes.
-            assert!(!free.contains("LIMITER_ITER") && has(&free, "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN") && has(&free, "VENKAT_LIMITER_COEFF= 0.05"), "{free}");
-            assert_eq!(frozen.replace(&format!("LIMITER_ITER= {}\n", o.min_iterations), ""), free);
-        }
-        // RANS never freezes: the flag changes nothing.
-        let r = CfdOptions::rans();
-        assert_eq!(
-            su2_config(&r, 0.8, 4.0, &dims(), &atm(), &warm),
-            su2_config(&CfdOptions { limiter_free_by_mesh: true, ..r }, 0.8, 4.0, &dims(), &atm(), &warm)
-        );
     }
 
     #[test]
     fn hllc_replaces_the_flux_of_the_second_order_stage_only() {
         let (own, _) = rans_files();
         let at = |o: &CfdOptions, f: &CaseFiles| su2_config(o, 2.0, 4.0, &dims(), &atm(), f);
-        // Euler: the Roe text with the flux line changed (reconstruction, limiter, frozen limiter, Jacobian lines).
+        // Euler: the Roe text with the flux line changed (reconstruction, limiter, Jacobian lines).
         let roe = at(&CfdOptions::default(), &CaseFiles::default());
         let hllc = at(&CfdOptions { scheme: Scheme::Hllc, ..Default::default() }, &CaseFiles::default());
         assert!(has(&roe, "CONV_NUM_METHOD_FLOW= ROE") && has(&hllc, "CONV_NUM_METHOD_FLOW= HLLC"));
         assert_eq!(roe.replace("CONV_NUM_METHOD_FLOW= ROE", "CONV_NUM_METHOD_FLOW= HLLC"), hllc);
-        for l in ["MUSCL_FLOW= YES", "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN", "VENKAT_LIMITER_COEFF= 0.05", "LIMITER_ITER= 100"] {
+        for l in ["MUSCL_FLOW= YES", "SLOPE_LIMITER_FLOW= VENKATAKRISHNAN", "VENKAT_LIMITER_COEFF= 0.05"] {
             assert!(has(&hllc, l), "missing {l:?} in\n{hllc}");
         }
+        assert!(!hllc.contains("LIMITER_ITER"), "{hllc}");
         // RANS: HLLC with MUSCL, the reconstruction gradient and the limiter of Roe; no Roe-only Jacobian flag.
         let rans_roe = at(&CfdOptions::rans(), &own);
         let rans_hllc = at(&CfdOptions { scheme: Scheme::Hllc, ..CfdOptions::rans() }, &own);
@@ -1010,6 +985,6 @@ mod tests {
             all += &su2_config_case(o, &CaseSpec { mach: 1.1, alpha_deg: 2.0, beta_deg: 4.0, roll_hat: 0.0 }, &dims(), &atm(), &files);
         }
         all += &su2_config_case(&CfdOptions { symmetry: false, ..Default::default() }, &CaseSpec::roll(0.8, 0.01), &dims(), &atm(), &files);
-        assert_eq!(crate::case::hash_parts(&[all.as_bytes()]), "a0dd109b9e2fd44e", "{all}");
+        assert_eq!(crate::case::hash_parts(&[all.as_bytes()]), "610a08bce2834e3e", "{all}");
     }
 }

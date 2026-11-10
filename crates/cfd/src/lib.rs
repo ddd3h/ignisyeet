@@ -811,7 +811,6 @@ fn cfd_provenance(
         scheme: Some(scheme_name(cfd)),
         limiter: effective_limiter_name(cfd),
         nondimensional: Some(cfd.is_nondimensional()),
-        limiter_frozen: (cfd.model == FlowModel::Euler && cfd.effective_limiter().is_some()).then_some(!cfd.limiter_free_by_mesh),
         surface: opts.get("surface").and_then(|v| v.as_str()).unwrap_or("panel_mesh").to_string(),
         mesh: aero::quality::MeshProvenance {
             size_factor: Some(cfd.size_factor),
@@ -884,13 +883,6 @@ fn base_record(
     base_check::provenance(cfd_cause, per_mach)
 }
 
-/// The warning `IY-F550` when the Euler cases of `cfd` keep the slope limiter active because a mesh of `stats` has very flat
-/// tetrahedra ([`mesh::limiter_free_warning`]); `None` for RANS (never frozen), for `scheme = "jst"` (no limiter) and for meshes
-/// without them.
-fn limiter_free_warning<'a>(cfd: &CfdOptions, stats: impl IntoIterator<Item = &'a mesh::MeshStats>) -> Option<String> {
-    (cfd.model == FlowModel::Euler && cfd.scheme != Scheme::Jst).then(|| mesh::limiter_free_warning(stats, cfd.min_iterations)).flatten()
-}
-
 /// Builds the aerodynamic table with SU2: surface, mesh, case runner, table fill.
 ///
 /// `raw` is the STL in metres, needed for `surface = "stl"` and `surface = "step"` (the registration reference).
@@ -915,15 +907,11 @@ pub fn build_table_with_progress(
     let work = work_dir(cfd, out_dir);
     // RANS: one mesh per Mach number, made one after the other before the first case (gmsh and SU2 never run together);
     // Euler: one mesh for all of them.
-    let (meshes, mut resolved) = ensure_mesh_any(cfd, geom, raw, &atm, &work, budget.threads, &mesh::mesh_machs(cfd))?;
-    // Euler: a mesh with very flat tetrahedra keeps the slope limiter active in every case (a frozen limiter can diverge there).
-    let limiter_warning = limiter_free_warning(&resolved, meshes.iter().map(|m| &m.stats));
-    resolved.limiter_free_by_mesh = limiter_warning.is_some();
+    let (meshes, resolved) = ensure_mesh_any(cfd, geom, raw, &atm, &work, budget.threads, &mesh::mesh_machs(cfd))?;
     let cfd = &resolved;
     // The mesh the report describes at top level: the only mesh, or the mesh of the largest Mach number.
     let mesh = meshes.last().expect("a run has a mesh");
-    let mut quality: Vec<String> = meshes.iter().flat_map(|m| mesh::quality_warnings_at(&m.stats, m.mach)).collect();
-    quality.extend(limiter_warning);
+    let quality: Vec<String> = meshes.iter().flat_map(|m| mesh::quality_warnings_at(&m.stats, m.mach)).collect();
     for w in &quality {
         eprintln!("{}", coded_line("warning", "aero.cfd:", w));
     }
@@ -1195,24 +1183,6 @@ pub fn build_table_with_progress(
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_euler_with_a_limiter_and_a_flat_mesh_gets_the_limiter_warning() {
-        let flat = mesh::MeshStats {
-            quality_counts: Some(size_bands::QualityCounts { tets: 6_931_574, sicn_below_0_01: 227, sicn_min: 0.0022, ..Default::default() }),
-            ..Default::default()
-        };
-        let good = mesh::MeshStats {
-            quality_counts: Some(size_bands::QualityCounts { tets: 3_500_000, sicn_below_0_01: 0, sicn_min: 0.05, ..Default::default() }),
-            ..Default::default()
-        };
-        let euler = CfdOptions::default();
-        assert!(limiter_free_warning(&euler, [&flat]).is_some_and(|w| w.contains("[IY-F550]") && w.contains("iteration 100")));
-        assert!(limiter_free_warning(&euler, [&good]).is_none());
-        // One flat mesh among several is enough; RANS (never frozen) and JST (no limiter) get no warning.
-        assert!(limiter_free_warning(&euler, [&good, &flat]).is_some());
-        assert!(limiter_free_warning(&CfdOptions::rans(), [&flat]).is_none());
-        assert!(limiter_free_warning(&CfdOptions { scheme: Scheme::Jst, ..Default::default() }, [&flat]).is_none());
-    }
     use geom::sample::SampleRocket;
     use geom::{extract, ExtractOptions};
 

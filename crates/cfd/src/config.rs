@@ -274,7 +274,7 @@ pub const REF_DIMENSIONAL: &str = "DIMENSIONAL";
 /// `REF_DIMENSIONALIZATION` of the non-dimensional formulation: the freestream pressure, density and temperature are 1.
 pub const REF_NONDIMENSIONAL: &str = "FREESTREAM_PRESS_EQ_ONE";
 
-/// Default early-stop minimum iteration count (also the iteration at which the Euler slope limiter is frozen).
+/// Default early-stop minimum iteration count.
 pub const DEFAULT_MIN_ITERATIONS: usize = 100;
 /// Default length of the coefficient-stability window of the early stop.
 pub const DEFAULT_STABLE_WINDOW: usize = 60;
@@ -343,10 +343,6 @@ pub struct CfdOptions {
     /// so `alpha_mode = "mirror"` needs no extra `-alpha` runs. Used only when the fin layout is symmetric
     /// about the x-y plane too (see [`z_symmetric_layout`]); otherwise ignored.
     pub z_mirror_mesh: bool,
-    /// Euler: do not freeze the slope limiter (`LIMITER_ITER` left out) because the mesh has very flat tetrahedra
-    /// ([`crate::mesh::flat_cells_exceed`]). Set from the mesh by the caller after the mesh is made; not a configuration key.
-    #[serde(skip)]
-    pub limiter_free_by_mesh: bool,
     pub model: FlowModel,
     /// Solved Mach numbers (strictly increasing, positive).
     pub machs: Vec<f64>,
@@ -435,9 +431,8 @@ pub struct CfdOptions {
     /// Multigrid cycle (`MGCYCLE`).
     #[serde(skip_serializing_if = "is_default")]
     pub multigrid_cycle: MultigridCycle,
-    /// Early stop: no case is stopped before this iteration, and the Euler slope limiter is frozen at it
-    /// (`LIMITER_ITER`), so that the residual can drop below the limiter-chatter level (RANS: never frozen).
-    /// RANS default: 400.
+    /// No case is stopped before this iteration (the stop rule or the stall stop). A floor only: the decisions themselves come
+    /// from the state of the solution. RANS default: 400.
     #[serde(default = "unset_count", skip_serializing_if = "is_default_min_iterations")]
     pub min_iterations: usize,
     /// Early stop: the force coefficients must be flat over this many last iterations.
@@ -455,7 +450,7 @@ pub struct CfdOptions {
     pub scheme: Scheme,
     /// Slope limiter of the second-order reconstruction of `scheme = "roe"` and `"hllc"`, see [`Limiter`]. RANS: unset means
     /// `"venkatakrishnan"`; the limiter is never frozen, `"van_albada_edge"` selects the edge-based limiter. Euler: the limiter is
-    /// Venkatakrishnan, frozen at `min_iterations`, and `"van_albada_edge"` is an error. Not allowed with `scheme = "jst"`
+    /// Venkatakrishnan, active in every iteration, and `"van_albada_edge"` is an error. Not allowed with `scheme = "jst"`
     /// (no reconstruction). It acts on the second-order stage only. See [`CfdOptions::effective_limiter`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limiter: Option<Limiter>,
@@ -513,7 +508,6 @@ impl Default for CfdOptions {
             alpha_mode: AlphaMode::Mirror,
             fin_roll_deg: 0.0,
             z_mirror_mesh: true,
-            limiter_free_by_mesh: false,
             model: FlowModel::Euler,
             machs: vec![0.3, 0.6, 0.8, 0.95, 1.1, 1.3, 1.6, 2.0, 2.5, 3.0],
             alphas_deg: vec![0.0, 2.0, 4.0, 8.0, 12.0, 16.0],
@@ -880,8 +874,8 @@ impl CfdOptions {
             }
             if self.model == FlowModel::Euler && l == Limiter::VanAlbadaEdge {
                 bail!(
-                    "[IY-C140] aero.cfd.limiter = \"van_albada_edge\" needs model = \"rans\": the Euler model uses the Venkatakrishnan limiter, frozen at \
-                     min_iterations (leave the key out or write \"venkatakrishnan\")"
+                    "[IY-C140] aero.cfd.limiter = \"van_albada_edge\" needs model = \"rans\": the Euler model uses the Venkatakrishnan limiter, active in \
+                     every iteration (leave the key out or write \"venkatakrishnan\")"
                 );
             }
         }
@@ -986,6 +980,13 @@ impl CfdOptions {
                 "[IY-C512] aero.cfd: yplus = {} selects the standard wall function (30..150), which is not verified (the RANS verification uses \
                  a resolved wall, yplus = 1); use yplus <= 5 unless you check the results yourself",
                 self.yplus
+            ));
+        }
+        if self.min_iterations >= self.iterations {
+            w.push(format!(
+                "[IY-C513] aero.cfd: min_iterations = {} is not below iterations = {}: no case is stopped early or on a stall before the \
+                 iteration limit, so every case runs to it; leave min_iterations out to use the default",
+                self.min_iterations, self.iterations
             ));
         }
         w
@@ -1229,6 +1230,17 @@ mod tests {
         assert!(CfdOptions { wall_size: 0.004, ..CfdOptions::rans() }.warnings_for(64).is_empty());
         assert!(CfdOptions { wall_size: 0.002, ..Default::default() }.warnings_for(64).is_empty());
         o.validate().unwrap();
+    }
+
+    #[test]
+    fn a_minimum_at_or_above_the_iteration_limit_is_a_warning() {
+        // No decision can come before min_iterations: with min_iterations not below iterations every case runs to the limit.
+        let w = CfdOptions { iterations: 2000, min_iterations: 3000, ..Default::default() }.warnings_for(64);
+        assert!(w.len() == 1 && w[0].starts_with("[IY-C513] aero.cfd: min_iterations = 3000 is not below iterations = 2000"), "{w:?}");
+        assert_eq!(CfdOptions { iterations: 2000, min_iterations: 2000, ..Default::default() }.warnings_for(64).len(), 1);
+        assert!(CfdOptions { iterations: 2000, min_iterations: 1999, ..Default::default() }.warnings_for(64).is_empty());
+        // The RANS defaults (4000, 400) do not warn.
+        assert!(CfdOptions::rans().warnings_for(64).is_empty());
     }
 
     #[test]

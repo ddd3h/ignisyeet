@@ -104,7 +104,7 @@ wall_size = 0.002          # surface element size [m] (fins at 1 mm, see fin_siz
                            # subsonic fin lift at alpha = 0 of fins meshed coarser than their thickness), wall_size for rans
 yplus = 1.0                # rans: target y+ of the first prism layer
 iterations = 3000
-# min_iterations = 100     # early stop: no case is stopped before this iteration; the Euler slope limiter is frozen here (LIMITER_ITER)
+# min_iterations = 100     # early stop: no case is stopped (by the stop rule or on a stall) before this iteration
 # stable_window = 60       # early stop: the force coefficients must be flat over this many last iterations (<= min_iterations)
 # multigrid = 0            # SU2 agglomeration multigrid levels (MGLEVEL, 0..4). SU2 builds no coarse grids on the wall-dominated tetrahedral
                            # meshes of this mode, so it has no effect there (see the CFD chapter)

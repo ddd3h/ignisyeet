@@ -7,7 +7,8 @@
 //! Written in a case directory (`<workdir>/m0.800_a04.00/`) when the case has finished; the same input hash makes the
 //! case a no-op on the next run. Fields:
 //!
-//! * `input_hash`: hash of the SU2 configuration (warm-start lines excluded) and of the mesh hash.
+//! * `input_hash`: hash of the SU2 configuration (warm-start lines excluded, the work directory written as `<work>`) and of
+//!   the mesh hash.
 //! * `mach`, `alpha_deg`, `beta_deg`, `roll_hat`: the case.
 //! * `coeffs` (`cn`, `ca`, `mom`) and `coeffs6` (`cx`, `cy`, `cz`, `cl`, `cm`, `cn`): body-axis coefficients; for a
 //!   half-model case `cy`, `cl`, `cn` are 0.

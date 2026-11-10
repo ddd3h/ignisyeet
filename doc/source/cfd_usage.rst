@@ -255,7 +255,7 @@ RANS で解く
 
 1 ケースのメモリと時間は Euler よりずっと大きい（:ref:`sec-cost-cfd`）。4 mm より細かくすると、メモリの目安を示す警告が出る。
 
-``sample_rans.toml`` の 20 ケース（:math:`M=0.3, 0.8, 1.2, 2`、:math:`\alpha=0, \pm4, \pm8^\circ`）を既定の設定のまま、8 ランク、4 ケースずつ同時に解くと、20 ケースすべてが ``converged`` で、失敗したケースはなかった。:math:`M=0.3`、0.8、2 の :math:`\alpha=0` は、一様流から始めた解が停滞と判定され（:ref:`IY-F520`）、同じ Mach 数の :math:`\alpha=4^\circ` の解から解き直して収束した（:ref:`IY-F535`）。全体で 1.6 時間、1 ケースは 652〜1545 s であった（解き直したケースは解き直しの時間で、その前の一様流からの解に 1029〜1749 s かかった。``doc/data/cfd/rans_table_run.json``。計算機と設定は同ファイルの ``machine`` と ``settings`` の欄。:ref:`sec-cfd-rans-table`）。
+``sample_rans.toml`` の 20 ケース（:math:`M=0.3, 0.8, 1.2, 2`、:math:`\alpha=0, \pm4, \pm8^\circ`）を既定の設定のまま、8 ランク、4 ケースずつ同時に解くと、20 ケースすべてが ``converged`` で、失敗したケースはなかった。:math:`M=0.3`、0.8、2 の :math:`\alpha=0` は、一様流から始めた解が停滞と判定され（:ref:`IY-F520`）、同じ Mach 数の :math:`\alpha=4^\circ` の解から解き直して収束した（:ref:`IY-F535`）。:math:`M=1.2` の :math:`8^\circ` は、暖機起動が発散して止められたので、同じ元の解から乱流量の CFL 数を下げて解き直して収束した（:ref:`IY-F551`）。全体で 1.1 時間、1 ケースは 443〜772 s であった（解き直したケースは解き直しの時間で、その前の一様流からの解に 673〜1220 s かかった。:math:`M=1.2` の :math:`8^\circ` の時間は、止められた暖機起動の時間を含む。``doc/data/cfd/rans_table_run.json``。計算機と設定は同ファイルの ``machine`` と ``settings`` の欄。:ref:`sec-cfd-rans-table`）。
 収束していないケースの数は、実行の最後の ``CFD`` の完了の行（プレーンモードでは ``Aero table: CFD`` の行）の ``unconverged`` に出て、名前は ``cfd_report.json`` の ``unconverged_cases`` にある。
 そのケースの ``cfd_cases.csv`` の ``rans_verdict``、``residual_drop``、``convergence``、``worst_equation`` を読む。
 警告は判定ごとに違う。停滞したケースは実行の最後の ``warning[IY-F508]`` に並ぶ。振動と受け入れ（未収束）のケースは、そのケースを解いたときの行（``warning[IY-F521]``、``warning[IY-F529]``）にだけ出て、前の実行の結果を再利用したケースには出ない。``warning[IY-F528]`` は分類が収束していないケースだけを並べる（:ref:`sec-cfd-int-rans-accept`）。

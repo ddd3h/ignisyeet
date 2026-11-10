@@ -20,6 +20,9 @@ doc/data/validation/basic_finner/mesh_check.csv (Basic Finner, SU2 Euler, M = 2.
     level, base_treatment, wall_size_mm, fin_size_mm, cells, mach, alpha_deg, status,
     cn, ca_pressure, xcp_cal, wall_seconds
 
+The flat-plate table is read from its copy under inputs/ as it was at commit INPUTS_REV (below; the product's table
+moved on after it); the path above stays the label.
+
 RANS sample rocket
 ------------------
 Convergence is a property of a solve, but a grid level carries one verdict. A
@@ -114,6 +117,7 @@ product's validation data moved on after it."""
 INPUTS_DIR = pathlib.Path(__file__).resolve().parents[1] / "inputs"
 INPUTS = {
     "doc/data/cfd/rans_vs_euler.csv": "cfd/rans_vs_euler.csv",
+    "doc/data/cfd/rans_flatplate.csv": "cfd/rans_flatplate.csv",
     "doc/data/validation/basic_finner/cfd_rans.csv": "basic_finner/cfd_rans.csv",
     "doc/data/validation/basic_finner/cfd_euler.csv": "basic_finner/cfd_euler.csv",
     "doc/data/validation/basic_finner/summary_vs_measured.csv": "basic_finner/summary_vs_measured.csv",
@@ -502,7 +506,8 @@ def _header() -> list[str]:
         "Source files and the last commit that changed each:",
     ]
     for rel in (RANS_CSV, "doc/data/cfd/rans_mesh_study.json", FLATPLATE_CSV, FINNER_CSV):
-        lines.append(f"  {rel} @ {_last_commit(rel)}")
+        # the flat-plate table is read from its copy as of INPUTS_REV, so the commit named is the last one up to it
+        lines.append(f"  {rel} @ {_last_commit(rel, INPUTS_REV if rel == FLATPLATE_CSV else None)}")
     lines += [
         "Celik et al. (2008) with Fs = 1.25; the flat plate uses the NASA tutorial's constant-ratio form (r = 2).",
         "Every family is gated by nasa_vv.family first. A refused family has no numbers, only the refusal in note.",
@@ -530,7 +535,7 @@ def main(out: pathlib.Path | str | None = None) -> pathlib.Path:
     out = pathlib.Path(out) if out is not None else RESULTS
     rows = (
         rans_results(read_rans_mesh_study(ROOT / RANS_CSV))
-        + flatplate_results(read_flatplate(ROOT / FLATPLATE_CSV))
+        + flatplate_results(read_flatplate(frozen_input(FLATPLATE_CSV)))
         + basic_finner_results(read_basic_finner_mesh_check(ROOT / FINNER_CSV))
     )
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -9,11 +9,11 @@ import numpy as np
 import pytest
 
 from nasa_vv.cases import turbulence_models as tm
+from nasa_vv.cases.existing_data import frozen_input
 from nasa_vv.gci import constant_ratio
 from nasa_vv.su2cfg import GOLDEN_RANS, rans_gas_model
 
 DATA = pathlib.Path(__file__).parent / "data"
-ROOT = pathlib.Path(__file__).resolve().parents[4]
 
 
 def active(text):
@@ -30,7 +30,7 @@ def test_the_node_counts_are_those_of_the_tmr_family_and_the_cells_those_of_the_
         X, Y, k = tm.grid(lv)
         assert X.shape == (tm.BASE_CELLS_Y * 2 ** lv + 1, tm.BASE_CELLS_X * 2 ** lv + 1)
         assert (X.shape[0] - 1) * (X.shape[1] - 1) == tm.cells(lv)
-    rows = [r for r in csv.DictReader(l for l in (ROOT / "doc/data/cfd/rans_flatplate.csv").read_text().splitlines()
+    rows = [r for r in csv.DictReader(l for l in frozen_input("doc/data/cfd/rans_flatplate.csv").read_text().splitlines()
                                       if not l.startswith("#")) if float(r["mach"]) == 0.2]
     assert sorted(int(r["cells"]) for r in rows) == [tm.cells(lv) for lv in tm.LEVELS]
     assert {r["grid"] for r in rows} == {tm.level_name(lv) for lv in tm.LEVELS}

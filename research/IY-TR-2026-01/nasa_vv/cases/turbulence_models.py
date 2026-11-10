@@ -22,7 +22,8 @@ are built with nasa_vv.mesh: the same extent (-1/3 <= x <= 2, 0 <= y <= 1, the p
 (69x49, 137x97, 273x193) and the same boundary conditions, exactly nested (every coarse node is a fine node, the cell count
 doubles in each direction, so r = 2 and the constant-ratio form of the GCI applies). The point distribution is not the TMR's;
 the wall spacing is chosen to give y+ of the order of 1 on the coarse grid, as the TMR family does. The doc/data SA values
-are therefore a cross-check that differs from the SA run here in the grid as well as in the numerics.
+are therefore a cross-check that differs from the SA run here in the grid as well as in the numerics. They are read from the
+copy of the table under inputs/ as it was at commit 5408664 (existing_data.INPUTS_REV; the product's table moved on after it).
 
 Boundaries, as in doc/scripts/rans_flatplate.py: the plate (x >= 0) is a no-slip adiabatic wall, x < 0 on y = 0 is a symmetry
 plane, inflow, top and outflow are the characteristic farfield (MARKER_FAR). The farfield on the outflow boundary at the end
@@ -57,7 +58,7 @@ from ..family import GridFamily, GridLevel
 from ..mesh import body_fitted_grid, refine, structured_quad_su2
 from ..su2cfg import (GOLDEN_RANS, GOLDEN_RANS_STARTUP, SST_KEYS, rans_gas_model, rans_stage_config,
                       rans_wall_heat_flux)
-from .existing_data import FLATPLATE_CSV, ROOT, FamilyData, _flatplate_compute, _g, _last_commit, _num, _read_table, _rows
+from .existing_data import FLATPLATE_CSV, FamilyData, _flatplate_compute, _g, _last_commit, _num, _read_table, _rows, frozen_input
 
 RESULTS = pathlib.Path(__file__).resolve().parents[1] / "results"
 DEFAULT_WORK = pathlib.Path.home() / ".cache" / "nasa_vv_t20_plate"
@@ -504,9 +505,10 @@ def build_rows(runs: dict[str, list[Run]], reference: dict[str, dict[str, float]
     return out
 
 
-def read_reference(root: pathlib.Path = ROOT) -> dict[str, dict[str, float]]:
-    """The doc/data SA numbers of M = 0.2 by grid name: cf_x097, cd_plate and the TMR value."""
-    rows = _read_table(root / FLATPLATE_CSV, ("mach", "grid", "cf_x097", "cd_plate", "tmr_sa_cf"))
+def read_reference() -> dict[str, dict[str, float]]:
+    """The doc/data SA numbers of M = 0.2 by grid name: cf_x097, cd_plate and the TMR value, from the copy of the table
+    under inputs/ as it was at existing_data.INPUTS_REV."""
+    rows = _read_table(frozen_input(FLATPLATE_CSV), ("mach", "grid", "cf_x097", "cd_plate", "tmr_sa_cf"))
     return {r["grid"]: {"cf_x097": _num(r, "cf_x097"), "cd_plate": _num(r, "cd_plate"), "tmr_sa_cf": _num(r, "tmr_sa_cf")}
             for r in rows if abs(float(r["mach"]) - MACH) < 1e-9}
 

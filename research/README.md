@@ -75,11 +75,11 @@ that read CFD output take `--work <directory>`.
 when it is given the layer 0 runs to compare with:
 `python -m nasa_vv.cases.massflux --reference ~/.cache/nasa_vv_layer0`.
 
-The product's Basic Finner tables that the report rests on (`summary_vs_measured.csv`, `cfd_rans.csv`,
-`cfd_euler.csv`, `mesh_check.csv` of `../doc/data/validation/basic_finner/` and `../doc/data/cfd/rans_vs_euler.csv`)
-are read from their copies in `IY-TR-2026-01/nasa_vv/inputs/`: the inputs of the report as they were at its release
-(commit 5408664), not the current validation data of the product, which moved on after it. The results keep the
-`doc/data` paths as labels.
+The product's tables that the report rests on (the Basic Finner tables `summary_vs_measured.csv`, `cfd_rans.csv`,
+`cfd_euler.csv`, `mesh_check.csv` of `../doc/data/validation/basic_finner/`, and `rans_vs_euler.csv`,
+`rans_flatplate.csv`, `asymmetry_study.csv` and `sample_euler_cases.csv` of `../doc/data/cfd/`) are read from their
+copies in `IY-TR-2026-01/nasa_vv/inputs/`: the inputs of the report as they were at its release (commit 5408664), not
+the current data of the product, which moved on after it. The results keep the `doc/data` paths as labels.
 
 ### Build and run
 

@@ -895,9 +895,11 @@ pub fn classify(h: &History, rows_judged: usize, run: &Run, c: &Criteria) -> Cla
         let falling_set: Vec<usize> = if dropped { (0..primary.len()).filter(|&i| primary[i]).collect() } else { lagging };
         falling = falling_set.iter().map(|&i| &out.equations[i]).find(|e| e.progress.is_some_and(|p| p > c.falling)).cloned();
         // The horizon of the extrapolation of a coefficient trend: the time constant of the slowest equation of the falling
-        // set that is still falling; once none falls, the coefficients have little left to converge with and the trend is
-        // followed for a few windows at most (less when the density and turbulence residuals still decay faster). The
-        // iteration limit of the run plays no part.
+        // set that is still falling. Once none falls any more, the trend is followed for at most `c.horizon_windows` windows
+        // (two by default), less when the density and turbulence residuals still decay with a shorter time constant. The
+        // iteration limit of the run plays no part, so the verdict on a history does not depend on it. A coefficient that
+        // keeps drifting after the residuals stopped falling, with a time constant much longer than the window, is not
+        // covered (see the module comment).
         let rates = falling_set.iter().filter_map(|&i| falling_rate(eq_slopes[i], out.equations[i].progress.unwrap_or(f64::NAN), w, c.falling));
         let decay = eq_slopes.iter().zip(&primary).filter(|(_, p)| **p).map(|(s, _)| -s);
         let horizon = trend_horizon(rates, decay, w, c.horizon_windows);

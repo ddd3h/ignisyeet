@@ -19,7 +19,8 @@ that is oscillatory or that does not converge under refinement has no number; ``
 No CFD is run. Everything is read from committed CSVs and from the Task 14 work directory
 ($HOME/.cache/nasa_vv_sample, one sub-directory per level). Collecting is deterministic: the same
 inputs give a byte-identical file. Every path is resolved from this file, not from the working
-directory.
+directory. The flat-plate table is read from its copy under inputs/ as it was at commit 5408664
+(existing_data.INPUTS_REV; the product's table moved on after it); doc/data/cfd/rans_flatplate.csv stays its label.
 """
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ import re
 from dataclasses import dataclass
 
 from . import sample_euler as se
-from .existing_data import ROOT, _last_commit, _num, _read_table
+from .existing_data import INPUTS_REV, ROOT, _last_commit, _num, _read_table, frozen_input
 
 RESULTS = pathlib.Path(__file__).resolve().parents[1] / "results"
 OUT_CSV = RESULTS / "iterative.csv"
@@ -463,7 +464,7 @@ def _header(rows, depth_cells, fine) -> list[str]:
     lines = [
         "Iterative error against the grid uncertainty (spec section 6.2). No CFD was run for this file: every number is read from the committed files below or from the Task 14 work directory.",
         "Source files and the last commit that changed each:",
-        *[f"  {s} @ {_last_commit(s)}" for s in srcs],
+        *[f"  {s} @ {_last_commit(s, INPUTS_REV if s == FLATPLATE_CSV else None)}" for s in srcs],
         "  Task 14 work directory $HOME/.cache/nasa_vv_sample/<level>/out/cfd/<case>/history.csv (levels coarse, medium, fine; medium_nomirror is not a family member and has no row); its judged rows and history_gap_* are those of sample_euler_levels.csv, and a history whose judged row does not match the recorded value is refused.",
         "iterative_error_pct = 100 |value_at_stop - value_converged| / |value_converged|; ratio = iterative_error_pct / gci_fine_pct. gci_fine_pct is in percent of the fine-grid value, as in the GCI files.",
         "A GCI is paired with an iterative error only for the same body, condition and quantity. grid_match says whether the grid is the same and quantity_match whether the quantity is ('same' or 'different (<which>)'): where either differs, the ratio is indicative only and the judgement below keeps those rows apart from the matched ones.",
@@ -491,7 +492,7 @@ def collect(work, gci_existing=None, gci_sample=None, levels_csv=None) -> list[d
     rows = (depth_rows(ROOT / DEPTH_CSV, sample, fine, f"{DEPTH_CSV} @ {_last_commit(DEPTH_CSV)}; GCI results/gci_sample_euler.csv @ {_last_commit(REL(GCI_SAMPLE))}")
             + fields_rows(ROOT / FIELDS_DIR, ROOT / PROVENANCE_JSON, sample, fine,
                           f"{FIELDS_DIR}/history_*.csv @ {_last_commit(FIELDS_DIR)}; GCI results/gci_sample_euler.csv @ {_last_commit(REL(GCI_SAMPLE))}")
-            + flatplate_rows(ROOT / FLATPLATE_CSV, existing, f"{FLATPLATE_CSV} @ {_last_commit(FLATPLATE_CSV)}; GCI results/gci_existing.csv @ {_last_commit(REL(GCI_EXISTING))}")
+            + flatplate_rows(frozen_input(FLATPLATE_CSV), existing, f"{FLATPLATE_CSV} @ {_last_commit(FLATPLATE_CSV, INPUTS_REV)}; GCI results/gci_existing.csv @ {_last_commit(REL(GCI_EXISTING))}")
             + level_rows(levels, work, sample, f"$HOME/.cache/nasa_vv_sample history.csv, results/sample_euler_levels.csv @ {_last_commit(REL(LEVELS_CSV))}; GCI results/gci_sample_euler.csv @ {_last_commit(REL(GCI_SAMPLE))}"))
     return rows
 

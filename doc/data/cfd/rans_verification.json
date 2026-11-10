@@ -1,8 +1,8 @@
 {
  "description": "RANS (SA-neg) verification of the ignisyeet CFD mode; model-vs-model and model-vs-correlation comparisons (verification), no measured data",
- "date": "2026-10-07 (V8: 2026-11-09)",
+ "date": "2026-10-07 (V1, V2: 2026-11-10; V8: 2026-11-09)",
  "tools": "SU2 8.3.0, Open MPI 5.0.11, gmsh 4.15.2",
- "machine": "i7-12700 (20 threads, 30 GB), shared with other jobs (V8: the machine of its entry)",
+ "machine": "i7-12700 (20 threads, 30 GB), shared with other jobs (V1, V2: one AMD EPYC 7742 node, virgo02; V8: the machine of its entry)",
  "commits": "each data file header names its commit",
  "gates": {
   "V1_flat_plate_M0.2": {
@@ -17,7 +17,7 @@
     "273x193": 0.00272692
    },
    "pass": true,
-   "note": "cf rises for x > 1.5 because of the farfield outflow at the plate end; plate CD not compared",
+   "note": "cf rises for x > 1.5 because of the farfield outflow at the plate end; plate CD not compared; all three runs stopped 8 orders below the startup peak",
    "provenance": "rans_flatplate.csv, rans_flatplate_cf.csv (doc/scripts/rans_flatplate.py; SU2 settings of the CFD mode, header names the commit)"
   },
   "V2_flat_plate_M2_adiabatic": {
@@ -31,12 +31,12 @@
     "273x193": 0.00211314
    },
    "pass": true,
-   "note": "137x97 stopped at the 20000-iteration cap 5.8 orders below the startup peak (the others 8 orders)",
+   "note": "137x97 stopped after 20000 iterations, 5.8 orders below the startup peak (the other runs 8 orders)",
    "provenance": "rans_flatplate.csv"
   },
   "acceptance_rule_replay_flat_plate": {
    "quantity": "plate CD at the iteration an acceptance rule would stop vs the run to 8 orders",
-   "old_rule_percent": {
+   "flatness_only_percent": {
     "M0.2 69x49": 0.116789,
     "M0.2 137x97": 0.622387,
     "M0.2 273x193": 1.8943,
@@ -44,15 +44,15 @@
     "M2 137x97": 0.0815541,
     "M2 273x193": 0.661958
    },
-   "trend_rule_percent": {
+   "acceptance_percent": {
     "M0.2 69x49": 0.0581886,
     "M0.2 137x97": 0.162054,
-    "M0.2 273x193": 0.0720704,
+    "M0.2 273x193": 0.403072,
     "M2 69x49": 0.000205526,
     "M2 137x97": 0.0815541,
-    "M2 273x193": 0.28724
+    "M2 273x193": 0.590267
    },
-   "note": "old rule = 3/2 orders + flat window; trend rule = 73d22f8 (rans_replay.py); the shipped rule adds the worst-of-20-rows drop",
+   "note": "flatness only = 3/2 orders + flat window; acceptance = the RANS acceptance of crates/cfd replayed by rans_replay.py (flatness, the change still to come over the time constant of the slowest falling residual, stop on a stall); null: no stop before the end of the run",
    "provenance": "rans_flatplate.csv"
   },
   "V4_cone_M2_Cp": {

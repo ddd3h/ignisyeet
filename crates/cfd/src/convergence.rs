@@ -42,9 +42,12 @@
 //!   residual of the falling set (the lagging equations, or the density and turbulence residuals when none lags) is still
 //!   falling ([`crate::history::falling_rate`]: more than [`Criteria::falling`] orders between the window before the last and
 //!   the last), the horizon is the time constant of the slowest of those, `tau = 1 / (r ln 10)` with `r` its decay in orders
-//!   per iteration; once none falls any more the coefficients have nothing left to converge with, and the trend is followed
-//!   for at most [`Criteria::horizon_windows`] windows, less when the density and turbulence residuals still decay with a
-//!   shorter time constant ([`crate::history::trend_horizon`]). The iteration limit of the run plays no part. It is a conservative estimate of the distance of the reported value from the fully converged one and is
+//!   per iteration; once none falls any more the trend is followed for at most [`Criteria::horizon_windows`] windows, less
+//!   when the density and turbulence residuals still decay with a shorter time constant
+//!   ([`crate::history::trend_horizon`]). The iteration limit of the run plays no part, so that the verdict on a history
+//!   does not depend on it. A coefficient that keeps drifting after the residuals stopped falling, with a time constant much
+//!   longer than the window, is not covered: when its slope is not significant over the window, or the slope times the
+//!   horizon stays inside the tolerance, its distance from the value it settles at can exceed the estimate. The estimate is
 //!   reported in the units of the series and relative to its scale.
 //!
 //! # Decision

@@ -118,6 +118,8 @@ INPUTS_DIR = pathlib.Path(__file__).resolve().parents[1] / "inputs"
 INPUTS = {
     "doc/data/cfd/rans_vs_euler.csv": "cfd/rans_vs_euler.csv",
     "doc/data/cfd/rans_flatplate.csv": "cfd/rans_flatplate.csv",
+    "doc/data/cfd/asymmetry_study.csv": "cfd/asymmetry_study.csv",
+    "doc/data/cfd/sample_euler_cases.csv": "cfd/sample_euler_cases.csv",
     "doc/data/validation/basic_finner/cfd_rans.csv": "basic_finner/cfd_rans.csv",
     "doc/data/validation/basic_finner/cfd_euler.csv": "basic_finner/cfd_euler.csv",
     "doc/data/validation/basic_finner/summary_vs_measured.csv": "basic_finner/summary_vs_measured.csv",

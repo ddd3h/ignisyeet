@@ -3143,7 +3143,17 @@ exit 0
     /// sdiverge / sabort (the startup diverges unless conservative; sabort ends like SU2's own "Residual > 10^20"
     /// abort) | sdiverge2 (the startup always diverges) |
     /// diverge (the cold second-order stage diverges unless conservative) | diverge2 (always) | kill9 (SIGKILL in
-    /// the cold second-order stage).
+    /// the cold second-order stage) |
+    /// warmsa / warmsa2 (the SA residual of every warm second-order stage climbs from row 20, which the divergence rule of the
+    /// runner kills; warmsa cures it with `CFL_REDUCTION_TURB` in the input, warmsa2 does not) |
+    /// coldstall_sa / coldstall_sa2 / coldstall_sadiffer (as coldstall / coldstall_differ for the cold case, and the re-solve of alpha 0
+    /// is the warm stage whose SA residual climbs: coldstall_sa and coldstall_sadiffer cure it with `CFL_REDUCTION_TURB`, coldstall_sa2
+    /// does not; with coldstall_sadiffer the cured re-solve ends at CFx 0.31). The climb is 0.4 orders per row without that line and 0.5
+    /// with it, so that the reasons of two kills differ.
+    ///
+    /// Every start is recorded in `calls` ("mach aoa conv solution"), `stages` ("mach aoa conv cons=0|1", with " at=1" when the
+    /// second-order stage with the normal CFL limit sets `CFL_REDUCTION_TURB`: the warm retry; `cons=1` is the CFL limit 20) and `cfgs`
+    /// (a "== mach aoa conv solution" line, then the input).
     const MOCK_RANS: &str = r#"#!/bin/sh
 cfg=$1
 rf=$(grep '^RESTART_FILENAME' $cfg | cut -d' ' -f2)
@@ -3160,9 +3170,14 @@ aoa=$(grep '^AOA' $cfg | cut -d' ' -f2)
 sol=$(grep '^SOLUTION_FILENAME' $cfg | cut -d' ' -f2)
 conv=$(grep '^CONV_FILENAME' $cfg | cut -d' ' -f2)
 echo "$mach $aoa $conv ${sol:-none}" >> "$(dirname "$0")/calls"
+{ echo "== $mach $aoa $conv ${sol:-none}"; cat $cfg; } >> "$(dirname "$0")/cfgs"
 case "$sol" in ../*) warm=1;; *) warm=0;; esac
 cons=0; grep -q '^CFL_ADAPT_PARAM=.*, 20.0 )' $cfg && cons=1
-echo "$mach $aoa $conv cons=$cons" >> "$(dirname "$0")/stages"
+# the warm retry: a second-order stage with the normal CFL limit that sets the CFL of the SA equation (the startup stage and the
+# conservative stage set it as well)
+at=0; [ "$conv" = history ] && [ $cons = 0 ] && grep -q '^CFL_REDUCTION_TURB' $cfg && at=1
+atmark=""; [ $at = 1 ] && atmark=" at=1"
+echo "$mach $aoa $conv cons=$cons$atmark" >> "$(dirname "$0")/stages"
 [ "$mode" = kill9 ] && [ "$conv" = history ] && [ $warm = 0 ] && kill -9 $$
 if [ "$conv" = history ] && [ $warm = 1 ]; then
   [ "$mode" = warmfail ] && { echo "Error: warm boom" >&2; exit 1; }
@@ -3173,7 +3188,19 @@ case "$mode" in markers*) mk=1;; *) mk=0;; esac
 # start of alpha 0 (the re-solve from its neighbour) starts high (+1) and ends at the same floor, with CFx 0.31 in coldstall_differ;
 # coldspike: the cold final stage ends at a floor 3.2 orders below that peak with a spike to 2.9 orders every 5th row from row 15
 # (the median drop clears 3 orders, the largest residual of the last 20 rows does not)
-cs=0; case "$mode" in coldstall|coldstall_differ|coldspike) cs=1;; esac
+cs=0; case "$mode" in coldstall|coldstall_differ|coldspike|coldstall_sa|coldstall_sa2|coldstall_sadiffer) cs=1;; esac
+# warmsa / warmsa2 (every warm stage) and coldstall_sa / coldstall_sa2 / coldstall_sadiffer (the re-solve of alpha 0): the SA residual
+# climbs from row 20 of a warm second-order stage. warmsa, coldstall_sa and coldstall_sadiffer cure it with the CFL of the SA equation
+# in the input; warmsa2 and coldstall_sa2 do not, and the climb of their stage that has that line is steeper, so that the two kills differ.
+sa=0
+if [ "$conv" = history ] && [ $warm = 1 ]; then
+  case "$mode" in
+    warmsa|warmsa2) sa=1;;
+    coldstall_sa|coldstall_sa2|coldstall_sadiffer) [ "$aoa" = 0.000000 ] && sa=1;;
+  esac
+  case "$mode" in warmsa|coldstall_sa|coldstall_sadiffer) [ $at = 1 ] && sa=0;; esac
+fi
+sarate=0.4; [ $at = 1 ] && sarate=0.5
 # The history appears at once when the run is complete (except the slow mode), so the runner's once-a-second poll
 # never judges a part of it: the outcome does not depend on the timing (as with a real run, whose early stop the
 # slow mode tests).
@@ -3212,6 +3239,11 @@ while [ $i -lt $nrows ]; do
   if [ "$conv" = history ] && [ $warm = 0 ] && [ $i -ge 20 ] && { [ "$mode" = diverge2 ] || { [ "$mode" = diverge ] && [ $cons = 0 ]; }; }; then
     nu=$(echo "-9.0 + 0.5*($i - 20)" | bc -l)
   fi
+  # a warm second-order stage whose SA residual climbs (see $sa above): from its value at row 20, `sarate` orders per row
+  if [ $sa = 1 ] && [ $i -ge 20 ]; then
+    [ $i -eq 20 ] && nu20=$nu
+    nu=$(echo "$nu20 + $sarate*($i - 20)" | bc -l)
+  fi
   # Classified diverged, which the runner's own divergence rule (the density and SA residuals, the forces) does not see: the energy
   # residual falls to -6.5 at row 25 and climbs back to -0.9, far above the level it needs
   xv=""
@@ -3229,7 +3261,7 @@ while [ $i -lt $nrows ]; do
     fi
   fi
   fx=0.3; fz=$(echo "$aoa * 0.05" | bc -l); my=$(echo "0 - $aoa * 0.08" | bc -l)
-  [ "$mode" = coldstall_differ ] && [ $warm = 1 ] && [ "$aoa" = 0.000000 ] && fx=0.31
+  case "$mode" in coldstall_differ|coldstall_sadiffer) [ $warm = 1 ] && [ "$aoa" = 0.000000 ] && fx=0.31;; esac
   if [ "$conv" = history ] && { { [ "$mode" = cycle ] && [ $warm = 0 ]; } || [ "$mode" = cycle_div ] || [ "$mode$warm" = warmdiv1 ]; }; then par=$((i % 2)); fx=$(echo "0.3 + $par * 0.002" | bc -l); fi
   if [ $mk = 1 ]; then
     # wall 0.2 (drifting 1e-6 per row, 0.002 apart in the cycle), base 0.1 + 0.05 for the total
@@ -3909,6 +3941,293 @@ exec "$d/su2_mock_rans.sh" "$@"
         assert!(r.warnings.iter().any(|w| w.starts_with("[IY-F525]") && w.contains("classified diverged")), "{:?}", r.warnings);
         assert_eq!(e.calls().len(), 2 + 1 + 2, "{:?}", e.calls());
         assert_converged_means_classified(&out);
+    }
+
+    /// The input of every SU2 start of the RANS mock, in the order the runner made them: the header the mock wrote
+    /// ("mach aoa conv solution") and the lines of the input.
+    fn su2_inputs(e: &Env) -> Vec<(String, Vec<String>)> {
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        for l in std::fs::read_to_string(e.dir.join("cfgs")).unwrap_or_default().lines() {
+            match l.strip_prefix("== ") {
+                Some(head) => out.push((head.to_string(), Vec::new())),
+                None => out.last_mut().expect("the log starts with a header").1.push(l.to_string()),
+            }
+        }
+        out
+    }
+
+    /// The inputs of the SU2 starts whose header is `head`.
+    fn inputs_of<'a>(all: &'a [(String, Vec<String>)], head: &str) -> Vec<&'a Vec<String>> {
+        all.iter().filter(|(h, _)| h == head).map(|(_, lines)| lines).collect()
+    }
+
+    /// `lines` of an input with the line of the warm retry directly after the CFL limits.
+    fn with_the_sa_cfl_line(lines: &[String]) -> Vec<String> {
+        let at = lines.iter().position(|l| l.starts_with("CFL_ADAPT_PARAM=")).expect("the input has CFL_ADAPT_PARAM");
+        let mut v = lines.to_vec();
+        v.insert(at + 1, "CFL_REDUCTION_TURB= 0.2".into());
+        v
+    }
+
+    /// Every SU2 start of the RANS mock: "mach aoa conv cons=0|1", with " at=1" for the second-order stage with the normal CFL limit
+    /// that sets the CFL of the SA equation.
+    fn su2_stages(e: &Env) -> Vec<String> {
+        std::fs::read_to_string(e.dir.join("stages")).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+
+    /// The text of the warning of a warm start that diverged and was run again, with the reason the mock's kill gives.
+    fn warm_retry_warning(reason: &str) -> String {
+        format!("[IY-F551] the warm start diverged ({reason}); solved again from the same restart with the CFL of the SA equation at 0.2 of the flow CFL")
+    }
+
+    /// The position of the first warning that starts with `prefix`.
+    fn warning_index(warnings: &[String], prefix: &str) -> Option<usize> {
+        warnings.iter().position(|w| w.starts_with(prefix))
+    }
+
+    /// The warm start of alpha 4 has the SA residual climb until the divergence rule kills it (`warmsa`; it does not climb when the
+    /// input has the CFL of the SA equation at 0.2 of the flow CFL). The case is run once more from the same restart with that line
+    /// and nothing else changed, converges, and is not solved from the freestream.
+    #[test]
+    fn a_warm_start_killed_by_a_rise_of_the_sa_residual_is_run_again_from_the_same_restart_with_the_sa_cfl_reduced() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut e = env_rans("rans_warmsa", "warmsa");
+        e.opt.machs = vec![0.5];
+        e.opt.alphas_deg = vec![0.0, 4.0];
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let r = out[1].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[1].error));
+        assert!(r.converged && r.convergence.status == Status::Converged && out[1].warm, "{r:?}");
+        assert_converged_means_classified(&out);
+        // The warning names the reason of the first kill; the freestream is not used.
+        assert_eq!(r.warnings, [warm_retry_warning("the SA residual rose 6.8 orders above its minimum (-8.50 -> -1.70)")]);
+        assert_eq!(done(&e, &out[1])["warnings"][0], r.warnings[0].as_str());
+        // alpha 0 cold (startup and second-order stage), alpha 4 twice from the restart of alpha 0, no startup of alpha 4.
+        let restart = "../m0.500_a00.00/restart.dat";
+        assert_eq!(
+            e.calls(),
+            [
+                "0.500000 0.000000 history_startup none".to_string(),
+                "0.500000 0.000000 history restart_startup.dat".to_string(),
+                format!("0.500000 4.000000 history {restart}"),
+                format!("0.500000 4.000000 history {restart}"),
+            ]
+        );
+        let stages: Vec<String> = su2_stages(&e).into_iter().filter(|s| s.starts_with("0.500000 4.000000")).collect();
+        assert_eq!(stages, ["0.500000 4.000000 history cons=0", "0.500000 4.000000 history cons=0 at=1"]);
+        // The input of the retry is the input of the first attempt and the CFL of the SA equation after the CFL limits: the same
+        // restart, the same flux, limiter and CFL limit.
+        let all = su2_inputs(&e);
+        let both = inputs_of(&all, &format!("0.500000 4.000000 history {restart}"));
+        assert_eq!(both.len(), 2);
+        assert!(!both[0].iter().any(|l| l.starts_with("CFL_REDUCTION_TURB=")));
+        assert_eq!(*both[1], with_the_sa_cfl_line(both[0]));
+        assert!(both[1].iter().any(|l| l == &format!("SOLUTION_FILENAME= {restart}")));
+        assert!(both[1].windows(2).any(|w| w[0] == "CFL_ADAPT_PARAM= ( 0.5, 1.2, 1.000, 200.0 )" && w[1] == "CFL_REDUCTION_TURB= 0.2"));
+    }
+
+    /// The retry is killed as well (`warmsa2`): the case goes on as it did before the retry existed, from the freestream, with the
+    /// reasons of both kills in the warnings, and the warm start is not run a third time.
+    #[test]
+    fn a_warm_start_whose_retry_with_the_sa_cfl_reduced_is_killed_too_is_solved_from_the_freestream() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut e = env_rans("rans_warmsa2", "warmsa2");
+        e.opt.machs = vec![0.5];
+        e.opt.alphas_deg = vec![0.0, 4.0];
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let r = out[1].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[1].error));
+        assert!(r.converged && r.convergence.status == Status::Converged && !out[1].warm, "{r:?}");
+        // IY-F551 with the first reason, then IY-F525 with the second (the retry climbs by 8.5 orders, the first attempt by 6.8).
+        assert_eq!(
+            r.warnings,
+            [
+                warm_retry_warning("the SA residual rose 6.8 orders above its minimum (-8.50 -> -1.70)"),
+                "[IY-F525] the warm start failed (diverged: the SA residual rose 8.5 orders above its minimum (-8.50 -> 0.00)); solved again from the freestream"
+                    .to_string(),
+            ]
+        );
+        // Two warm starts of alpha 4 (the first attempt and one retry), then the startup and the second-order stage from the freestream.
+        let restart = "../m0.500_a00.00/restart.dat";
+        let calls = e.calls();
+        assert_eq!(calls.iter().filter(|c| c.starts_with("0.500000 4.000000") && c.ends_with(restart)).count(), 2, "{calls:?}");
+        assert_eq!(
+            calls[2..],
+            [
+                format!("0.500000 4.000000 history {restart}"),
+                format!("0.500000 4.000000 history {restart}"),
+                "0.500000 4.000000 history_startup none".to_string(),
+                "0.500000 4.000000 history restart_startup.dat".to_string(),
+            ]
+        );
+        // Only the retry has the line; the second-order stage from the freestream does not.
+        let stages: Vec<String> = su2_stages(&e).into_iter().filter(|s| s.starts_with("0.500000 4.000000")).collect();
+        assert_eq!(
+            stages,
+            [
+                "0.500000 4.000000 history cons=0",
+                "0.500000 4.000000 history cons=0 at=1",
+                "0.500000 4.000000 history_startup cons=0",
+                "0.500000 4.000000 history cons=0"
+            ]
+        );
+    }
+
+    /// The re-solve of a cold stall is killed (`coldstall_sa`), the retry with the CFL of the SA equation at 0.2 of the flow CFL
+    /// from the same restart converges and agrees: it is the result of the case (IY-F535) and says it was run again.
+    #[test]
+    fn a_re_solve_killed_by_a_rise_of_the_sa_residual_is_run_again_with_the_sa_cfl_reduced_and_becomes_the_result() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let e = env_cold("cold_resolve_sa", "coldstall_sa");
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
+        assert!(r.converged && r.convergence.status == Status::Converged && out[0].warm && !r.stalled, "{r:?}");
+        assert_converged_means_classified(&out);
+        assert_eq!(r.warnings.len(), 2, "{:?}", r.warnings);
+        assert_eq!(r.warnings[0], warm_retry_warning("the SA residual rose 6.8 orders above its minimum (-5.00 -> 1.80)"));
+        assert!(
+            r.warnings[1].starts_with("[IY-F535] the cold start stalled 2.4 orders below the peak of its startup")
+                && r.warnings[1].contains("solved again from the converged case m0.500_a04.00: converged;"),
+            "{:?}",
+            r.warnings
+        );
+        assert_eq!(done(&e, &out[0])["warnings"].as_array().unwrap().len(), 2);
+        // alpha 0 cold, alpha 4 from it, then the re-solve of alpha 0 from alpha 4 twice.
+        let restart = "../m0.500_a04.00/restart.dat";
+        let calls = e.calls();
+        assert_eq!(calls.len(), 5, "{calls:?}");
+        assert_eq!(calls[3..], [format!("0.500000 0.000000 history {restart}"), format!("0.500000 0.000000 history {restart}")]);
+        let stages: Vec<String> = su2_stages(&e).into_iter().filter(|s| s.starts_with("0.500000 0.000000")).collect();
+        assert_eq!(
+            stages,
+            [
+                "0.500000 0.000000 history_startup cons=0",
+                "0.500000 0.000000 history cons=0",
+                "0.500000 0.000000 history cons=0",
+                "0.500000 0.000000 history cons=0 at=1"
+            ]
+        );
+        let all = su2_inputs(&e);
+        let both = inputs_of(&all, &format!("0.500000 0.000000 history {restart}"));
+        assert_eq!(both.len(), 2);
+        assert_eq!(*both[1], with_the_sa_cfl_line(both[0]));
+        // The cold run is kept under its own names, as after any re-check.
+        let dir = out[0].spec.dir(&e.dir.join("work"));
+        assert!(dir.join("done_cold.json").exists() && !dir.join("done_warm.json").exists());
+    }
+
+    /// The re-solve and its retry are both killed (`coldstall_sa2`): the cold result is kept, IY-F536 names the second kill, and the
+    /// record says that the re-solve was run again. The re-solve is not run a third time.
+    #[test]
+    fn a_re_solve_whose_retry_with_the_sa_cfl_reduced_is_killed_too_leaves_the_cold_result_and_says_both() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let e = env_cold("cold_resolve_sa2", "coldstall_sa2");
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
+        assert!(!r.converged && r.stalled && !out[0].warm, "{r:?}");
+        let (f520, f551, f536) = (warning_index(&r.warnings, "[IY-F520]"), warning_index(&r.warnings, "[IY-F551]"), warning_index(&r.warnings, "[IY-F536]"));
+        assert!(f520 < f551 && f551 < f536 && f520.is_some(), "{:?}", r.warnings);
+        assert_eq!(r.warnings.len(), 3, "{:?}", r.warnings);
+        assert_eq!(r.warnings[1], warm_retry_warning("the SA residual rose 6.8 orders above its minimum (-5.00 -> 1.80)"));
+        assert_eq!(
+            r.warnings[2],
+            "[IY-F536] the cold start stalled 2.4 orders below the peak of its startup (a converged case needs 3); solved again from the converged case \
+             m0.500_a04.00: the re-solve failed: diverged: the SA residual rose 8.5 orders above its minimum (-5.00 -> 3.50); the cold result is kept"
+        );
+        assert_eq!(done(&e, &out[0])["warnings"].as_array().unwrap().len(), 3);
+        // The re-solve was started twice: no more.
+        let restart = "../m0.500_a04.00/restart.dat";
+        let calls = e.calls();
+        assert_eq!(calls.len(), 6, "{calls:?}");
+        assert_eq!(calls.iter().filter(|c| c.starts_with("0.500000 0.000000") && c.ends_with(restart)).count(), 2, "{calls:?}");
+        // The files of the last attempt are kept for the record, the cold ones are back under their names.
+        let dir = out[0].spec.dir(&e.dir.join("work"));
+        for f in ["case_warm.cfg", "su2_warm.log", "history_warm.csv", "history.csv", "history_startup.csv"] {
+            assert!(dir.join(f).exists(), "{f}");
+        }
+        assert!(!dir.join("done_cold.json").exists());
+        let kept = std::fs::read_to_string(dir.join("case_warm.cfg")).unwrap();
+        assert!(kept.contains("CFL_REDUCTION_TURB= 0.2"), "{kept}");
+        assert!(!dir.join("restart.dat").exists());
+    }
+
+    /// The retry of the re-solve converges, but its coefficients differ from the cold result (`coldstall_sadiffer`): the cold result
+    /// is kept (IY-F536 with the differences) and the record says the re-solve was run again.
+    #[test]
+    fn a_retried_re_solve_whose_coefficients_differ_leaves_the_cold_result_and_says_it_was_run_again() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let e = env_cold("cold_resolve_sadiffer", "coldstall_sadiffer");
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
+        assert!(!r.converged && r.stalled && !out[0].warm, "{r:?}");
+        let (f520, f551, f536) = (warning_index(&r.warnings, "[IY-F520]"), warning_index(&r.warnings, "[IY-F551]"), warning_index(&r.warnings, "[IY-F536]"));
+        assert!(f520 < f551 && f551 < f536 && f520.is_some(), "{:?}", r.warnings);
+        assert_eq!(r.warnings.len(), 3, "{:?}", r.warnings);
+        assert_eq!(r.warnings[1], warm_retry_warning("the SA residual rose 6.8 orders above its minimum (-5.00 -> 1.80)"));
+        assert!(r.warnings[2].contains("the re-solve converged, but CA differs by 3.33 % of the force scale"), "{:?}", r.warnings);
+        assert_eq!(e.calls().len(), 6, "{:?}", e.calls());
+        // The converged retry is kept for the record.
+        let dir = out[0].spec.dir(&e.dir.join("work"));
+        assert!(dir.join("done_warm.json").exists() && !dir.join("done_cold.json").exists());
+        let warm: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("done_warm.json")).unwrap()).unwrap();
+        assert_eq!(warm["warnings"][0], warm_retry_warning("the SA residual rose 6.8 orders above its minimum (-5.00 -> 1.80)").as_str());
+    }
+
+    /// A cold second-order stage that diverges is repeated with the CFL limit capped at 20 and never with the CFL of the SA equation
+    /// of the warm retry alone: the only second-order stage with that line is the conservative one, which sets it itself.
+    #[test]
+    fn a_diverged_cold_second_order_stage_is_repeated_conservatively_and_never_with_the_sa_cfl_of_the_warm_retry() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        for mode in ["diverge", "diverge2"] {
+            let mut e = env_rans(&format!("rans_{mode}_no_warm_retry"), mode);
+            e.opt.machs = vec![0.5];
+            e.opt.alphas_deg = vec![0.0];
+            let out = run_all(&e.setup(), &|_| {}).unwrap();
+            if mode == "diverge" {
+                let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
+                assert!(r.converged && r.warnings.iter().any(|w| w.starts_with("[IY-F527]")), "{r:?}");
+                assert!(!r.warnings.iter().any(|w| w.contains("IY-F551")), "{:?}", r.warnings);
+            } else {
+                let msg = out[0].error.as_ref().expect("diverged twice");
+                assert!(msg.starts_with("[IY-F118]") && !msg.contains("IY-F551"), "{msg}");
+            }
+            // The first attempt has neither the cap of 20 nor the line; the repeat has both, the line once.
+            assert_eq!(
+                su2_stages(&e),
+                ["0.500000 0.000000 history_startup cons=0", "0.500000 0.000000 history cons=0", "0.500000 0.000000 history cons=1"],
+                "{mode}"
+            );
+            for (head, lines) in su2_inputs(&e).iter().filter(|(h, _)| h.starts_with("0.500000 0.000000 history ")) {
+                let capped = lines.iter().any(|l| l == "CFL_ADAPT_PARAM= ( 0.5, 1.2, 1.000, 20.0 )");
+                let turb: Vec<&String> = lines.iter().filter(|l| l.starts_with("CFL_REDUCTION_TURB=")).collect();
+                assert_eq!(turb.len(), usize::from(capped), "{mode} {head}: {turb:?}");
+                assert!(turb.iter().all(|l| *l == "CFL_REDUCTION_TURB= 0.2"));
+            }
+        }
+    }
+
+    /// The other two causes of the fall back to the freestream, an exit of SU2 (`warmfail`) and a history that is classified
+    /// diverged without the divergence rule killing it (`warmdiv`), are not run again with the CFL of the SA equation reduced.
+    #[test]
+    fn a_warm_start_that_fails_by_another_cause_is_solved_from_the_freestream_without_the_retry_of_the_sa_cfl() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        for (mode, why, calls) in [("warmfail", "SU2 exited with", 2 * 2 + 4 * 3), ("warmdiv", "classified diverged", 2 + 1 + 2)] {
+            let mut e = env_rans(&format!("rans_{mode}_no_warm_retry"), mode);
+            if mode == "warmdiv" {
+                e.opt.machs = vec![0.5];
+                e.opt.alphas_deg = vec![0.0, 4.0];
+            }
+            let out = run_all(&e.setup(), &|_| {}).unwrap();
+            assert_eq!(e.calls().len(), calls, "{mode}: {:?}", e.calls());
+            let warm_cases: Vec<&CaseOutcome> = out.iter().filter(|o| o.spec.alpha_deg > 0.0).collect();
+            assert!(!warm_cases.is_empty());
+            for o in warm_cases {
+                let r = o.result.as_ref().unwrap_or_else(|| panic!("{mode}: {:?}", o.error));
+                assert!(r.converged && !o.warm, "{mode}: {r:?}");
+                let f525 = r.warnings.iter().filter(|w| w.starts_with("[IY-F525] the warm start failed (") && w.contains(why)).count();
+                assert_eq!(f525, 1, "{mode}: {:?}", r.warnings);
+                assert!(!r.warnings.iter().any(|w| w.contains("IY-F551")), "{mode}: {:?}", r.warnings);
+            }
+            assert!(!su2_stages(&e).iter().any(|s| s.contains(" at=1")), "{mode}: {:?}", su2_stages(&e));
+        }
     }
 
     /// A RANS case on which the density stalls from the first row the stall verdict is asked on, with an energy residual that

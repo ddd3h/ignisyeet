@@ -237,11 +237,11 @@ def collect(a):
                 rr = ref.get("rho", max(x[hs.index("rms[Rho]")] for x in ds))
                 rn = ref.get("nu", max(x[hs.index("rms[nu]")] for x in ds))
                 h, data = history(os.path.join(cdir, "history.csv"))
-                old, new = rans_replay.stops(h, data, rr, rn, a.length_ratio, window=a.window, min_iter=a.min_iter)
+                new, _ = rans_replay.stops(h, data, rr, rn, a.length_ratio, window=a.window, min_iter=a.min_iter)
                 last = data[-1]
                 cz, cw, my = h.index("CFz"), h.index("CFx(wall)"), h.index("CMy")
                 xcp = lambda row: -row[my] / row[cz] * a.ref_length if abs(row[cz]) > 1e-3 else float("nan")
-                for tag, it in (("old", old), ("new", new)):
+                for tag, it in (("new", new),):
                     stop[f"{tag}_rule_stop_iter"] = it
                     if it:
                         row = data[it - 1]

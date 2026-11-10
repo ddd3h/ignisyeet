@@ -315,13 +315,14 @@ def collect(args):
         last = data[-1]
         rho = last[head.index("rms[Rho]")]
         nu = last[head.index("rms[nu]")]
-        _, sdata = read_history(os.path.join(d, "history_startup.csv"))
-        hs, _ = read_history(os.path.join(d, "history_startup.csv"))
-        nu_peak = max(r[hs.index("rms[nu]")] for r in sdata[1:])
-        stop_it, stop_dcd = pipeline_stop(head, data, meta["rho_peak"], nu_peak)
+        hs, sdata = read_history(os.path.join(d, "history_startup.csv"))
+        # The reference of the residual drops: the peak of the startup stage over every row, iteration 0 included, as the
+        # product measures it (History::residual_peak, History::nu_peak).
+        rho_peak = max(r[hs.index("rms[Rho]")] for r in sdata)
+        nu_peak = max(r[hs.index("rms[nu]")] for r in sdata)
+        stop_it, stop_dcd = pipeline_stop(head, data, rho_peak, nu_peak)
         import rans_replay
-        hh = ["CMy" if x == "CMz" else x for x in head]  # 2-D: the pitching moment is CMz
-        _, new_it = rans_replay.stops(hh, data, meta["rho_peak"], nu_peak, 1.0)
+        new_it, _ = rans_replay.stops(head, data, rho_peak, nu_peak, 1.0)
         new_dcd = 100.0 * (data[new_it - 1][head.index("CD")] / data[-1][head.index("CD")] - 1.0) if new_it else None
         pts = surface_cf(d)
         cfx = interp(pts, X_PROBE)
@@ -341,7 +342,7 @@ def collect(args):
             "correlation_cf": corr, "err_vs_correlation_percent": 100 * (cfx / corr - 1),
             "cd_plate": last[head.index("CD")], "yplus_max": max(yp), "yplus_mean": sum(yp) / len(yp),
             "iterations_final": len(data), "iterations_startup": meta["startup_iters"],
-            "rho_drop_orders": meta["rho_peak"] - rho, "nu_drop_orders": nu_peak - nu,
+            "rho_drop_orders": rho_peak - rho, "nu_drop_orders": nu_peak - nu,
             "pipeline_stop_iter": stop_it, "cd_at_stop_vs_final_percent": stop_dcd,
             "trend_rule_stop_iter": new_it, "cd_at_trend_stop_vs_final_percent": new_dcd,
             "wall_s": meta["wall_s"], "ranks": meta["ranks"],
@@ -356,10 +357,10 @@ def collect(args):
            f"tmr_sa_cf = mean of CFL3D/FUN3D SA on 545x385 (TMR cf_convergence.dat). correlation_cf: M0.2 local "
            f"Karman-Schoenherr ({ks_local(RE_PER_M * X_PROBE):.6e}), M2 van Driest II (Hopkins-Inouye, r = {RECOVERY}, "
            f"Fc = {vdp['Fc']:.4f}, F_Rx = {vdp['F_Rx']:.4f}) = {vd:.6e}; White 0.455/ln^2(0.06 Re_x) = "
-           f"{white_local(RE_PER_M * X_PROBE):.6e}. rho/nu drop: orders below the startup-stage peak. wall_s: startup + "
+           f"{white_local(RE_PER_M * X_PROBE):.6e}. rho/nu drop: orders below the peak of the startup stage (every row, iteration 0 included). wall_s: startup + "
            f"final stage. cd_plate: SU2 CD of the wall (0 <= x <= 2, REF_AREA 2); the characteristic farfield on the outflow "
            f"boundary at the plate end raises cf for x > 1.5 (273x193 at M 0.2: +1.4 % at x = 1.5, +6 % at 1.9 vs CFL3D), so "
-           f"cd_plate is not compared with the TMR drag. pipeline_stop_iter: final-stage iteration at which the ignisyeet RANS acceptance (rho 3, nu 2 orders, CD flat over 200 rows, at least 400 rows) would have stopped, cd_at_stop_vs_final_percent: plate CD there vs the last iteration; trend_rule_*: the same for the acceptance with the trend-extrapolation check (rans_replay.py, release/v0.4.0 73d22f8). peak_rss_per_rank_mb: largest MPI rank (/usr/bin/time of mpirun = largest child). "
+           f"cd_plate is not compared with the TMR drag. pipeline_stop_iter: final-stage iteration at which the flatness check alone (rho 3, nu 2 orders below the startup peaks, CD flat over 200 rows, at least 400 rows) would stop the case, cd_at_stop_vs_final_percent: plate CD there vs the last iteration; trend_rule_*: the same for the RANS acceptance of crates/cfd (rans_replay.py): the flatness check and the change still to come of the CD trend, extrapolated over the time constant of the slowest residual that still falls (at most two windows once none falls), within the same tolerance; a stalled residual with flat and settled CD stops the case too. peak_rss_per_rank_mb: largest MPI rank (/usr/bin/time of mpirun = largest child). "
            f"{args.provenance}\n")
     with open(args.out, "w") as f:
         f.write(hdr)

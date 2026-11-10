@@ -78,8 +78,9 @@
 //!   centre of pressure 0.002 body lengths), and their change still to come, extrapolated from the trend over the
 //!   window over the time constant of the slowest of the density and SA residuals that still fall, or over two windows
 //!   once neither falls ([`History::rans_trend_settled`]), within the same tolerances. On the TMR
-//!   flat plate (69 x 49 to 273 x 193, M 0.2 and M 2) the drag at the stop is then within 0.3 % of the value 8 orders
-//!   down (flatness alone: up to 1.9 %), at the cost of up to 950 more iterations on the finest grid.
+//!   flat plate (69 x 49 to 273 x 193, M 0.2 and M 2) the drag at the stop is then within 0.6 % of the last iteration
+//!   of each run (flatness alone: up to 1.9 %), at the cost of up to 500 more iterations on the finest grid. The runs
+//!   went 8 orders down, the M 2 137 x 97 run only 5.8 orders in its 20000 iterations.
 //! * [`RansVerdict::Stalled`]: the median density residual of the last `stable_window` rows at least
 //!   [`RANS_STALL_RHO_DROP`] orders below the reference and no more than [`RANS_STALL_PROGRESS`] below the median of
 //!   the window before, with the coefficients flat and settled over both windows: accepted, `converged = false`,

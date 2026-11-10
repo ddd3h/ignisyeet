@@ -47,7 +47,9 @@
 //!   [`STARTUP_RESTART`]; history `history.csv`, restart `restart.dat`. A warm start runs this stage only, from the
 //!   neighbour's `restart.dat`. After a divergence the runner repeats it once from the startup result with the
 //!   conservative settings, which change the CFL limits and the CFL of the SA equation and nothing else: the flux, the
-//!   reconstruction and the limiter are the same in every attempt of a case.
+//!   reconstruction and the limiter are the same in every attempt of a case. A warm start that diverged is repeated once
+//!   from the same restart with the SA equation at [`RANS_WARM_RETRY_TURB_CFL`] of the flow CFL
+//!   ([`CaseFiles::reduced_turb_cfl`]; the CFL limits stay), which adds the line `CFL_REDUCTION_TURB` and nothing else.
 //!
 //! Both: Green-Gauss gradients with weighted-least-squares reconstruction gradients, first-order upwind SA,
 //! FGMRES + ILU(0) to a relative tolerance of 0.05 (25 iterations at most), the
@@ -150,6 +152,10 @@ pub const RANS_CONSERVATIVE_TURB_CFL: f64 = 0.2;
 /// on the 8 mm mesh grew from 1e-8 to 1e+15 within 80 iterations while the density residual kept falling; with the
 /// SA equation at 0.2 of the flow CFL the startup converged (density residual -8.1, SA -9.0 after 250 iterations).
 pub const RANS_STARTUP_TURB_CFL: f64 = 0.2;
+/// RANS warm start that diverged, repeated once from the same restart: `CFL_REDUCTION_TURB`, the CFL of the SA equation relative to the
+/// flow CFL. The CFL limit of the flow equations stays at [`RANS_CFL_MAX_FACTOR`] `cfl`: only the SA equation, whose residual climbs
+/// when a warm start diverges, is slowed down.
+pub const RANS_WARM_RETRY_TURB_CFL: f64 = 0.2;
 /// History file (without `.csv`) of the RANS startup stage.
 pub const STARTUP_HISTORY: &str = "history_startup";
 /// Restart file of the RANS startup stage (kept apart from `restart.dat`, so that a diverged second-order stage can
@@ -186,11 +192,16 @@ pub struct CaseFiles {
     /// RANS: the conservative settings of the retry after a divergence (CFL limit [`RANS_CONSERVATIVE_CFL_FACTOR`]
     /// `cfl`, turbulence CFL [`RANS_CONSERVATIVE_TURB_CFL`] of it).
     pub conservative: bool,
+    /// RANS second-order stage with the normal CFL limit: the repeat of a warm start that diverged, from the same restart, with the CFL
+    /// of the SA equation at [`RANS_WARM_RETRY_TURB_CFL`] of the flow CFL (`CFL_REDUCTION_TURB`, the line after `CFL_ADAPT_PARAM`) and
+    /// nothing else changed. Where that line is written already (the first-order startup, the conservative settings) and for Euler it
+    /// changes nothing.
+    pub reduced_turb_cfl: bool,
 }
 
 impl Default for CaseFiles {
     fn default() -> Self {
-        Self { mesh: "mesh.su2".into(), restart_from: None, stage: Stage::Final, conservative: false }
+        Self { mesh: "mesh.su2".into(), restart_from: None, stage: Stage::Final, conservative: false, reduced_turb_cfl: false }
     }
 }
 
@@ -232,6 +243,7 @@ pub fn su2_config_case(opt: &CfdOptions, spec: &CaseSpec, dims: &RefDims, atm: &
     let rans = opt.model == FlowModel::Rans;
     let startup = rans && files.stage == Stage::Startup;
     let conservative = rans && files.conservative;
+    let warm_retry = rans && files.reduced_turb_cfl;
     let area = if opt.symmetry { 0.5 * dims.area } else { dims.area };
     let mut c = Cfg::default();
     c.kv("SOLVER", if rans { "RANS" } else { "EULER" });
@@ -356,6 +368,8 @@ pub fn su2_config_case(opt: &CfdOptions, spec: &CaseSpec, dims: &RefDims, atm: &
         c.kv("CFL_REDUCTION_TURB", RANS_CONSERVATIVE_TURB_CFL);
     } else if startup {
         c.kv("CFL_REDUCTION_TURB", RANS_STARTUP_TURB_CFL);
+    } else if warm_retry {
+        c.kv("CFL_REDUCTION_TURB", RANS_WARM_RETRY_TURB_CFL);
     }
     let mg = opt.multigrid_levels();
     if mg > 0 {
@@ -882,6 +896,70 @@ mod tests {
         assert_eq!(checked, (9 + 9 + 2) * 2 * 3);
     }
 
+    /// The text of the repeat of a warm start that diverged (`reduced_turb_cfl`) is the text of the first attempt with the CFL of the
+    /// SA equation at 0.2 of the flow CFL on the line after the CFL limits, and the limits stay (200 at `cfl` 5), for every flux and
+    /// limiter, in the forms of the second-order stage that a warm start and its repeat take.
+    #[test]
+    fn the_warm_retry_adds_the_line_of_the_sa_cfl_after_the_cfl_limits_and_nothing_else_for_every_flux_and_limiter() {
+        const LIMITS: &str = "CFL_ADAPT_PARAM= ( 0.5, 1.2, 1.000, 200.0 )";
+        let (own, warm) = rans_files();
+        let mut checked = 0;
+        for scheme in [Scheme::Roe, Scheme::Hllc, Scheme::Jst] {
+            for limiter in [None, Some(Limiter::Venkatakrishnan), Some(Limiter::VanAlbadaEdge)] {
+                for nondimensional in [None, Some(false), Some(true)] {
+                    if scheme == Scheme::Jst && (limiter.is_some() || nondimensional == Some(true)) {
+                        continue;
+                    }
+                    let o = CfdOptions { scheme, limiter, nondimensional, ..CfdOptions::rans() };
+                    for base in [CaseFiles::default(), own.clone(), warm.clone()] {
+                        let first = su2_config(&o, 2.0, 4.0, &dims(), &atm(), &base);
+                        let retry = su2_config(&o, 2.0, 4.0, &dims(), &atm(), &CaseFiles { reduced_turb_cfl: true, ..base.clone() });
+                        assert!(has(&first, LIMITS) && !first.contains("CFL_REDUCTION_TURB"), "{first}");
+                        assert_eq!(first.matches(LIMITS).count(), 1);
+                        let want = first.replace(&format!("{LIMITS}\n"), &format!("{LIMITS}\nCFL_REDUCTION_TURB= 0.2\n"));
+                        assert_eq!(retry, want, "{scheme:?} {limiter:?} {nondimensional:?}");
+                        assert_eq!(retry.lines().filter(|l| l.starts_with("CFL_REDUCTION_TURB=")).count(), 1);
+                        assert_eq!(without_cfl_lines(&first), without_cfl_lines(&retry));
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, (9 + 9 + 2) * 3);
+    }
+
+    /// The flag is off in every default text, and it changes nothing where the line is written already or where there is no SA
+    /// equation: the first-order startup, the conservative settings (CFL limit 20, with their own line), Euler.
+    #[test]
+    fn the_warm_retry_flag_is_off_by_default_and_changes_neither_the_startup_nor_the_conservative_settings_nor_euler() {
+        assert!(!CaseFiles::default().reduced_turb_cfl);
+        let (own, warm) = rans_files();
+        let startup = CaseFiles { stage: Stage::Startup, ..Default::default() };
+        let o = CfdOptions::rans();
+        for f in [
+            startup.clone(),
+            CaseFiles { conservative: true, ..startup.clone() },
+            CaseFiles { conservative: true, ..own.clone() },
+            CaseFiles { conservative: true, ..warm.clone() },
+        ] {
+            let plain = su2_config(&o, 2.0, 4.0, &dims(), &atm(), &f);
+            let flagged = su2_config(&o, 2.0, 4.0, &dims(), &atm(), &CaseFiles { reduced_turb_cfl: true, ..f.clone() });
+            assert_eq!(plain, flagged, "{f:?}");
+            assert_eq!(plain.lines().filter(|l| l.starts_with("CFL_REDUCTION_TURB=")).count(), 1, "{f:?}");
+        }
+        for o in [
+            CfdOptions::default(),
+            CfdOptions { scheme: Scheme::Hllc, ..Default::default() },
+            CfdOptions { symmetry: false, scheme: Scheme::Jst, ..Default::default() },
+        ] {
+            for f in [CaseFiles::default(), own.clone(), warm.clone()] {
+                let plain = su2_config(&o, 2.0, 4.0, &dims(), &atm(), &f);
+                assert_eq!(plain, su2_config(&o, 2.0, 4.0, &dims(), &atm(), &CaseFiles { reduced_turb_cfl: true, ..f.clone() }));
+                assert!(!plain.contains("CFL_REDUCTION_TURB"));
+            }
+        }
+    }
+
     #[test]
     fn rans_second_order_stage_limiter_lines() {
         let (own, _) = rans_files();
@@ -971,8 +1049,13 @@ mod tests {
     /// re-runs every cached Euler case once).
     #[test]
     fn euler_config_text_is_frozen() {
-        let files =
-            CaseFiles { mesh: "../mesh.su2".into(), restart_from: Some("../m0.600_a02.00/restart.dat".into()), stage: Stage::Final, conservative: false };
+        let files = CaseFiles {
+            mesh: "../mesh.su2".into(),
+            restart_from: Some("../m0.600_a02.00/restart.dat".into()),
+            stage: Stage::Final,
+            conservative: false,
+            reduced_turb_cfl: false,
+        };
         let opts = [
             CfdOptions::default(),
             CfdOptions { symmetry: false, scheme: Scheme::Jst, ..Default::default() },

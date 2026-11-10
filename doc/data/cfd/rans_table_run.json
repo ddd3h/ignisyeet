@@ -7,8 +7,8 @@
  "converged_fraction": 1.0,
  "threshold": 0.9,
  "pass": true,
- "run_wall_h": 1.6377499999999998,
- "machine": "one node with 2 x AMD EPYC 7742 64-Core Processor (128 logical CPUs, 126 GB), PBS job of 32 cores (another CFD job, Euler, held 80 cores of the same node at the same time), 8 ranks per case, 4 cases at a time, SU2 8.3.0 (conda-forge), Open MPI; IgnisYeet commit b039850",
+ "run_wall_h": 1.096638888888889,
+ "machine": "one node with 2 x AMD EPYC 7742 64-Core Processor (128 logical CPUs, 126 GB), PBS job of 32 cores (no other job ran on the node during the run), 8 ranks per case, 4 cases at a time, SU2 8.3.0 (conda-forge), Open MPI; IgnisYeet commit ef0e028",
  "settings": {
   "scheme": "roe",
   "limiter": "venkatakrishnan",
@@ -23,25 +23,25 @@
    "mach": 0.3,
    "nodes": 611433,
    "cells": 1422882,
-   "seconds_mesh": 20.0
+   "seconds_mesh": 18.3
   },
   {
    "mach": 0.8,
    "nodes": 677894,
    "cells": 1549960,
-   "seconds_mesh": 20.3
+   "seconds_mesh": 18.4
   },
   {
    "mach": 1.2,
    "nodes": 705459,
    "cells": 1606162,
-   "seconds_mesh": 20.8
+   "seconds_mesh": 18.3
   },
   {
    "mach": 2.0,
    "nodes": 735366,
    "cells": 1676099,
-   "seconds_mesh": 22.9
+   "seconds_mesh": 19.7
   }
  ],
  "bytes_per_case_estimate": 9144392000,
@@ -136,15 +136,15 @@
   {
    "mach": 1.2,
    "alpha_deg": 8.0,
-   "rans_cn": 2.88047368,
+   "rans_cn": 2.87981468,
    "euler_cn": 2.7849,
-   "rans_xcp_m": 1.23680423,
+   "rans_xcp_m": 1.23678448,
    "euler_xcp_m": 1.248,
-   "rans_ca_off": 0.8464261777481966,
+   "rans_ca_off": 0.8464404206481966,
    "euler_ca_off": 0.8349,
-   "cn_diff_percent": 3.4318532083737363,
-   "xcp_diff_m": -0.01119577000000005,
-   "ca_off_diff_percent": 1.380545903485042
+   "cn_diff_percent": 3.408189881144752,
+   "xcp_diff_m": -0.011215519999999923,
+   "ca_off_diff_percent": 1.3822518443162846
   },
   {
    "mach": 2.0,
@@ -180,6 +180,6 @@
    "ca_off_diff_percent": -0.8230434832393496
   }
  ],
- "note": "examples/sample_rans.toml (model rans, wall_size 5 mm by the RANS default, machs [0.3, 0.8, 1.2, 2.0], alphas [0, 4, 8] (+ -4, -8 solved), the RANS defaults: scheme roe, limiter venkatakrishnan, nondimensional true), solved in one run from an empty work directory, IgnisYeet commit b039850, SU2 8.3.0, 8 ranks x 4 cases on one 2 x AMD EPYC 7742 node of which the job held 32 cores while another CFD job (Euler) held 80 cores of the same node, 2026-11-09. The alpha 0 cases at M 0.3, 0.8 and 2 stalled from the freestream and were solved again from the converged alpha 4 case (IY-F535); their wall_seconds and iterations are those of the re-solve (the stalled solves from the freestream took 1749, 1029 and 1065 s more). Euler: 2 mm, sample_euler_vs_models.csv (the slope limiter active in every iteration; ignisyeet commit 05e8ffd, 4 ranks, one case at a time, one 2 x AMD EPYC 7742 node).",
+ "note": "examples/sample_rans.toml (model rans, wall_size 5 mm by the RANS default, machs [0.3, 0.8, 1.2, 2.0], alphas [0, 4, 8] (+ -4, -8 solved), the RANS defaults: scheme roe, limiter venkatakrishnan, nondimensional true), solved in one run from an empty work directory, IgnisYeet commit ef0e028, SU2 8.3.0, 8 ranks x 4 cases on one 2 x AMD EPYC 7742 node of which the job held 32 cores while no other job ran on the node, 2026-11-10. The alpha 0 cases at M 0.3, 0.8 and 2 stalled from the freestream and were solved again from the converged alpha 4 case (IY-F535); their wall_seconds and iterations are those of the re-solve (the stalled solves from the freestream took 1220, 673 and 701 s more). The warm start of M 1.2 alpha 8 was killed by the divergence rule and solved again from the same restart with the CFL of the SA equation at 0.2 of the flow CFL (IY-F551); its wall_seconds includes the killed attempt. Euler: 2 mm, sample_euler_vs_models.csv (the slope limiter active in every iteration; ignisyeet commit 05e8ffd, 4 ranks, one case at a time, one 2 x AMD EPYC 7742 node).",
  "provenance": "rans_table.csv"
 }

@@ -67,11 +67,12 @@ extrapolation = "linear"   # "linear" | "clamp"
 # node that is about 7.5 GB at 5 mm (735,366 nodes; the estimate printed by cfd-check is about 9 GB) and about 19 GB at
 # 3 mm (1.84 M nodes), both extrapolated. The concurrent cases are reduced to fit [resources] memory_gb, by default the
 # available memory.
-# Time: the 20 cases of this matrix (alpha 0, +-4, +-8 deg at 4 Mach numbers) took about 2.2 hours on 8 ranks x 2
-# concurrent cases on one AMD EPYC 7742 node (9 to 22 minutes per case); 17 converged, the alpha 0 cases of M 0.3, 0.8
-# and 2 stalled (doc/data/cfd/rans_table_run.json). Cases are cached in out_rans/cfd/ and re-used when nothing changed.
-# This matrix is a worked example of the RANS procedure and its cost, not a table to fly: a flight on it ends with IY-O034
-# (exit status 3, results not usable), because the table nodes at small angles of attack depend on the stalled cases.
+# Time: the 20 cases of this matrix (alpha 0, +-4, +-8 deg at 4 Mach numbers) took about 1.1 hours on 8 ranks x 4
+# concurrent cases of one AMD EPYC 7742 node (the job held 32 of its cores and no other job ran on the node): 7 to 13
+# minutes per case started from a neighbouring case, 11 to 20 minutes per case started from the freestream. All 20
+# converged: the alpha 0 cases of M 0.3, 0.8 and 2 stall from the freestream and are solved again from the converged
+# alpha 4 case (doc/data/cfd/rans_table_run.json). Cases are cached in out_rans/cfd/ and re-used when nothing changed.
+# A flight on this table (aero.method = "table") ends with exit status 0.
 # A RANS run builds one mesh per Mach number (out_rans/cfd/mesh-M<mach>/, about 110 to 130 MB and 26 s each here): the first
 # layer follows the freestream of the Mach number, and the mesh of a Mach number does not depend on the others in machs.
 [aero.cfd]

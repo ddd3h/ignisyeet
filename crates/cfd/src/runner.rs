@@ -66,9 +66,11 @@
 //! A cold case runs the first-order startup and then the second-order stage in its directory (see `su2cfg`); a
 //! warm start (alpha and beta chains of one Mach number; every Mach number starts cold, see
 //! [`crate::case::warm_start_source_for`]) runs the second-order stage only, from the neighbour's restart file,
-//! which must carry the SA variable (an Euler solution never seeds a RANS case). A warm start that fails is
-//! solved again cold. A diverging startup or second-order stage of a cold case is repeated once with conservative
-//! settings (see `su2cfg`). The reference of the acceptance is the residual peak of the cold startup stage
+//! which must carry the SA variable (an Euler solution never seeds a RANS case). A warm start that the divergence rule
+//! kills is solved again once from the same restart with the SA equation at [`crate::su2cfg::RANS_WARM_RETRY_TURB_CFL`]
+//! of the flow CFL (IY-F551); one that fails after that, or in another way, is solved again cold. A diverging startup or
+//! second-order stage of a cold case is repeated once with conservative settings (see `su2cfg`). The reference of the
+//! acceptance is the residual peak of the cold startup stage
 //! ([`ResidualPeak`], stored in `done.json` and passed along the warm chain), raised to the run's own peak when
 //! that is higher; a residual drop measured from a warm run's own (low) peak would accept it too early. The drops
 //! are taken from the largest residual of the last [`RANS_RESIDUAL_ROWS`] rows. [`rans_verdict`] gives one of:
@@ -98,8 +100,10 @@
 //! the peak of its own startup ([`cold_stall`]: that peak lies only 2-3 orders above the floor of the second-order stage) is solved
 //! again at the end of the run as a warm start from the converged case of its Mach number nearest in angle of attack
 //! ([`recheck_cold_stall`]): converged by the rules and with coefficients that agree with the cold result, it becomes the case's
-//! result (IY-F535); otherwise the cold result is kept (IY-F536). A cold stall of an earlier run is checked the same way, its
-//! neighbour solved again when the restart file it needs is gone.
+//! result (IY-F535); otherwise the cold result is kept (IY-F536). A re-solve that the divergence rule kills is run once more
+//! from the same restart with the SA equation at [`crate::su2cfg::RANS_WARM_RETRY_TURB_CFL`] of the flow CFL (IY-F551) before
+//! it counts as failed. A cold stall of an earlier run is checked the same way, its neighbour solved again when the restart
+//! file it needs is gone.
 //!
 //! Every end but a `Converged` one the classification confirms goes through [`limit_outcome`] ([`rans_end`]): a case classified
 //! `diverged` or `unknown` fails (IY-F119) whichever verdict ended it, a `Stalled` or `LimitCycle` one included, and a warm
@@ -137,7 +141,10 @@
 //! residual 2 orders (the SA residual 3 orders) above its minimum since row 10, a non-finite value, or a force
 //! coefficient above 100). A diverged first-order stage is repeated once with the adaptive CFL capped at `4 cfl`
 //! (normally `40 cfl`) and the SA equation at 0.2 of the flow CFL; the second-order stage keeps those settings. A
-//! diverged second-order stage of a cold case is repeated once from the startup solution with the same settings.
+//! diverged second-order stage of a cold case is repeated once from the startup solution with the same settings. A diverged
+//! second-order stage of a warm start is repeated once from the same restart with the SA equation at 0.2 of the flow CFL, the CFL
+//! limit of the flow equations unchanged (IY-F551); when that diverges as well, the case is solved from the freestream (IY-F525),
+//! and the re-solve of a cold stall is given up (IY-F536).
 //! Every repeat is recorded as a warning; a second divergence fails the case. Failed cases are reported together at the
 //! end as `error[IY-F1nn]: aero.cfd: case ... failed: <reason>`;
 //! a kill by signal 9 adds the memory estimate per case to the reason. Case directories are named
@@ -1576,7 +1583,9 @@ fn judge_euler(
 
 /// RANS case: cold start in two stages (first-order startup, then second order restarted from it) or, with a warm
 /// start, the second-order stage only; a failed warm start is repeated cold unless `solve_cold_again` is `false` (the re-check of
-/// a cold stall, [`recheck_cold_stall`], which keeps the cold result instead). Judged by [`rans_verdict`].
+/// a cold stall, [`recheck_cold_stall`], which keeps the cold result instead). A warm start that the divergence rule kills is first
+/// run once more from the same restart with the CFL of the SA equation at [`crate::su2cfg::RANS_WARM_RETRY_TURB_CFL`] of the flow
+/// CFL (IY-F551). Judged by [`rans_verdict`].
 fn run_rans_case(
     setup: &RunSetup,
     i: usize,
@@ -1584,6 +1593,23 @@ fn run_rans_case(
     hash: &str,
     warm: Option<WarmStart>,
     solve_cold_again: bool,
+    tx: &mpsc::Sender<Event>,
+) -> Result<CaseOutcome> {
+    run_rans_case_noted(setup, i, spec, hash, warm, solve_cold_again, &mut Vec::new(), tx)
+}
+
+/// [`run_rans_case`], with the notes of the case (the warnings that become those of its result, IY-F551 among them) handed out in
+/// `notes`: a case that fails has no result to carry them, and the re-check of a cold stall keeps those of a re-solve that failed
+/// with the cold result it keeps.
+#[allow(clippy::too_many_arguments)]
+fn run_rans_case_noted(
+    setup: &RunSetup,
+    i: usize,
+    spec: CaseSpec,
+    hash: &str,
+    warm: Option<WarmStart>,
+    solve_cold_again: bool,
+    notes: &mut Vec<String>,
     tx: &mpsc::Sender<Event>,
 ) -> Result<CaseOutcome> {
     let dir = spec.dir(&setup.work);
@@ -1607,7 +1633,6 @@ fn run_rans_case(
             assessment: Classification::default(),
         });
     }
-    let mut notes: Vec<String> = Vec::new();
     // A restart file of the other formulation (SI units or non-dimensional) is read by SU2 unscaled: never seed a case with it.
     if let Some((_, p)) = &warm {
         if let Err(why) = crate::formulation::check(p, opt) {
@@ -1625,6 +1650,10 @@ fn run_rans_case(
             warm = None;
         }
     }
+    // The warm start (reference and restart file) is consumed by the first pass: a copy is kept for the one repeat of a warm start that
+    // the divergence rule kills, from the same restart, with the CFL of the SA equation reduced (IY-F551).
+    let mut spare = warm.clone();
+    let mut retried = false;
     // Cold start whose startup result can be reused (the conservative retry after a divergence).
     let mut startup: Option<ResidualPeak> = None;
     // Conservative settings: after a divergence of the startup (then for both stages) or of the second-order stage.
@@ -1704,7 +1733,7 @@ fn run_rans_case(
                 (r, STARTUP_RESTART.to_string())
             }
         };
-        let files = CaseFiles { mesh: mesh.clone(), restart_from: Some(restart_from), stage: Stage::Final, conservative, reduced_turb_cfl: false };
+        let files = CaseFiles { mesh: mesh.clone(), restart_from: Some(restart_from), stage: Stage::Final, conservative, reduced_turb_cfl: is_warm && retried };
         crate::formulation::write_record(&dir.join("restart.dat"), opt)?;
         let cfg = su2_config_case(opt, &spec, &setup.dims, &setup.atm, &files);
         // Stop when converged, or early when the solution diverges (instead of running into the iteration limit). A
@@ -1754,11 +1783,22 @@ fn run_rans_case(
         };
         if let Some(why) = History::read(&dir.join("history.csv")).ok().and_then(|h| h.rans_divergence()) {
             crate::formulation::remove_restart(&dir.join("restart.dat"));
+            // Once: the same warm start again from the same restart, the CFL of the SA equation reduced. When that is killed too, a case
+            // that may be solved again goes to the freestream (IY-F525) and a re-solve is given up.
+            if is_warm && !retried {
+                retried = true;
+                notes.push(format!(
+                    "[IY-F551] the warm start diverged ({why}); solved again from the same restart with the CFL of the SA equation at {} of the flow CFL",
+                    crate::su2cfg::RANS_WARM_RETRY_TURB_CFL
+                ));
+                warm = spare.take();
+                continue;
+            }
             if is_warm && !solve_cold_again {
                 return Ok(fail(format!("diverged: {why}")));
             }
             if is_warm {
-                retry(format!("diverged: {why}"), &mut notes);
+                retry(format!("diverged: {why}"), notes);
                 continue;
             }
             if !conservative {
@@ -1782,7 +1822,7 @@ fn run_rans_case(
         if let Some(st) = run.status.filter(|s| !s.success()) {
             let msg = exit_message(setup, spec.mach, "SU2", &st, &log);
             if solve_cold_again && is_warm && !run.timed_out && killing_signal(&st, &std::fs::read_to_string(&log).unwrap_or_default()).is_none() {
-                retry(format!("SU2 exited with {st}"), &mut notes);
+                retry(format!("SU2 exited with {st}"), notes);
                 continue;
             }
             return Ok(fail(msg));
@@ -1818,7 +1858,7 @@ fn run_rans_case(
         let end = rans_end(verdict, stopped, &class);
         if solve_cold_again && is_warm && !run.timed_out && (rejected || matches!(end, RansEnd::Unusable(_))) {
             let (RansEnd::Kept(why) | RansEnd::Unusable(why)) = end else { unreachable!("a rejected verdict is kept or unusable") };
-            retry(why, &mut notes);
+            retry(why, notes);
             continue;
         }
         let (limit_cycle, stalled, kept) = match end {
@@ -2011,11 +2051,13 @@ fn coefficients_agree(a: &BodyCoeffs, b: &BodyCoeffs, body_length: f64, zero_ang
 
 /// The re-check of a cold stall ([`cold_stall`]): case `i` is solved again as a warm start from the restart of its converged
 /// neighbour `nb`, with the normal rules (its reference is the cold reference of the chain raised to its own peak, as for any warm
-/// start) and without a cold retry. The cold run is kept under the names of [`COLD_FILES`]. When the re-solve converges and its
-/// coefficients agree with the cold result ([`coefficients_agree`]), it is the case's result (IY-F535); otherwise the cold result
-/// is given back its files and kept (IY-F536), the re-solve kept under the names of [`WARM_FILES`]. `zero_angle`: the scales of the
-/// agreement of an angle-0 offset case ([`coefficients_agree`]). The agreement does not show that the solution is independent of
-/// the start: the neighbour itself started from the cold solution.
+/// start) and without a cold retry; a re-solve that the divergence rule kills is run once more from the same restart with the CFL
+/// of the SA equation reduced (IY-F551), and given up when that is killed as well. The cold run is kept under the names of
+/// [`COLD_FILES`]. When the re-solve converges and its coefficients agree with the cold result ([`coefficients_agree`]), it is the
+/// case's result (IY-F535); otherwise the cold result is given back its files and kept (IY-F536, with the note of the repeat if
+/// there was one), the re-solve kept under the names of [`WARM_FILES`]. `zero_angle`: the scales of the agreement of an angle-0
+/// offset case ([`coefficients_agree`]). The agreement does not show that the solution is independent of the start: the neighbour
+/// itself started from the cold solution.
 fn recheck_cold_stall(
     setup: &RunSetup,
     i: usize,
@@ -2043,7 +2085,8 @@ fn recheck_cold_stall(
         cold_drop.unwrap_or(f64::NAN),
         nb.spec.dir_name()
     );
-    let again = run_rans_case(setup, i, spec, hash, Some(warm), false, tx)?;
+    let mut notes = Vec::new();
+    let again = run_rans_case_noted(setup, i, spec, hash, Some(warm), false, &mut notes, tx)?;
     let body_length = length_ratio(setup, spec.mach) * setup.dims.length;
     let judged = match again.result.as_ref() {
         Some(r) if r.converged && r.convergence.status == Status::Converged => Ok(coefficients_agree(&cold_result.coeffs, &r.coeffs, body_length, zero_angle)),
@@ -2069,6 +2112,12 @@ fn recheck_cold_stall(
             keep_stage_files(&dir, &WARM_FILES)?;
             restore_stage_files(&dir, &COLD_FILES)?;
             let mut r = cold_result;
+            // The notes of the re-solve (the repeat of IY-F551) belong to the result that is kept; a re-solve that ended with a result has
+            // printed them with that result already.
+            if again.result.is_none() {
+                notes.iter().for_each(|n| warn(n));
+            }
+            r.warnings.extend(notes);
             let w = format!("[IY-F536] {head}: {why}; the cold result is kept");
             warn(&w);
             r.warnings.push(w);
@@ -4140,10 +4189,10 @@ exec "$d/su2_mock_rans.sh" "$@"
              m0.500_a04.00: the re-solve failed: diverged: the SA residual rose 8.5 orders above its minimum (-5.00 -> 3.50); the cold result is kept"
         );
         assert_eq!(done(&e, &out[0])["warnings"].as_array().unwrap().len(), 3);
-        // The re-solve was started twice: no more.
+        // alpha 0 cold (startup and second-order stage), alpha 4 from it, and the re-solve of alpha 0 from alpha 4 twice: no more.
         let restart = "../m0.500_a04.00/restart.dat";
         let calls = e.calls();
-        assert_eq!(calls.len(), 6, "{calls:?}");
+        assert_eq!(calls.len(), 5, "{calls:?}");
         assert_eq!(calls.iter().filter(|c| c.starts_with("0.500000 0.000000") && c.ends_with(restart)).count(), 2, "{calls:?}");
         // The files of the last attempt are kept for the record, the cold ones are back under their names.
         let dir = out[0].spec.dir(&e.dir.join("work"));
@@ -4170,7 +4219,7 @@ exec "$d/su2_mock_rans.sh" "$@"
         assert_eq!(r.warnings.len(), 3, "{:?}", r.warnings);
         assert_eq!(r.warnings[1], warm_retry_warning("the SA residual rose 6.8 orders above its minimum (-5.00 -> 1.80)"));
         assert!(r.warnings[2].contains("the re-solve converged, but CA differs by 3.33 % of the force scale"), "{:?}", r.warnings);
-        assert_eq!(e.calls().len(), 6, "{:?}", e.calls());
+        assert_eq!(e.calls().len(), 5, "{:?}", e.calls());
         // The converged retry is kept for the record.
         let dir = out[0].spec.dir(&e.dir.join("work"));
         assert!(dir.join("done_warm.json").exists() && !dir.join("done_cold.json").exists());

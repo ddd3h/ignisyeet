@@ -3023,3 +3023,27 @@ IY-F549
 関連
     :ref:`sec-cfd-gci`、:ref:`sec-cfd-wake-box`
 
+.. _IY-F551:
+
+IY-F551
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F551]: the warm start diverged (<reason>); solved again from the same restart with the CFL of the SA equation at 0.2 of the flow CFL
+
+意味
+    RANS のケースで、隣のケースの解から始めた暖機スタートが発散して止められたので、同じ解から、乱流量（SA の方程式）の CFL 数だけを流れの CFL 数の 0.2 倍にして、一度だけ解き直した。流れの CFL 数の上限、フラックス、再構成、制限関数は最初の試行と同じである。``<reason>`` は、発散を止めた規則が挙げる理由である。解き直しは、ほかの暖機スタートと同じ規則で判定される。
+    解き直しも発散したときは、一様流から解き直す（:ref:`IY-F525 <IY-F525>`）。停滞した冷えた始めのケースの解き直し（:ref:`IY-F535 <IY-F535>`）では、解き直しを諦めて冷えた始めの結果のままにする（:ref:`IY-F536 <IY-F536>`）。
+
+主な原因
+    暖機元の解が、このケースの条件に合わなかった。
+
+対処
+    対応は不要である。
+
+関連
+    :ref:`sec-cfd-int-rans-stages`、:ref:`IY-F525 <IY-F525>`、:ref:`IY-F536 <IY-F536>`
+

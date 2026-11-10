@@ -175,7 +175,7 @@ use crate::case::{
     case_hash, case_list, read_done, warm_start_source_for, write_done, write_failed, AxialRecord, CaseResult, CaseSpec, FailedRecord, ResidualPeak,
 };
 use crate::config::{AlphaMode, CfdOptions, FlowModel};
-use crate::convergence::{classify, Classification, Criteria, Reference, Run, Status};
+use crate::convergence::{classify, Classification, Criteria, Reference, Run, Status, ZeroAngleScale};
 use crate::forces::{BodyCoeffs, BodyCoeffs6, MarkerCoeffs, Su2Coeffs, Su2Coeffs6};
 use crate::history::{summarize, History, HistorySummary, StabilityKind};
 use crate::su2cfg::{su2_config_case, CaseFiles, RefDims, Stage, STARTUP_RESTART};
@@ -212,6 +212,10 @@ pub struct RunSetup<'a> {
     pub ranks: usize,
     pub parallel: usize,
     pub tools: &'a ToolReport,
+    /// Euler: the power-on axial coefficient the table adds to the CFD axial force at a node, of the Mach number and the total angle
+    /// of attack in radians ([`crate::forces::axial_addition`] with the options of the table). The cases are judged on the scales
+    /// their coefficients enter the table with ([`judge_on_table_scales`]). `None`: the axial force keeps the force scale.
+    pub table_axial: Option<&'a (dyn Fn(f64, f64) -> f64 + Sync)>,
 }
 
 impl RunSetup<'_> {
@@ -975,6 +979,8 @@ fn assessed_run(setup: &RunSetup, spec: &CaseSpec, ratio: f64, reference: Refere
         reference,
         target: (setup.opt.model == FlowModel::Euler).then(|| setup.opt.residual_minval()),
         aborted_diverging,
+        table_axial: None,
+        zero_angle: None,
     }
 }
 
@@ -1961,12 +1967,27 @@ fn restore_stage_files(dir: &Path, names: &[(&str, &str)]) -> Result<()> {
 /// Whether the body coefficients `b` agree with `a` within the RANS tolerances of [`History::rans_coefficients_stable`]: the axial
 /// and normal force within [`crate::history::RANS_FORCE_DRIFT`] of the force scale (the larger of `|CA|` and `|CN|` of `a`) plus
 /// 1e-5, the centre of pressure within [`crate::history::RANS_XCP_DRIFT`] body lengths (`body_length` in metres), or the moment
-/// within the force tolerance times the body length where `CN` is too small to define it. The text gives the differences.
-fn coefficients_agree(a: &BodyCoeffs, b: &BodyCoeffs, body_length: f64) -> (bool, String) {
+/// within the force tolerance times the body length where `CN` is too small to define it. The normal force and moment of an
+/// angle-0 case whose values are offsets of the cases at positive angles (`zero_angle`, [`offset_partner`]) are judged on the
+/// case at the smallest positive angle: the normal force within the force tolerance of its force scale, the moment within the
+/// centre-of-pressure tolerance times its `|CN|`. The text gives the differences.
+fn coefficients_agree(a: &BodyCoeffs, b: &BodyCoeffs, body_length: f64, zero_angle: Option<ZeroAngleScale>) -> (bool, String) {
     let scale = a.ca.abs().max(a.cn.abs());
     let tol = crate::history::RANS_FORCE_DRIFT * scale + 1e-5;
     let (dca, dcn) = ((b.ca - a.ca).abs(), (b.cn - a.cn).abs());
     let pct = |d: f64| 100.0 * d / scale.max(1e-12);
+    if let Some(z) = zero_angle {
+        let tol_cn = crate::history::RANS_FORCE_DRIFT * z.force + 1e-5;
+        let (dm, limit) = ((b.mom - a.mom).abs(), crate::history::RANS_XCP_DRIFT * body_length * z.cn);
+        let text = format!(
+            "CA differs by {:.2} % of the force scale, CN by {:.2} % of the force scale of the case at the smallest positive angle, the \
+             moment by {dm:.2e} m (limit {limit:.2e} m, {} body lengths of the centre of pressure there)",
+            pct(dca),
+            100.0 * dcn / z.force.max(1e-12),
+            crate::history::RANS_XCP_DRIFT
+        );
+        return (dca <= tol && dcn <= tol_cn && dm <= limit, text);
+    }
     let mut ok = dca <= tol && dcn <= tol;
     let mut text = format!("CA differs by {:.2} % of the force scale, CN by {:.2} %", pct(dca), pct(dcn));
     if a.cn.abs() > 20.0 * tol && b.cn.abs() > 20.0 * tol {
@@ -1985,9 +2006,18 @@ fn coefficients_agree(a: &BodyCoeffs, b: &BodyCoeffs, body_length: f64) -> (bool
 /// neighbour `nb`, with the normal rules (its reference is the cold reference of the chain raised to its own peak, as for any warm
 /// start) and without a cold retry. The cold run is kept under the names of [`COLD_FILES`]. When the re-solve converges and its
 /// coefficients agree with the cold result ([`coefficients_agree`]), it is the case's result (IY-F535); otherwise the cold result
-/// is given back its files and kept (IY-F536), the re-solve kept under the names of [`WARM_FILES`]. The agreement does not show
-/// that the solution is independent of the start: the neighbour itself started from the cold solution.
-fn recheck_cold_stall(setup: &RunSetup, i: usize, cold: CaseOutcome, nb: &CaseOutcome, hash: &str, tx: &mpsc::Sender<Event>) -> Result<CaseOutcome> {
+/// is given back its files and kept (IY-F536), the re-solve kept under the names of [`WARM_FILES`]. `zero_angle`: the scales of the
+/// agreement of an angle-0 offset case ([`coefficients_agree`]). The agreement does not show that the solution is independent of
+/// the start: the neighbour itself started from the cold solution.
+fn recheck_cold_stall(
+    setup: &RunSetup,
+    i: usize,
+    cold: CaseOutcome,
+    nb: &CaseOutcome,
+    zero_angle: Option<ZeroAngleScale>,
+    hash: &str,
+    tx: &mpsc::Sender<Event>,
+) -> Result<CaseOutcome> {
     let spec = cold.spec;
     let dir = spec.dir(&setup.work);
     let cold_result = cold.result.clone().expect("a cold stall has a result");
@@ -2009,7 +2039,7 @@ fn recheck_cold_stall(setup: &RunSetup, i: usize, cold: CaseOutcome, nb: &CaseOu
     let again = run_rans_case(setup, i, spec, hash, Some(warm), false, tx)?;
     let body_length = length_ratio(setup, spec.mach) * setup.dims.length;
     let judged = match again.result.as_ref() {
-        Some(r) if r.converged && r.convergence.status == Status::Converged => Ok(coefficients_agree(&cold_result.coeffs, &r.coeffs, body_length)),
+        Some(r) if r.converged && r.convergence.status == Status::Converged => Ok(coefficients_agree(&cold_result.coeffs, &r.coeffs, body_length, zero_angle)),
         Some(r) => Err(format!("the re-solve did not converge (classified {}: {})", r.convergence.status.name(), r.convergence.reason)),
         None => Err(format!("the re-solve failed: {}", again.error.as_deref().unwrap_or("no result"))),
     };
@@ -2246,9 +2276,14 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
                                 let restart = |nb: &usize| cases[*nb].dir(&setup.work).join("restart.dat").exists();
                                 let Some(nb) = converged_neighbour(&cases, &local, c).filter(restart) else { continue };
                                 progress(CfdStage::Case { index: c, total: n, mach: cases[c].mach, alpha: cases[c].alpha_deg, iter: 0, residual: 0.0 });
+                                let zero = offset_partner(setup.opt, &cases, c)
+                                    .and_then(|p| local[p].as_ref())
+                                    .and_then(|p| p.result.as_ref())
+                                    .map(|r| ZeroAngleScale { force: r.coeffs.ca.abs().max(r.coeffs.cn.abs()), cn: r.coeffs.cn.abs() });
                                 let cold = local[c].take().expect("a cold stall has an outcome");
                                 let (tx, _rx) = mpsc::channel::<Event>();
-                                let o = recheck_cold_stall(setup, c, cold, local[nb].as_ref().expect("a converged neighbour"), &hashes[c], &tx)?;
+                                let nb = local[nb].as_ref().expect("a converged neighbour");
+                                let o = recheck_cold_stall(setup, c, cold, nb, zero, &hashes[c], &tx)?;
                                 if CANCEL.load(Ordering::SeqCst) {
                                     bail!("[IY-F111] interrupted");
                                 }
@@ -2270,12 +2305,91 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
             }
         }
         cleanup(&state, &outcomes, false);
+    } else {
+        judge_on_table_scales(setup, &cases, &mut outcomes);
     }
     let outcomes: Vec<CaseOutcome> = outcomes.into_iter().map(|o| o.expect("every case has an outcome")).collect();
     for line in failure_summary(&outcomes) {
         eprintln!("{line}");
     }
     Ok(outcomes)
+}
+
+/// The case at the smallest positive angle of attack of the Mach number of the angle-0 case `c` (sideslip 0, no roll), of which the
+/// normal force and moment of `c` are offsets in the table (`alpha_mode` mirror or offset): `None` for another case, in `single`
+/// mode, or without such a case.
+fn offset_partner(opt: &CfdOptions, cases: &[CaseSpec], c: usize) -> Option<usize> {
+    let a = cases[c];
+    if opt.alpha_mode == AlphaMode::Single || a.alpha_deg != 0.0 || a.beta_deg != 0.0 || a.is_roll() {
+        return None;
+    }
+    (0..cases.len())
+        .filter(|&j| cases[j].mach == a.mach && cases[j].alpha_deg > 0.0 && cases[j].beta_deg == 0.0 && !cases[j].is_roll())
+        .min_by(|&x, &y| cases[x].alpha_deg.total_cmp(&cases[y].alpha_deg))
+}
+
+/// The rows of `h` the case with the result `r` was judged on.
+fn judged_rows(r: &CaseResult, h: &History) -> usize {
+    match r.convergence.rows_judged {
+        0 => h.rows.len(),
+        n => n.min(h.rows.len()),
+    }
+}
+
+/// The scales of an Euler angle-0 offset case from the history of its partner ([`offset_partner`]): the mean forces over the last
+/// `stable_window` rows the partner was judged on.
+fn zero_angle_from_history(setup: &RunSetup, partner: &CaseOutcome) -> Option<ZeroAngleScale> {
+    let r = partner.result.as_ref()?;
+    let h = History::read(&partner.spec.dir(&setup.work).join("history.csv")).ok()?;
+    let n = judged_rows(r, &h);
+    let w = setup.opt.stable_window.min(n);
+    if w == 0 {
+        return None;
+    }
+    let mean = |names: &[&str]| h.col(names).map(|k| h.rows[n - w..n].iter().map(|row| row[k]).sum::<f64>() / w as f64);
+    let (fx, fz) = (mean(&["CFx", "CD"])?, mean(&["CFz", "CL"])?);
+    Some(ZeroAngleScale { force: fx.abs().max(fz.abs()), cn: fz.abs() })
+}
+
+/// Euler: classifies every finished case again at the row it was judged at, on the scales its coefficients enter the table with:
+/// the axial force against the larger of the force scale and the axial coefficient the table holds at the node
+/// ([`RunSetup::table_axial`]), and the normal force and moment of an angle-0 offset case on the case at the smallest positive
+/// angle ([`offset_partner`]). That classification is the case's: the status the table, the counts and the exit status take, for
+/// a case taken from an earlier run too (the scales are not part of the SU2 input). The run, its coefficients and `done.json` keep
+/// the classification on the case's own scales; a case whose status changes carries IY-F537.
+fn judge_on_table_scales(setup: &RunSetup, cases: &[CaseSpec], outcomes: &mut [Option<CaseOutcome>]) {
+    let zero: Vec<Option<ZeroAngleScale>> = (0..cases.len())
+        .map(|c| offset_partner(setup.opt, cases, c).and_then(|p| outcomes[p].as_ref()).and_then(|p| zero_angle_from_history(setup, p)))
+        .collect();
+    for (o, zero_angle) in outcomes.iter_mut().zip(zero) {
+        let Some(o) = o.as_mut() else { continue };
+        let spec = o.spec;
+        let Some(r) = o.result.as_mut().filter(|_| !spec.is_roll()) else { continue };
+        // The total angle of attack, as the table builders take the axial terms.
+        let total = (spec.alpha_deg.to_radians().cos() * spec.beta_deg.to_radians().cos()).clamp(-1.0, 1.0).acos();
+        let table_axial = setup.table_axial.map(|f| f(spec.mach, total.min(std::f64::consts::PI - total)));
+        if table_axial.is_none() && zero_angle.is_none() {
+            continue;
+        }
+        let Ok(h) = History::read(&spec.dir(&setup.work).join("history.csv")) else { continue };
+        if h.rows.is_empty() {
+            continue;
+        }
+        let own = assessed_run(setup, &spec, length_ratio(setup, spec.mach), Reference::from_classification(&r.convergence), false);
+        let class = classify(&h, judged_rows(r, &h), &Run { table_axial, zero_angle, ..own }, &Criteria::default());
+        if class.status != r.convergence.status {
+            let w = format!(
+                "[IY-F537] classified {} on the scales its coefficients enter the table with ({}); on its own scales the run was classified {} ({})",
+                class.status.name(),
+                class.reason,
+                r.convergence.status.name(),
+                r.convergence.reason
+            );
+            eprintln!("{}", crate::coded_line("warning", &format!("aero.cfd: case {}:", spec.dir_name()), &w));
+            r.warnings.push(w);
+        }
+        r.convergence = class;
+    }
 }
 
 /// One line per failed case with its reason (first line of the error), printed at the end of a run.
@@ -2446,7 +2560,8 @@ write_files() {
     /// itself; its pid goes to `rank.pid`) | chatter (the density falls by 0.05 orders per row to -5 and then chatters
     /// between -4.7 and -5.3 with CFx between 0.297 and 0.303, in blocks of 10 rows) | plateau (the density falls by 0.05 orders
     /// per row to -3 and stays there, CFx 0.3). Each run of these two modes writes a line to `stages_e` (`first`, or `limiter`
-    /// when its file sets `LIMITER_ITER`).
+    /// when its file sets `LIMITER_ITER`) | a0swing (300 rows, the density falls 0.25 orders per row to -9; at alpha 0 CFx 0.02,
+    /// CFz 0 and CMy 0 swing by 4e-4, 2e-4 and 3e-3 with a period of 20 rows, at alpha 4 CFx 0.03, CFz 0.7, CMy -7).
     ///
     /// The live modes (slow, trend, trendlimit, writeslow) behave like SU2 8.3: the history grows row by row, the files of an
     /// iteration are written after its history row when the iteration is a positive multiple of OUTPUT_WRT_FREQ, and a SIGTERM
@@ -2521,7 +2636,7 @@ if [ "$mode" = eflip ]; then
   write_files 1 0 "" 99
   exit 0
 fi
-n=100; case $mode in stall|unstable) n=30;; esac
+n=100; case $mode in stall|unstable) n=30;; a0swing) n=300;; esac
 # ok: the density falls 0.25 orders per row to a floor of -9 (reached at row 32), the coefficients are constant: converged
 # at the end of the 100 iterations. stall / unstable: 30 rows, the density still falling (0.02 / 0.2 orders per row), unstable
 # with a force that alternates. nan: as ok, but a density that is not a number in the fifth row from the end.
@@ -2533,10 +2648,14 @@ awk -v mode="$mode" -v aoa="$aoa" -v restart="$restart" -v n="$n" 'BEGIN {
     else if (mode == "ewarm") r = (restart == "YES") ? -4.0 - 0.025 * i : -1.0 - 0.1 * i
     else if (mode == "ehigh" && restart == "YES") r = 0.5
     else { r = -1.0 - 0.25 * i; if (r < -9) r = -9 }
-    fz = aoa * 0.05; my = 0 - aoa * 0.08
+    fx = 0.3; fz = aoa * 0.05; my = 0 - aoa * 0.08
     if (mode == "unstable") fz = aoa * 0.05 + (i % 2) * 0.3
+    if (mode == "a0swing") {
+      s = sin(6.283185307179586 * i / 20)
+      if (aoa == 0) { fx = 0.02 + 0.0004 * s; fz = 0.0002 * s; my = 0.003 * s } else { fx = 0.03; fz = aoa * 0.175; my = 0 - aoa * 1.75 }
+    }
     rs = (mode == "nan" && i == n - 5) ? "nan" : sprintf("%.12g", r)
-    printf "%d,%s,0.3,%.12g,%.12g\n", i, rs, fz, my
+    printf "%d,%s,%.12g,%.12g,%.12g\n", i, rs, fx, fz, my
   }
 }' > history.part
 write_files 1 0 "" $((n - 1))
@@ -2587,6 +2706,7 @@ exit 0
                 ranks: self.opt.ranks_per_case,
                 parallel: self.opt.parallel_cases,
                 tools: &self.tools,
+                table_axial: None,
             }
         }
         fn calls(&self) -> Vec<String> {
@@ -2621,6 +2741,58 @@ exit 0
         let again = run_all(&setup_in(&e, &b), &|_| {}).unwrap();
         assert_eq!(e.calls().len(), n0, "no case is solved again: {:?}", e.calls());
         assert!(again.iter().all(|o| o.cached && o.result.is_some()));
+    }
+
+    #[test]
+    fn an_euler_case_is_judged_again_on_the_scales_its_coefficients_enter_the_table_with() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut e = env("table_scales", "a0swing");
+        (e.opt.machs, e.opt.alphas_deg, e.opt.alpha_mode, e.opt.iterations) = (vec![0.5], vec![0.0, 4.0], AlphaMode::Mirror, 300);
+        let a0 = |out: &[CaseOutcome]| out.iter().find(|o| o.spec.alpha_deg == 0.0).and_then(|o| o.result.clone()).unwrap();
+        // Without the axial coefficient of the table, the alpha 0 case of mirror mode has its normal force and moment judged on
+        // the case at alpha 4, but its axial force (0.02, swinging by 2 %) on its own scale: not converged.
+        let first = run_all(&e.setup(), &|_| {}).unwrap();
+        let r = a0(&first);
+        assert_ne!(r.convergence.status, Status::Converged, "{}", r.convergence.reason);
+        assert!(r.convergence.reason.contains("CFx"), "{}", r.convergence.reason);
+        assert!(!r.warnings.iter().any(|w| w.starts_with("[IY-F537]")), "{:?}", r.warnings);
+        let n0 = e.calls().len();
+        // With 0.43 added to the CFD axial force at the node, the stored cases are judged again, without a solver run: converged,
+        // and the change is noted. done.json keeps the classification of the run.
+        let add = |_: f64, _: f64| 0.43;
+        let again = run_all(&RunSetup { table_axial: Some(&add), ..e.setup() }, &|_| {}).unwrap();
+        assert_eq!(e.calls().len(), n0, "no case is solved again: {:?}", e.calls());
+        assert!(again.iter().all(|o| o.cached), "{again:?}");
+        let r = a0(&again);
+        assert_eq!(r.convergence.status, Status::Converged, "{}", r.convergence.reason);
+        let note = r.warnings.iter().find(|w| w.starts_with("[IY-F537]")).expect("the change is noted");
+        assert!(note.contains("classified converged on the scales") && note.contains("on its own scales the run was classified limit_cycle"), "{note}");
+        assert!(again.iter().all(|o| o.result.as_ref().unwrap().convergence.status == Status::Converged), "{again:?}");
+        let dir = again.iter().find(|o| o.spec.alpha_deg == 0.0).unwrap().spec.dir(&e.setup().work);
+        let stored: CaseResult = serde_json::from_str(&std::fs::read_to_string(dir.join("done.json")).unwrap()).unwrap();
+        assert_ne!(stored.convergence.status, Status::Converged);
+        // Single mode: the alpha 0 case is a node of its own; its normal force and moment keep its own scale and fail.
+        e.opt.alpha_mode = AlphaMode::Single;
+        let single = run_all(&RunSetup { table_axial: Some(&add), ..e.setup() }, &|_| {}).unwrap();
+        assert_eq!(e.calls().len(), n0, "no case is solved again: {:?}", e.calls());
+        let r = a0(&single);
+        assert_ne!(r.convergence.status, Status::Converged, "{}", r.convergence.reason);
+        assert!(r.convergence.reason.contains("CMy") && !r.convergence.reason.contains("CFx"), "{}", r.convergence.reason);
+    }
+
+    #[test]
+    fn the_agreement_of_an_offset_case_judges_its_normal_force_and_moment_on_the_case_at_the_smallest_positive_angle() {
+        // The sample rocket, RANS, Mach 0.3 alpha 0 (job 2299): the cold result and the converged re-solve, and the case at alpha 4.
+        let cold = BodyCoeffs { cn: 0.002913417191932501, ca: 0.26070529255749975, mom: 0.0041549767972472815 };
+        let warm = BodyCoeffs { cn: 0.001553961178, ca: 0.2610483502, mom: 0.0023149640778982023 };
+        let (ok, text) = coefficients_agree(&cold, &warm, 1.5, None);
+        assert!(!ok && text.contains("CN by 0.52 %"), "{text}");
+        let (ok, text) = coefficients_agree(&cold, &warm, 1.5, Some(ZeroAngleScale { force: 1.170680986, cn: 1.170680986 }));
+        assert!(ok, "{text}");
+        assert!(text.contains("CN by 0.12 % of the force scale of the case at the smallest positive angle"), "{text}");
+        // A CN 0.6 % of that scale apart fails.
+        let off = BodyCoeffs { cn: cold.cn + 0.006 * 1.170680986, ..warm };
+        assert!(!coefficients_agree(&cold, &off, 1.5, Some(ZeroAngleScale { force: 1.170680986, cn: 1.170680986 })).0);
     }
 
     #[test]
@@ -3340,7 +3512,8 @@ exit 0
             let work = PathBuf::from(work);
             let plans: Vec<_> = crate::mesh::mesh_machs(&opt).iter().map(|&m| (m, crate::mesh::plan_mesh(&opt, &g, &atm, m, &work, 4))).collect();
             let meshes = plans.iter().map(|(m, p)| MeshRef { mach: Some(*m), hash: p.hash.clone(), file: p.su2() }).collect();
-            let setup = RunSetup { opt: &opt, dims: crate::ref_dims(&g), atm, meshes, work: work.clone(), ranks: 4, parallel: 2, tools: &tools };
+            let setup =
+                RunSetup { opt: &opt, dims: crate::ref_dims(&g), atm, meshes, work: work.clone(), ranks: 4, parallel: 2, tools: &tools, table_axial: None };
             let mesh = setup.mesh_for(spec.mach).clone();
             let files = CaseFiles { mesh: mesh.file.display().to_string(), restart_from: None, stage: Stage::Startup, conservative: false };
             let startup = su2_config_case(&opt, &spec, &setup.dims, &atm, &files);

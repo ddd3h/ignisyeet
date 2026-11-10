@@ -41,6 +41,7 @@ fn run(rans: bool, reference: Reference) -> Run {
         reference,
         target: (!rans).then_some(-6.0),
         aborted_diverging: false,
+        ..Default::default()
     }
 }
 

@@ -325,11 +325,35 @@ pub struct Run {
     pub target: Option<f64>,
     /// SU2 stopped by itself on a diverging solution (its log says so).
     pub aborted_diverging: bool,
+    /// The power-on axial coefficient the table adds to the CFD axial force at the node of the case (the terms of the build-up
+    /// that the CFD does not give, [`crate::forces::axial_addition`]): the axial force is judged against the larger of the force
+    /// scale and the axial coefficient the table holds there. `None`: against the force scale.
+    pub table_axial: Option<f64>,
+    /// An angle-of-attack-0 case whose normal force and moment are offsets of the cases at positive angles of its Mach number:
+    /// they are judged on the scales of the case at the smallest positive angle. `None`: on the case's own force scale.
+    pub zero_angle: Option<ZeroAngleScale>,
+}
+
+/// The scales of [`Run::zero_angle`]: the force scale (the larger mean force) and the mean `|CN|` of the case at the smallest
+/// positive angle of attack of the Mach number.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ZeroAngleScale {
+    pub force: f64,
+    pub cn: f64,
 }
 
 impl Default for Run {
     fn default() -> Self {
-        Self { window: DEFAULT_WINDOW, kind: StabilityKind::Pitch, length_ratio: 15.0, reference: Reference::default(), target: None, aborted_diverging: false }
+        Self {
+            window: DEFAULT_WINDOW,
+            kind: StabilityKind::Pitch,
+            length_ratio: 15.0,
+            reference: Reference::default(),
+            target: None,
+            aborted_diverging: false,
+            table_axial: None,
+            zero_angle: None,
+        }
     }
 }
 
@@ -545,18 +569,37 @@ struct Item {
 /// the larger mean force, the centre of pressure `-CMy / CFz` (with sideslip also `CMz / CFy`) against the body length
 /// where the force is large enough to define it and the moment against the force scale times the length ratio where it
 /// is not, and the rolling moment against its own mean. These are the quantities the acceptance checks of the runner
-/// judge and the table uses.
+/// judge and the table uses. With the scales of the table: the axial force against the larger of the force scale and the
+/// axial coefficient the table holds at the node ([`Run::table_axial`]); the normal force of an angle-0 offset case against
+/// the force scale of the case at the smallest positive angle and its moment against the centre-of-pressure tolerance times
+/// `|CN|` of that case ([`Run::zero_angle`]).
 fn judged_items(h: &History, cols: &[RawCol], m: usize, w: usize, tail: usize, run: &Run, c: &Criteria) -> Vec<Item> {
     let series = |col: usize| -> Vec<f64> { h.rows[m - tail..m].iter().map(|r| r[col]).collect() };
     let window_mean = |v: &[f64]| mean(&v[v.len() - w..]);
     let find = |names: &[&str]| cols.iter().find(|k| names.iter().any(|n| k.name.eq_ignore_ascii_case(n)));
+    let is = |k: &RawCol, names: &[&str]| names.iter().any(|n| k.name.eq_ignore_ascii_case(n));
     let force_max = cols.iter().filter(|k| k.force).map(|k| window_mean(&series(k.col)).abs()).fold(0.0, f64::max);
     let force_scale = force_max + FORCE_FLOOR / c.steady;
-    let mut items: Vec<Item> =
-        cols.iter().filter(|k| k.force).map(|k| Item { name: k.name.clone(), values: series(k.col), scale: force_scale, tol: c.steady }).collect();
+    let mut items: Vec<Item> = cols
+        .iter()
+        .filter(|k| k.force)
+        .map(|k| {
+            let values = series(k.col);
+            let scale = match (run.table_axial.filter(|_| is(k, &["CFx", "CD"])), run.zero_angle.filter(|_| is(k, &["CFz", "CL"]))) {
+                (Some(add), _) => force_max.max((window_mean(&values) + add).max(0.0)) + FORCE_FLOOR / c.steady,
+                (None, Some(z)) => z.force,
+                (None, None) => force_scale,
+            };
+            Item { name: k.name.clone(), values, scale, tol: c.steady }
+        })
+        .collect();
     // The centre of pressure is `sign * moment / force`.
     let mut pair = |force: Option<&RawCol>, moment: Option<&RawCol>, sign: f64, xcp: &str| {
         let Some(mo) = moment else { return };
+        if let Some(z) = run.zero_angle.filter(|_| xcp == "xcp") {
+            items.push(Item { name: mo.name.clone(), values: series(mo.col), scale: z.cn * run.length_ratio, tol: c.xcp });
+            return;
+        }
         if let Some(f) = force {
             let (fv, mv) = (series(f.col), series(mo.col));
             if window_mean(&fv).abs() > XCP_MIN_FORCE * (c.steady * force_max + FORCE_FLOOR) {
@@ -1699,5 +1742,49 @@ mod tests {
         assert!(not_converged_warning(&ok).is_none());
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("\"counts\":{\"converged\":1,\"unfinished\":0,\"stalled\":2,\"limit_cycle\":0,\"diverged\":1,\"unknown\":1}"), "{json}");
+    }
+
+    #[test]
+    fn the_axial_force_is_judged_against_the_axial_coefficient_the_table_gives_the_node() {
+        // An alpha 0 Euler case at its floor whose pressure axial force (0.02) swings by 1.5 % with a period of 20 rows: beyond
+        // 0.5 % of its own force scale, within 0.5 % of the axial coefficient the table holds at the node (0.02 plus 0.43 of
+        // friction, base and fin drag).
+        let w = std::f64::consts::PI * 2.0;
+        let swing = |amp: f64| euler_history(400, |i| approach(i, -1.0, -9.0, 40.0), &mut |i| (0.02 + amp * (w * i as f64 / 20.0).sin(), 0.0, 0.0));
+        let own = classify(&swing(0.0003), 400, &euler_run(), &Criteria::default());
+        assert_ne!(own.status, Status::Converged, "{}", own.reason);
+        assert!(own.reason.contains("CFx"), "{}", own.reason);
+        let table = Run { table_axial: Some(0.43), ..euler_run() };
+        let c = classify(&swing(0.0003), 400, &table, &Criteria::default());
+        assert_eq!(c.status, Status::Converged, "{}", c.reason);
+        // A swing of 1.5 % of the axial coefficient of the table fails against it as well.
+        let big = classify(&swing(0.0068), 400, &table, &Criteria::default());
+        assert_ne!(big.status, Status::Converged, "{}", big.reason);
+        // The normal force keeps the force scale: a CFz swing of 1.5 % of it fails with the axial coefficient of the table set.
+        let cn = euler_history(400, |i| approach(i, -1.0, -9.0, 40.0), &mut |i| tracked(0.02, 0.4 * (1.0 + 0.015 * (w * i as f64 / 20.0).sin())));
+        assert_ne!(classify(&cn, 400, &table, &Criteria::default()).status, Status::Converged);
+    }
+
+    #[test]
+    fn the_normal_force_and_moment_of_an_offset_case_are_judged_on_the_case_at_the_smallest_positive_angle() {
+        // An alpha 0 case (CFx 0.02) whose CFz swings by 2e-4 and CMy by 3e-3 about 0 (period 20 rows): against its own force
+        // scale (0.022) both fail; against the case at alpha 4 (force scale 0.7, CN 0.7) CFz is within 0.5 % of 0.7 and the
+        // moment within 0.002 body lengths of the centre of pressure there (0.002 x 0.7 x 10 = 0.014).
+        let w = std::f64::consts::PI * 2.0;
+        let h = euler_history(400, |i| approach(i, -1.0, -9.0, 40.0), &mut |i| {
+            let s = (w * i as f64 / 20.0).sin();
+            (0.02, 2e-4 * s, 3e-3 * s)
+        });
+        let own = classify(&h, 400, &euler_run(), &Criteria::default());
+        assert_ne!(own.status, Status::Converged, "{}", own.reason);
+        let offset = Run { zero_angle: Some(ZeroAngleScale { force: 0.7, cn: 0.7 }), ..euler_run() };
+        let c = classify(&h, 400, &offset, &Criteria::default());
+        assert_eq!(c.status, Status::Converged, "{}", c.reason);
+        // A moment swing of 0.003 body lengths of the centre of pressure at alpha 4 (0.021) fails against it.
+        let far = euler_history(400, |i| approach(i, -1.0, -9.0, 40.0), &mut |i| (0.02, 0.0, 0.021 * (w * i as f64 / 20.0).sin()));
+        assert_ne!(classify(&far, 400, &offset, &Criteria::default()).status, Status::Converged);
+        // The axial force keeps its own scale.
+        let ax = euler_history(400, |i| approach(i, -1.0, -9.0, 40.0), &mut |i| (0.02 + 0.0003 * (w * i as f64 / 20.0).sin(), 0.0, 0.0));
+        assert_ne!(classify(&ax, 400, &offset, &Criteria::default()).status, Status::Converged);
     }
 }

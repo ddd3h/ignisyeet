@@ -2769,6 +2769,29 @@ IY-F536
 関連
     :ref:`IY-F535 <IY-F535>`、:ref:`sec-cfd-int-rans-accept`
 
+.. _IY-F537:
+
+IY-F537
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F537]: classified <status> on the scales its coefficients enter the table with (<reason>); on its own scales the run was classified <status> (<reason>)
+
+意味
+    Euler のケースを、係数が表に入るときの大きさで分類し直したら、計算のときの分類（ケース自身の力の大きさで比べた分類）と違う状態になった。軸力は表がそのノードに持つ軸力係数と比べ、``alpha_mode`` が ``mirror`` か ``offset`` の迎角 0 のケースでは、法線力とモーメントを同じ Mach 数で最も小さい正の迎角のケースの大きさで比べる（:ref:`sec-cfd-int-classification`）。ケースの状態、係数表のノードの状態、収束していないケースの数は、分類し直した状態をとる。係数とケースの ``done.json`` は計算のときのままである。
+
+主な原因
+    迎角 0 の Euler のケースで、圧力による小さな軸力や、ほぼ 0 の法線力とモーメントの揺れが、ケース自身の力の大きさに対しては許容を超えたが、表に入るときの大きさに対しては許容の内だった。
+
+対処
+    対処は要らない。理由の数値で、どの係数がどれだけ揺れていたかを確かめられる。
+
+関連
+    :ref:`IY-F528 <IY-F528>`、:ref:`IY-F529 <IY-F529>`、:ref:`sec-cfd-int-classification`
+
 .. _IY-F540:
 
 IY-F540

@@ -102,7 +102,7 @@ def main():
         "model": "40 MB per rank + bytes_per_node x nodes (summed over ranks)",
         "provenance": "rans_memory.csv, rans_before_memory.csv, rans_mesh_sweep.csv (mesher)"}
     out = {"description": "RANS (SA-neg) verification of the ignisyeet CFD mode; model-vs-model and model-vs-correlation comparisons "
-                          "(verification), no measured data", "date": "2026-10-07 (V8: 2026-10-20)",
+                          "(verification), no measured data", "date": "2026-10-07 (V8: 2026-11-09)",
            "tools": "SU2 8.3.0, Open MPI 5.0.11, gmsh 4.15.2", "machine": "i7-12700 (20 threads, 30 GB), shared with other jobs (V8: the machine of its entry)",
            "commits": "each data file header names its commit", "gates": g}
     path = os.path.join(d, "rans_verification.json")

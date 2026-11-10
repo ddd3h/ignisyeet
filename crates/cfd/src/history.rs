@@ -169,9 +169,11 @@ pub fn falling_rate(slope: f64, progress: f64, window: usize, falling: f64) -> O
 /// ([`falling_rate`]); `decay`: the decay rates (minus the least-squares slope over the last window, orders per iteration) of
 /// every residual the horizon is judged on. While one falls, the time constant `1 / (r ln 10)` of the slowest of those (a
 /// coefficient that converges with the residuals approaches its limit like `exp(-i / tau)`, so its remaining change is
-/// `|slope| tau`). Once none falls, the coefficients have little left to converge with and the trend is followed for at most
-/// `windows` windows of `window` rows: for the time constant of the slowest residual when that is shorter, for the full
-/// windows when one of them does not decay. The iteration limit of the run plays no part.
+/// `|slope| tau`). Once none falls, the trend is followed for at most `windows` windows of `window` rows: for the time
+/// constant of the slowest residual when that is shorter, for the full windows when one of them does not decay. The
+/// iteration limit of the run plays no part, so that the verdict on a history does not depend on it. A coefficient that
+/// keeps drifting after the residuals stopped, with a time constant much longer than the window, changes by more than the
+/// trend over this horizon.
 pub fn trend_horizon(falling: impl IntoIterator<Item = f64>, decay: impl IntoIterator<Item = f64>, window: usize, windows: f64) -> f64 {
     let tau = |r: f64| 1.0 / (r * std::f64::consts::LN_10);
     let slowest_falling = falling.into_iter().filter(|r| r.is_finite() && *r > 0.0).fold(f64::INFINITY, f64::min);
@@ -357,9 +359,9 @@ impl History {
     /// ([`History::coefficients_tight`]) and their extrapolated remaining change ([`History::trend_settled`]) are
     /// within [`EULER_TREND_FORCE`] of the force scale and [`EULER_TREND_XCP`] body lengths.
     ///
-    /// Sample rocket, Euler, 2 mm mesh, M 0.8, alpha 4 deg from the freestream: the residual passed 1e-6 at iteration
-    /// 103 with CN 0.56 % below its value at 1e-9.5 (a damped oscillation of about 0.8 %); this check accepts it at
-    /// iteration 220, 0.002 % from that value.
+    /// Sample rocket, Euler, 2 mm mesh, M 0.8, alpha 4 deg (started from a neighbouring solution, the limiter active in every
+    /// iteration): the residual passed 1e-6 at iteration 43 with CN 1.4 % below its value at iteration 135, where this check
+    /// first accepts it (the case stopped there; one row later CN differs by 0.002 %).
     pub fn euler_trend_settled(&self, window: usize, kind: StabilityKind, length_ratio: f64) -> bool {
         self.coefficients_tight(window, kind, length_ratio, EULER_TREND_FORCE, EULER_TREND_XCP)
             && self.trend_settled(window, kind, length_ratio, EULER_TREND_FORCE, EULER_TREND_XCP)

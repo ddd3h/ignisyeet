@@ -2051,7 +2051,7 @@ def cost_stages(f, d, cfd):
         ("係数表：部品積み上げ法", t("aero", "barrowman"), "m"),
         ("係数表：パネル法", t("aero", "panel"), "m"),
         ("係数表：CFD（Euler、16 ケース、4 ランク）", float(q.loc["euler_matrix_16_cases", "wall_s"]), "q"),
-        ("係数表：CFD（RANS、20 ケース、8 ランク × 2）", float(q.loc["rans_table_20_cases", "wall_s"]), "q"),
+        (f"係数表：CFD（RANS、20 ケース、8 ランク × {int(q.loc['rans_table_20_cases', 'parallel_cases'])}）", float(q.loc["rans_table_20_cases", "wall_s"]), "q"),
         ("飛翔 1 回（rk4）", t("sim", "rk4"), "m"),
         ("飛翔 1 回（rk45）", t("sim", "rk45"), "m"),
         ("落下分散：風の格子 112 飛翔（rk4）", t("dispersion", "wind_grid 112 flights, rk4"), "m"),

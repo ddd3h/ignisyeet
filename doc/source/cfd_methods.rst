@@ -572,7 +572,7 @@ RANS は、平板の摩擦が NASA TMR の SA の解や van Driest II と 1.2 % 
 RANS で確かめていない、または基準を満たさない条件は次のとおりである（検証の項目と結果は :numref:`tbl-rans-gates`）。
 
 * 亜音速の :math:`\alpha=0` の非対称：底面の後ろの剥離した流れの非対称な解で、:math:`M=0.8` の :math:`C_N(0)` が残る。``alpha_mode = "mirror"`` が :math:`\pm\alpha` の組合せで取り除く。
-* 迎角 0 の収束：サンプル機体の係数表（既定の設定）で収束と判定されたのは 20 ケースのうち 17 ケースで、基準の 90 % に届かない。:math:`M=0.3`、0.8、2 の :math:`\alpha=0` は残差の低下が止まった（停滞。:ref:`sec-cfd-rans-table`）。Basic Finner でも、56 ケースのうち 7 ケース（:math:`M=1.832`、2.375、3.734、4.3 の :math:`\alpha=0` と、1.832 の :math:`-1^\circ`、2.375 の :math:`-4^\circ`、3.734 の :math:`+4^\circ`）が停滞した（:ref:`sec-validation-results`）。
+* 迎角 0 の収束：一様流から始めた :math:`\alpha=0` のケースは、残差の下がりが必要な 3 桁に届かず停滞と判定されることがあり、そのときは収束した隣のケースの解から解き直す（:ref:`sec-cfd-int-rans-accept`）。サンプル機体の係数表（既定の設定）では、:math:`M=0.3`、0.8、2 の :math:`\alpha=0` が解き直しで収束し、20 ケースすべてが収束した（:ref:`sec-cfd-rans-table`）。隣のケースは一様流からの解から始めているので、この一致は、解が始め方によらないことまでは示さない。Basic Finner の記録（解き直しのない版で解いた）では、56 ケースのうち 7 ケース（:math:`M=1.832`、2.375、3.734、4.3 の :math:`\alpha=0` と、1.832 の :math:`-1^\circ`、2.375 の :math:`-4^\circ`、3.734 の :math:`+4^\circ`）が停滞した（:ref:`sec-validation-results`）。
 * 底面の流れ、壁関数の ``yplus``：確かめていない。CAD のモデルの解は、Basic Finner の実測との比較だけで、検証（基準解やメッシュの収束との比較）はしていない。
 
 検証の全体は :ref:`page-vv-cfd-verification` にある。

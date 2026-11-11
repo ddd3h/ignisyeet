@@ -41,7 +41,7 @@
 //! (clamped PCHIP) ratio CFD / Barrowman of the usable Mach numbers.
 
 use crate::config::FlowModel;
-use crate::config::ShapeSymmetry;
+use crate::config::{AlphaMode, ShapeSymmetry};
 use crate::forces::{axial_terms, scale_damping, AxialRow, BodyCoeffs6};
 use crate::table::{grid, odd_slope, Pchip};
 use aero::table::{angle_axis, Coeffs6, TableMeta};
@@ -280,6 +280,21 @@ fn complete(pts: &[(f64, f64, BodyCoeffs6)], shape: ShapeSymmetry, average: bool
         }
     }
     out
+}
+
+/// Whether the table built from the points of Mach number `mach` uses the normal force and pitch moment (`CZ`, `Cm`) of its
+/// `(0, 0)` point in `mode` ([`complete`]): `offset` subtracts them from every point; `mirror` subtracts them too, and the average
+/// with the mirror images cancels them only where the image of every point at a nonzero angle of attack is solved; a `single`
+/// table of an axisymmetric shape sets them to zero, of another shape it keeps them. Measured on [`complete`] itself, which is
+/// linear in the coefficients: the points that have coefficients, with a unit `CZ` and `Cm` at `(0, 0)` and zero elsewhere.
+pub fn zero_angle_normal_read(points: &[SolvedPoint6], mach: f64, shape: ShapeSymmetry, mode: AlphaMode) -> bool {
+    let unit = BodyCoeffs6 { cz: 1.0, cm: 1.0, ..BodyCoeffs6::default() };
+    let pts: Vec<(f64, f64, BodyCoeffs6)> = points
+        .iter()
+        .filter(|p| p.mach == mach && p.coeffs.is_some())
+        .map(|p| (p.alpha_deg, p.beta_deg, if p.alpha_deg == 0.0 && p.beta_deg == 0.0 { unit } else { BodyCoeffs6::default() }))
+        .collect();
+    complete(&pts, shape, mode == AlphaMode::Mirror, mode == AlphaMode::Offset).values().any(|c| c.cz != 0.0 || c.cm != 0.0)
 }
 
 type Acc = BTreeMap<(i64, i64), ([f64; 6], usize)>;
@@ -912,5 +927,40 @@ mod tests {
         let (model_base, cfd_base) = (build(false).lookup6(0.5, 0.0, 0.0), build(true).lookup6(0.5, 0.0, 0.0));
         assert!((-cfd_base.cx_off - (0.3 + b.extra + r)).abs() < 1e-6, "{}", cfd_base.cx_off);
         assert!((-model_base.cx_off - (0.3 + b.base + b.extra + r)).abs() < 1e-6, "{}", model_base.cx_off);
+    }
+
+    #[test]
+    fn the_general_table_reads_the_zero_angle_normal_force_unless_the_mirror_images_cancel_it() {
+        let p = |a: f64, b: f64, solved: bool| SolvedPoint6 {
+            mach: 0.5,
+            alpha_deg: a,
+            beta_deg: b,
+            coeffs: solved.then_some(BodyCoeffs6 { cx: -0.3, cy: 0.01 * b, cz: -0.05 * a, cl: 0.0, cm: 0.08 * a, cn: -0.02 * b }),
+        };
+        // Whether the completed points change when the (0, 0) normal force and pitch moment change.
+        let changes = |pts: &[SolvedPoint6], shape: ShapeSymmetry, mode: AlphaMode| {
+            let raw = |moved: bool| -> Vec<(f64, f64, BodyCoeffs6)> {
+                pts.iter()
+                    .filter_map(|q| q.coeffs.map(|c| (q.alpha_deg, q.beta_deg, c)))
+                    .map(|(a, b, c)| if moved && a == 0.0 && b == 0.0 { (a, b, BodyCoeffs6 { cz: c.cz + 0.01, cm: c.cm + 0.02, ..c }) } else { (a, b, c) })
+                    .collect()
+            };
+            let done = |moved: bool| complete(&raw(moved), shape, mode == AlphaMode::Mirror, mode == AlphaMode::Offset);
+            done(false).iter().zip(done(true).iter()).any(|((_, x), (_, y))| (x.cz, x.cm) != (y.cz, y.cm))
+        };
+        let every = [p(0.0, 0.0, true), p(4.0, 0.0, true), p(-4.0, 0.0, true), p(0.0, 4.0, true), p(4.0, 4.0, true), p(-4.0, 4.0, true)];
+        let one_side = [p(0.0, 0.0, true), p(4.0, 0.0, true), p(-4.0, 0.0, false), p(0.0, 4.0, true), p(4.0, 4.0, true), p(-4.0, 4.0, true)];
+        for (pts, shape, mode, read) in [
+            (every.as_slice(), ShapeSymmetry::Axisymmetric, AlphaMode::Mirror, false),
+            (&one_side, ShapeSymmetry::Axisymmetric, AlphaMode::Mirror, true),
+            (&every, ShapeSymmetry::PitchPlane, AlphaMode::Mirror, true),
+            (&every, ShapeSymmetry::None, AlphaMode::Mirror, true),
+            (&every, ShapeSymmetry::Axisymmetric, AlphaMode::Offset, true),
+            (&every, ShapeSymmetry::Axisymmetric, AlphaMode::Single, false),
+            (&every, ShapeSymmetry::PitchPlane, AlphaMode::Single, true),
+        ] {
+            assert_eq!(zero_angle_normal_read(pts, 0.5, shape, mode), read, "{shape:?} {mode:?} {pts:?}");
+            assert_eq!(changes(pts, shape, mode), read, "{shape:?} {mode:?} {pts:?}");
+        }
     }
 }

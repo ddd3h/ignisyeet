@@ -772,6 +772,16 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
        ``aero.cfd.rans_base``
           文字列、``"model"``
      - RANS の底面抗力の出どころ。``"model"`` は部品積み上げ法の底面抗力、``"cfd"`` は RANS が平らな底面に積分した力。RANS だけで ``"cfd"`` を指定できる。``"cfd"`` の底面抗力は適格性を確認していない相互比較の値のラベル（``CFD base: unqualified cross-check``）が付き、表を作るときに :ref:`IY-F548 <IY-F548>` を出す。どちらでも、CFD の底面の力はモデルの底面抗力と並べて記録する（:ref:`sec-cfd-post`、:ref:`sec-cfd-base-check`）。
+   * - .. _cfg-aero-cfd-recheck_stalls:
+
+       ``aero.cfd.recheck_stalls``
+          文字列、``"cold"``
+     - RANS で、停滞と判定されたケースのうち、実行の最後に同じ Mach 数の収束した隣のケースの解から解き直すものを選ぶ。``"cold"`` は、一様流から始めたケースのうち、密度の残差の下がりが必要な 3 桁に届かずに停滞したものだけを解き直す。``"any"`` は、横滑り 0 でロールのない停滞したケースをすべて解き直す（隣のケースの解から始めて停滞したケースも含む）。解き直しは 1 ケースにつき 1 回で、採るかどうかの判定は :ref:`sec-cfd-int-rans-accept` にある。RANS だけで ``"any"`` を指定できる（:ref:`IY-C150 <IY-C150>`）。
+   * - .. _cfg-aero-cfd-recheck_match:
+
+       ``aero.cfd.recheck_match``
+          文字列、``"table"``
+     - RANS で、停滞したケースの解き直しを採るときに、停滞した結果と一致していなければならない係数を選ぶ。``"table"`` は、軸力、法線力、モーメントのうち、表がそのケースから使うものだけを比べる。``alpha_mode = "mirror"`` で、形状が :math:`y=0` と :math:`z=0` について対称で、その Mach 数のどの迎角にも正負の両方の結果があるとき、迎角 0 のケースの法線力とモーメントは表に入らない（:ref:`sec-cfd-alpha-mode`）。そのケースでは軸力だけを比べる。ほかのケースでは、軸力、法線力、モーメントを比べる。``"full"`` は、いつも三つを比べる。許容の大きさはどちらでも同じである。値を変えると、前の実行の解き直しもその値で判定し直す。解き直した結果が残っていれば、計算はしない。RANS だけで ``"full"`` を指定できる（:ref:`IY-C151 <IY-C151>`）。
    * - .. _cfg-aero-cfd-iterations:
 
        ``aero.cfd.iterations``

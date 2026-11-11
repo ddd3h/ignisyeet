@@ -1227,7 +1227,7 @@ fn aero_options(cfg: &Config) -> Result<AeroOptions> {
 
 /// Version of the aerodynamic model and of the table layout. Bump it whenever a change of the code
 /// alters the coefficients computed from the same inputs, so that older cached tables are rebuilt.
-const MODEL_VERSION: u32 = 16;
+const MODEL_VERSION: u32 = 17;
 
 /// The part of the aero settings that determines the table: unused method blocks and the
 /// resource/path-only CFD fields do not change the coefficients and are left out.
@@ -4059,6 +4059,30 @@ mod tests {
         // The label of a table without a record follows the configuration that builds it.
         assert!(!configured_cfd_base(&on) && configured_cfd_base(&cfg("cfd", "rans", "rans_base = \"cfd\"")));
         assert!(!configured_cfd_base(&cfg("barrowman", "rans", "rans_base = \"cfd\"")));
+    }
+
+    #[test]
+    fn the_recheck_keys_are_in_the_cache_key_of_rans_tables_only_when_they_differ_from_the_default() {
+        let text = include_str!("../../../examples/sample.toml");
+        let cfd_text = |model: &str, extra: &str| {
+            let t = text.replace("method = \"barrowman\"", "method = \"cfd\"");
+            format!("{t}\n[aero.cfd]\nmodel = \"{model}\"\nmachs = [1.8, 2.4]\nalphas_deg = [0, 4]\n{extra}\n")
+        };
+        let cfg = |model: &str, extra: &str| load_sample(&cfd_text(model, extra));
+        // The verdict of a re-check changes which stored result the table takes, not the SU2 input of a case: the keys enter the
+        // cache key of the table only, and only when they differ from the default.
+        let unset = cfg("rans", "");
+        let spelled = cfg("rans", "recheck_stalls = \"cold\"\nrecheck_match = \"table\"");
+        assert_eq!(source_hash(&unset).unwrap(), source_hash(&spelled).unwrap());
+        for extra in ["recheck_stalls = \"any\"", "recheck_match = \"full\""] {
+            assert_ne!(source_hash(&unset).unwrap(), source_hash(&cfg("rans", extra)).unwrap(), "{extra}");
+        }
+        // Euler: a value other than the default is refused.
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        for (extra, code) in [("recheck_stalls = \"any\"", "[IY-C150]"), ("recheck_match = \"full\"", "[IY-C151]")] {
+            let e = Config::from_value(toml::from_str(&cfd_text("euler", extra)).unwrap(), Some(&examples)).unwrap_err().to_string();
+            assert!(e.contains(code), "{e}");
+        }
     }
 
     #[test]

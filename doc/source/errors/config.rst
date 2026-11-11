@@ -2673,6 +2673,52 @@ IY-C149
 関連
     :ref:`cfg-research-force`、:ref:`sec-research`
 
+.. _IY-C150:
+
+IY-C150
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C150]: aero.cfd.recheck_stalls = "any" needs model = "rans": the Euler cases are classified at the end of a run and no stall is solved again (leave the key out or write "cold")
+
+意味
+    ``model = "euler"`` で ``recheck_stalls = "any"`` を指定した。停滞したケースを隣のケースの解から解き直すのは RANS だけである。Euler のケースは、実行の最後に、表に入る大きさで分類し直す。
+
+主な原因
+    RANS の設定を Euler の設定に切り替えたときに、``recheck_stalls`` を消し忘れた。
+
+対処
+    ``recheck_stalls`` を消すか ``"cold"`` にする。
+
+関連
+    :ref:`cfg-aero-cfd-recheck_stalls`、:ref:`sec-cfd-int-rans-accept`
+
+.. _IY-C151:
+
+IY-C151
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C151]: aero.cfd.recheck_match = "full" needs model = "rans": the Euler cases are classified at the end of a run and no stall is solved again (leave the key out or write "table")
+
+意味
+    ``model = "euler"`` で ``recheck_match = "full"`` を指定した。解き直しと停滞した結果の一致を比べるのは RANS だけである。
+
+主な原因
+    RANS の設定を Euler の設定に切り替えたときに、``recheck_match`` を消し忘れた。
+
+対処
+    ``recheck_match`` を消すか ``"table"`` にする。
+
+関連
+    :ref:`cfg-aero-cfd-recheck_match`、:ref:`sec-cfd-int-rans-accept`
+
 .. _IY-C500:
 
 IY-C500

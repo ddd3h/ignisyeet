@@ -111,6 +111,20 @@ pub fn apply_alpha_mode(points: &[SolvedPoint], mode: AlphaMode) -> (Vec<SolvedP
     (out, asym)
 }
 
+/// Whether the table that [`apply_alpha_mode`] makes of `points` uses the normal force and moment of the `alpha = 0` point of Mach
+/// number `mach`: `offset` subtracts them from every angle and `single` keeps them; `mirror` takes the odd part of each `+-alpha`
+/// pair and subtracts them only at an angle whose pair has coefficients on one side alone (a failed partner, or no negative
+/// angles at all).
+pub fn zero_angle_normal_read(points: &[SolvedPoint], mode: AlphaMode, mach: f64) -> bool {
+    match mode {
+        AlphaMode::Single | AlphaMode::Offset => true,
+        AlphaMode::Mirror => {
+            let solved = |a: f64| points.iter().any(|p| p.mach == mach && p.alpha_deg == a && p.coeffs.is_some());
+            points.iter().filter(|p| p.mach == mach && p.alpha_deg > 0.0).any(|p| solved(p.alpha_deg) != solved(-p.alpha_deg))
+        }
+    }
+}
+
 /// What the table builder derived.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TableFill {
@@ -530,6 +544,41 @@ mod tests {
         let (s, a) = apply_alpha_mode(&pos, AlphaMode::Single);
         assert_eq!(s[1].coeffs.unwrap().cn, 1.3);
         assert_eq!(a.len(), 1);
+    }
+
+    #[test]
+    fn the_table_reads_the_zero_angle_normal_force_unless_every_mirror_pair_is_solved() {
+        let pt = |a: f64, solved: bool| SolvedPoint { mach: 0.5, alpha_deg: a, coeffs: solved.then_some(BodyCoeffs { cn: 0.05 * a, ca: 0.3, mom: -0.08 * a }) };
+        // Whether the table built by apply_alpha_mode changes when the alpha = 0 normal force and moment change.
+        let changes = |p: &[SolvedPoint], mode: AlphaMode| {
+            let moved: Vec<SolvedPoint> = p
+                .iter()
+                .map(|q| match (q.alpha_deg == 0.0, q.coeffs) {
+                    (true, Some(c)) => SolvedPoint { coeffs: Some(BodyCoeffs { cn: c.cn + 0.01, mom: c.mom + 0.02, ..c }), ..*q },
+                    _ => *q,
+                })
+                .collect();
+            let (a, _) = apply_alpha_mode(p, mode);
+            let (b, _) = apply_alpha_mode(&moved, mode);
+            a.iter().zip(&b).any(|(x, y)| x.coeffs.map(|c| (c.cn, c.mom)) != y.coeffs.map(|c| (c.cn, c.mom)))
+        };
+        let every = [pt(0.0, true), pt(2.0, true), pt(4.0, true), pt(-2.0, true), pt(-4.0, true)];
+        let one_side = [pt(0.0, true), pt(2.0, true), pt(4.0, true), pt(-2.0, true), pt(-4.0, false)];
+        let neither = [pt(0.0, true), pt(2.0, true), pt(4.0, false), pt(-2.0, true), pt(-4.0, false)];
+        let positive_only = [pt(0.0, true), pt(2.0, true), pt(4.0, true)];
+        let other_mach = [every.as_slice(), &[SolvedPoint { mach: 0.8, ..pt(4.0, true) }]].concat();
+        for (p, mode, read) in [
+            (every.as_slice(), AlphaMode::Mirror, false),
+            (&one_side, AlphaMode::Mirror, true),
+            (&neither, AlphaMode::Mirror, false),
+            (&positive_only, AlphaMode::Mirror, true),
+            (&other_mach, AlphaMode::Mirror, false),
+            (&every, AlphaMode::Offset, true),
+            (&positive_only, AlphaMode::Single, true),
+        ] {
+            assert_eq!(zero_angle_normal_read(p, mode, 0.5), read, "{mode:?} {p:?}");
+            assert_eq!(changes(p, mode), read, "{mode:?} {p:?}");
+        }
     }
 
     #[test]

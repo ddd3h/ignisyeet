@@ -269,6 +269,32 @@ pub enum RansBase {
     Cfd,
 }
 
+/// RANS: which stalled cases are solved again from their converged neighbour at the end of a run (see `runner`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RecheckStalls {
+    /// The stalls of the cases started from the freestream whose density residual stayed short of the drop below the peak of their
+    /// own startup: the peak lies only 2-3 orders above the floor of the second-order stage, so such a case cannot converge by the
+    /// rule although its coefficients are those a warm start reaches.
+    #[default]
+    Cold,
+    /// Every stall of a case at sideslip 0 without roll, the warm starts as well.
+    Any,
+}
+
+/// RANS: which coefficients of the re-solve of a stall have to agree with the stalled result (see `runner`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RecheckMatch {
+    /// The coefficients the table takes from the case: the axial force alone at alpha 0 of an axisymmetric `mirror` table whose
+    /// angles of that Mach number all have a result at both signs ([`crate::table::zero_angle_normal_read`]); otherwise the axial
+    /// and normal force and the moment.
+    #[default]
+    Table,
+    /// The axial and normal force and the moment of every case.
+    Full,
+}
+
 /// `REF_DIMENSIONALIZATION` of the SI formulation: SU2 solves in the units of the input.
 pub const REF_DIMENSIONAL: &str = "DIMENSIONAL";
 /// `REF_DIMENSIONALIZATION` of the non-dimensional formulation: the freestream pressure, density and temperature are 1.
@@ -446,6 +472,14 @@ pub struct CfdOptions {
     /// RANS: source of the base drag, see [`RansBase`].
     #[serde(skip_serializing_if = "is_default")]
     pub rans_base: RansBase,
+    /// RANS: which stalls are solved again from their converged neighbour, see [`RecheckStalls`]. Not part of the input of a case
+    /// (the verdict decides which stored result the table takes); written, and with it part of the cache key of the table, only
+    /// when it is not the default.
+    #[serde(skip_serializing_if = "is_default")]
+    pub recheck_stalls: RecheckStalls,
+    /// RANS: what the re-solve of a stall has to agree on with the stalled result, see [`RecheckMatch`]. Written as `recheck_stalls`.
+    #[serde(skip_serializing_if = "is_default")]
+    pub recheck_match: RecheckMatch,
     /// Convective scheme.
     pub scheme: Scheme,
     /// Slope limiter of the second-order reconstruction of `scheme = "roe"` and `"hllc"`, see [`Limiter`]. RANS: unset means
@@ -537,6 +571,8 @@ impl Default for CfdOptions {
             cfl: 5.0,
             convergence: 1e-6,
             rans_base: RansBase::Model,
+            recheck_stalls: RecheckStalls::Cold,
+            recheck_match: RecheckMatch::Table,
             scheme: Scheme::Roe,
             limiter: None,
             nondimensional: None,
@@ -915,6 +951,18 @@ impl CfdOptions {
         }
         if self.rans_base == RansBase::Cfd && self.model != FlowModel::Rans {
             bail!("[IY-C124] aero.cfd.rans_base = \"cfd\" needs model = \"rans\" (the inviscid base pressure is not used)");
+        }
+        if self.recheck_stalls != RecheckStalls::Cold && self.model != FlowModel::Rans {
+            bail!(
+                "[IY-C150] aero.cfd.recheck_stalls = \"any\" needs model = \"rans\": the Euler cases are classified at the end of a run and \
+                 no stall is solved again (leave the key out or write \"cold\")"
+            );
+        }
+        if self.recheck_match != RecheckMatch::Table && self.model != FlowModel::Rans {
+            bail!(
+                "[IY-C151] aero.cfd.recheck_match = \"full\" needs model = \"rans\": the Euler cases are classified at the end of a run and \
+                 no stall is solved again (leave the key out or write \"table\")"
+            );
         }
         if self.roll_damping && self.model == FlowModel::Rans {
             bail!("[IY-C125] aero.cfd.roll_damping is only implemented for model = \"euler\"");
@@ -1550,6 +1598,32 @@ mod tests {
         assert!(e.starts_with("[IY-C146] ") && e.contains("model = \"rans\""), "{e}");
         CfdOptions { wake_refinement: false, ..Default::default() }.validate().unwrap();
         assert!(!CfdOptions { wake_refinement: true, ..Default::default() }.refines_wake());
+    }
+
+    #[test]
+    fn the_recheck_keys_default_to_the_cold_stalls_and_the_table_coefficients_and_are_written_only_when_changed() {
+        let parse = |t: &str| serde_json::from_str::<CfdOptions>(t).unwrap();
+        // Unset and the spelled-out defaults are one setting, not written (the cache keys of the configurations without the keys
+        // are unchanged).
+        let unset = parse(r#"{"model":"rans"}"#);
+        let spelled = parse(r#"{"model":"rans","recheck_stalls":"cold","recheck_match":"table"}"#);
+        assert_eq!((unset.recheck_stalls, unset.recheck_match), (RecheckStalls::Cold, RecheckMatch::Table));
+        assert_eq!(serde_json::to_string(&unset).unwrap(), serde_json::to_string(&spelled).unwrap());
+        assert!(!serde_json::to_string(&spelled).unwrap().contains("recheck"));
+        // The other values are written, so that they enter the cache key of the table.
+        let other = parse(r#"{"model":"rans","recheck_stalls":"any","recheck_match":"full"}"#);
+        assert_eq!((other.recheck_stalls, other.recheck_match), (RecheckStalls::Any, RecheckMatch::Full));
+        let text = serde_json::to_string(&other).unwrap();
+        assert!(text.contains("\"recheck_stalls\":\"any\"") && text.contains("\"recheck_match\":\"full\""), "{text}");
+        other.validate().unwrap();
+        assert!(serde_json::from_str::<CfdOptions>(r#"{"recheck_stalls":"warm"}"#).is_err());
+        assert!(serde_json::from_str::<CfdOptions>(r#"{"recheck_match":"all"}"#).is_err());
+        // Euler solves no stall again: a value other than the default is an error, the defaults are accepted.
+        let e = CfdOptions { recheck_stalls: RecheckStalls::Any, ..Default::default() }.validate().unwrap_err().to_string();
+        assert!(e.starts_with("[IY-C150] aero.cfd.recheck_stalls") && e.contains("model = \"rans\""), "{e}");
+        let e = CfdOptions { recheck_match: RecheckMatch::Full, ..Default::default() }.validate().unwrap_err().to_string();
+        assert!(e.starts_with("[IY-C151] aero.cfd.recheck_match") && e.contains("model = \"rans\""), "{e}");
+        CfdOptions { recheck_stalls: RecheckStalls::Cold, recheck_match: RecheckMatch::Table, ..Default::default() }.validate().unwrap();
     }
 
     #[test]

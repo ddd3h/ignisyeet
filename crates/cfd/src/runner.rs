@@ -99,11 +99,14 @@
 //! A case started from the freestream that ends on a `Stalled` verdict with the density residual short of [`RANS_RHO_DROP`] below
 //! the peak of its own startup ([`cold_stall`]: that peak lies only 2-3 orders above the floor of the second-order stage) is solved
 //! again at the end of the run as a warm start from the converged case of its Mach number nearest in angle of attack
-//! ([`recheck_cold_stall`]): converged by the rules and with coefficients that agree with the cold result, it becomes the case's
-//! result (IY-F535); otherwise the cold result is kept (IY-F536). A re-solve that the divergence rule kills is run once more
-//! from the same restart with the SA equation at [`crate::su2cfg::RANS_WARM_RETRY_TURB_CFL`] of the flow CFL (IY-F551) before
-//! it counts as failed. A cold stall of an earlier run is checked the same way, its neighbour solved again when the restart
-//! file it needs is gone.
+//! ([`recheck_stall`]); with `recheck_stalls = "any"`, so is every other stalled case at sideslip 0 without roll. Converged by the
+//! rules and with coefficients that agree with the stalled result (with `recheck_match = "table"`, the default, those the table
+//! reads: the axial force alone at alpha 0 of a mirror table of a shape symmetric about both planes whose angles all have a result
+//! at both signs, [`normal_read`]), the re-solve becomes the case's result (IY-F535); otherwise the stalled result is kept
+//! (IY-F536). A re-solve that the divergence rule kills is run once more from the same restart with the SA equation at
+//! [`crate::su2cfg::RANS_WARM_RETRY_TURB_CFL`] of the flow CFL (IY-F551) before it counts as failed. A stall of an earlier run is
+//! checked the same way, its neighbour solved again when the restart file it needs is gone, and the verdict of a re-check of an
+//! earlier run is judged again with the options of the run from the two kept results, without a solve ([`rejudge_recheck`]).
 //!
 //! Every end but a `Converged` one the classification confirms goes through [`limit_outcome`] ([`rans_end`]): a case classified
 //! `diverged` or `unknown` fails (IY-F119) whichever verdict ended it, a `Stalled` or `LimitCycle` one included, and a warm
@@ -144,7 +147,7 @@
 //! diverged second-order stage of a cold case is repeated once from the startup solution with the same settings. A diverged
 //! second-order stage of a warm start is repeated once from the same restart with the SA equation at 0.2 of the flow CFL, the CFL
 //! limit of the flow equations unchanged (IY-F551); when that diverges as well, the case is solved from the freestream (IY-F525),
-//! and the re-solve of a cold stall is given up (IY-F536).
+//! and the re-solve of a stall is given up (IY-F536).
 //! Every repeat is recorded as a warning; a second divergence fails the case. Failed cases are reported together at the
 //! end as `error[IY-F1nn]: aero.cfd: case ... failed: <reason>`;
 //! a kill by signal 9 adds the memory estimate per case to the reason. Case directories are named
@@ -182,7 +185,7 @@
 use crate::case::{
     case_hash, case_list, read_done, warm_start_source_for, write_done, write_failed, AxialRecord, CaseResult, CaseSpec, FailedRecord, ResidualPeak,
 };
-use crate::config::{AlphaMode, CfdOptions, FlowModel};
+use crate::config::{AlphaMode, CfdOptions, FlowModel, RecheckMatch, RecheckStalls};
 use crate::convergence::{classify, Classification, Criteria, Reference, Run, Status, ZeroAngleScale};
 use crate::forces::{BodyCoeffs, BodyCoeffs6, MarkerCoeffs, Su2Coeffs, Su2Coeffs6};
 use crate::history::{summarize, History, HistorySummary, StabilityKind};
@@ -1583,7 +1586,7 @@ fn judge_euler(
 
 /// RANS case: cold start in two stages (first-order startup, then second order restarted from it) or, with a warm
 /// start, the second-order stage only; a failed warm start is repeated cold unless `solve_cold_again` is `false` (the re-check of
-/// a cold stall, [`recheck_cold_stall`], which keeps the cold result instead). A warm start that the divergence rule kills is first
+/// a stall, [`recheck_stall`], which keeps the stalled result instead). A warm start that the divergence rule kills is first
 /// run once more from the same restart with the CFL of the SA equation at [`crate::su2cfg::RANS_WARM_RETRY_TURB_CFL`] of the flow
 /// CFL (IY-F551). Judged by [`rans_verdict`].
 fn run_rans_case(
@@ -1933,7 +1936,7 @@ fn run_rans_case_noted(
 /// Cause 1 of the RANS stalls: a case started from the freestream (its startup history is in `dir`) whose verdict was a stall with
 /// the density residual short of [`RANS_RHO_DROP`] below the peak of its own startup ([`cold_stall_drop`]), sideslip 0, no roll,
 /// not checked yet. The reference of a cold case lies only 2-3 orders above the floor of the second-order stage, so it cannot
-/// converge by the rule although its coefficients are those a warm start reaches; [`recheck_cold_stall`] checks that.
+/// converge by the rule although its coefficients are those a warm start reaches; [`recheck_stall`] checks that.
 fn cold_stall(o: &CaseOutcome, dir: &Path) -> bool {
     let Some(r) = o.result.as_ref() else { return false };
     o.spec.beta_deg == 0.0
@@ -1941,8 +1944,23 @@ fn cold_stall(o: &CaseOutcome, dir: &Path) -> bool {
         && r.stalled
         && !r.converged
         && dir.join("history_startup.csv").exists()
-        && !r.warnings.iter().any(|w| w.starts_with("[IY-F535]") || w.starts_with("[IY-F536]"))
+        && !rechecked(r)
         && cold_stall_drop(r, dir).is_some_and(|d| d < RANS_RHO_DROP)
+}
+
+/// Whether the result carries the verdict of a re-check ([`recheck_stall`]).
+fn rechecked(r: &CaseResult) -> bool {
+    r.warnings.iter().any(|w| w.starts_with("[IY-F535]") || w.starts_with("[IY-F536]"))
+}
+
+/// Whether the outcome `o` (its run in `dir`) is a stall that `mode` solves again from a converged neighbour and that has not been
+/// checked yet: a cold stall ([`cold_stall`]), and with [`RecheckStalls::Any`] every stall of a case at sideslip 0 without roll.
+fn stall_to_recheck(o: &CaseOutcome, dir: &Path, mode: RecheckStalls) -> bool {
+    cold_stall(o, dir)
+        || (mode == RecheckStalls::Any
+            && o.spec.beta_deg == 0.0
+            && o.spec.roll_hat == 0.0
+            && o.result.as_ref().is_some_and(|r| r.stalled && !r.converged && !rechecked(r)))
 }
 
 /// The density drop below the reference that kept a stalled RANS case in `dir` from converging: the smaller of the median drop of
@@ -1968,7 +1986,7 @@ fn converged_neighbour(cases: &[CaseSpec], outcomes: &[Option<CaseOutcome>], c: 
         })
 }
 
-/// Files of the cold run of a case that is solved again from its neighbour ([`recheck_cold_stall`]), and the names they are kept under.
+/// Files of the cold run of a case that is solved again from its neighbour ([`recheck_stall`]), and the names they are kept under.
 const COLD_FILES: [(&str, &str); 9] = [
     ("case.cfg", "case_cold.cfg"),
     ("su2.log", "su2_cold.log"),
@@ -1981,6 +1999,17 @@ const COLD_FILES: [(&str, &str); 9] = [
     ("done.json", "done_cold.json"),
 ];
 
+/// Files of the stalled run of a warm start that is solved again from its neighbour (`recheck_stalls = "any"`), and the names they
+/// are kept under.
+const STALLED_FILES: [(&str, &str); 6] = [
+    ("case.cfg", "case_stalled.cfg"),
+    ("su2.log", "su2_stalled.log"),
+    ("history.csv", "history_stalled.csv"),
+    ("surface_flow.csv", "surface_flow_stalled.csv"),
+    ("surface_flow.vtk", "surface_flow_stalled.vtk"),
+    ("done.json", "done_stalled.json"),
+];
+
 /// Files of a re-solve that is not taken, kept for the record.
 const WARM_FILES: [(&str, &str); 6] = [
     ("case.cfg", "case_warm.cfg"),
@@ -1990,6 +2019,21 @@ const WARM_FILES: [(&str, &str); 6] = [
     ("surface_flow.vtk", "surface_flow_warm.vtk"),
     ("done.json", "done_warm.json"),
 ];
+
+/// The names the files of the stalled run of a re-check are kept under: [`COLD_FILES`] for a cold start, [`STALLED_FILES`] for a
+/// warm one.
+fn stalled_files(cold: bool) -> &'static [(&'static str, &'static str)] {
+    if cold {
+        &COLD_FILES
+    } else {
+        &STALLED_FILES
+    }
+}
+
+/// The name `done.json` of a run is kept under in `names`.
+fn kept_done(names: &[(&'static str, &'static str)]) -> &'static str {
+    names.iter().find(|(from, _)| *from == "done.json").map(|&(_, to)| to).expect("the files of a run include done.json")
+}
 
 /// Renames the files of a finished run of a case to the names they are kept under (a file the run did not write is skipped).
 fn keep_stage_files(dir: &Path, names: &[(&str, &str)]) -> Result<()> {
@@ -2017,8 +2061,9 @@ fn restore_stage_files(dir: &Path, names: &[(&str, &str)]) -> Result<()> {
 /// within the force tolerance times the body length where `CN` is too small to define it. The normal force and moment of an
 /// angle-0 case of a mirror or offset table (`zero_angle`, [`offset_partner`]) are judged on the
 /// case at the smallest positive angle: the normal force within the force tolerance of its force scale, the moment within the
-/// centre-of-pressure tolerance times its `|CN|`. The text gives the differences.
-fn coefficients_agree(a: &BodyCoeffs, b: &BodyCoeffs, body_length: f64, zero_angle: Option<ZeroAngleScale>) -> (bool, String) {
+/// centre-of-pressure tolerance times its `|CN|`; when the table does not read them (`normal_read = false`, [`normal_read`]), the
+/// axial force alone is compared. The text gives the differences, those not compared as well.
+fn coefficients_agree(a: &BodyCoeffs, b: &BodyCoeffs, body_length: f64, zero_angle: Option<ZeroAngleScale>, normal_read: bool) -> (bool, String) {
     let scale = a.ca.abs().max(a.cn.abs());
     let tol = crate::history::RANS_FORCE_DRIFT * scale + 1e-5;
     let (dca, dcn) = ((b.ca - a.ca).abs(), (b.cn - a.cn).abs());
@@ -2026,14 +2071,22 @@ fn coefficients_agree(a: &BodyCoeffs, b: &BodyCoeffs, body_length: f64, zero_ang
     if let Some(z) = zero_angle {
         let tol_cn = crate::history::RANS_FORCE_DRIFT * z.force + 1e-5;
         let (dm, limit) = ((b.mom - a.mom).abs(), crate::history::RANS_XCP_DRIFT * body_length * z.cn);
-        let text = format!(
-            "CA differs by {:.2} % of the force scale, CN by {:.2} % of the force scale of the case at the smallest positive angle, the \
-             moment by {dm:.2e} m (limit {limit:.2e} m, {} body lengths of the centre of pressure there)",
-            pct(dca),
+        // The normal force and the moment: "CN by <rest>" when compared, "CN differs by <rest>" when not.
+        let rest = format!(
+            "{:.2} % of the force scale of the case at the smallest positive angle, the moment by {dm:.2e} m (limit {limit:.2e} m, {} body \
+             lengths of the centre of pressure there)",
             100.0 * dcn / z.force.max(1e-12),
             crate::history::RANS_XCP_DRIFT
         );
-        return (dca <= tol && dcn <= tol_cn && dm <= limit, text);
+        if !normal_read {
+            let text = format!(
+                "CA differs by {:.2} % of the force scale; the table does not read the normal force and moment of this case (every \
+                 angle of its Mach number has a result at both signs), so they are not compared: CN differs by {rest}",
+                pct(dca)
+            );
+            return (dca <= tol, text);
+        }
+        return (dca <= tol && dcn <= tol_cn && dm <= limit, format!("CA differs by {:.2} % of the force scale, CN by {rest}", pct(dca)));
     }
     let mut ok = dca <= tol && dcn <= tol;
     let mut text = format!("CA differs by {:.2} % of the force scale, CN by {:.2} %", pct(dca), pct(dcn));
@@ -2049,82 +2102,207 @@ fn coefficients_agree(a: &BodyCoeffs, b: &BodyCoeffs, body_length: f64, zero_ang
     (ok, text)
 }
 
-/// The re-check of a cold stall ([`cold_stall`]): case `i` is solved again as a warm start from the restart of its converged
+/// Whether the table built from the outcomes `local` reads the normal force and moment of the angle-0 case `c`: always for another
+/// case and with `recheck_match = "full"` (which compares them whatever the table reads); otherwise as the table of the options
+/// builds it ([`crate::table::zero_angle_normal_read`] for the axisymmetric table, [`crate::general::zero_angle_normal_read`] for
+/// the general one), from the results present.
+fn normal_read(opt: &CfdOptions, cases: &[CaseSpec], local: &[Option<CaseOutcome>], c: usize) -> bool {
+    let a = cases[c];
+    if opt.recheck_match == RecheckMatch::Full || a.alpha_deg != 0.0 || a.beta_deg != 0.0 || a.is_roll() {
+        return true;
+    }
+    let result = |j: usize| local[j].as_ref().and_then(|o| o.result.as_ref());
+    let same = |j: usize| cases[j].mach == a.mach && !cases[j].is_roll();
+    if opt.general_table() {
+        let points: Vec<crate::general::SolvedPoint6> = (0..cases.len())
+            .filter(|&j| same(j))
+            .map(|j| crate::general::SolvedPoint6 {
+                mach: a.mach,
+                alpha_deg: cases[j].alpha_deg,
+                beta_deg: cases[j].beta_deg,
+                coeffs: result(j).and_then(|r| r.coeffs6),
+            })
+            .collect();
+        crate::general::zero_angle_normal_read(&points, a.mach, opt.shape(), opt.alpha_mode)
+    } else {
+        let points: Vec<SolvedPoint> = (0..cases.len())
+            .filter(|&j| same(j) && cases[j].beta_deg == 0.0)
+            .map(|j| SolvedPoint { mach: a.mach, alpha_deg: cases[j].alpha_deg, coeffs: result(j).map(|r| r.coeffs) })
+            .collect();
+        crate::table::zero_angle_normal_read(&points, opt.alpha_mode, a.mach)
+    }
+}
+
+/// The head of the verdict of the re-check of the stalled result `r` (its run in `dir`, read before its files are renamed) from the
+/// converged case `nb`: the drop of a cold stall short of the peak of its startup ([`cold_stall`]), or the start that stalled.
+fn recheck_head(r: &CaseResult, dir: &Path, cold: bool, nb: &str) -> String {
+    match cold.then(|| cold_stall_drop(r, dir)).flatten() {
+        Some(d) if d < RANS_RHO_DROP => format!(
+            "the cold start stalled {d:.1} orders below the peak of its startup (a converged case needs {RANS_RHO_DROP}); solved again from \
+             the converged case {nb}"
+        ),
+        _ => format!("the {} start stalled; solved again from the converged case {nb}", if cold { "cold" } else { "warm" }),
+    }
+}
+
+/// The verdict of a re-check: `Ok` with the differences when the re-solve `again` (or the error of a re-solve that left no result)
+/// is taken in place of the stalled result, `Err` with the reason when it is not. It is taken when it converged by the rules and its
+/// coefficients agree with the stalled ones ([`coefficients_agree`]); the re-solve of a warm start only with `recheck_stalls =
+/// "any"`.
+#[allow(clippy::too_many_arguments)]
+fn recheck_verdict(
+    setup: &RunSetup,
+    spec: CaseSpec,
+    stalled: &CaseResult,
+    again: std::result::Result<&CaseResult, &str>,
+    cold: bool,
+    zero_angle: Option<ZeroAngleScale>,
+    normal_read: bool,
+) -> std::result::Result<String, String> {
+    if !cold && setup.opt.recheck_stalls != RecheckStalls::Any {
+        return Err("recheck_stalls = \"cold\" does not take the re-solve of a warm start".into());
+    }
+    let body_length = length_ratio(setup, spec.mach) * setup.dims.length;
+    match again {
+        Ok(r) if r.converged && r.convergence.status == Status::Converged => {
+            match coefficients_agree(&stalled.coeffs, &r.coeffs, body_length, zero_angle, normal_read) {
+                (true, diff) => Ok(diff),
+                (false, diff) => Err(format!("the re-solve converged, but {diff}, beyond the tolerances of 0.5 % of the force scale and 0.002 body lengths")),
+            }
+        }
+        Ok(r) => Err(format!("the re-solve did not converge (classified {}: {})", r.convergence.status.name(), r.convergence.reason)),
+        Err(e) => Err(format!("the re-solve failed: {e}")),
+    }
+}
+
+/// The warning of the verdict of a re-check: IY-F535 when the re-solve is taken, IY-F536 when the stalled result is kept.
+fn verdict_warning(head: &str, verdict: &std::result::Result<String, String>, cold: bool) -> String {
+    match verdict {
+        Ok(diff) => format!("[IY-F535] {head}: converged; {diff} (tolerances 0.5 % of the force scale and 0.002 body lengths)"),
+        Err(why) => format!("[IY-F536] {head}: {why}; the {} result is kept", if cold { "cold" } else { "stalled" }),
+    }
+}
+
+fn warn_case(spec: &CaseSpec, w: &str) {
+    eprintln!("{}", crate::coded_line("warning", &format!("aero.cfd: case {}:", spec.dir_name()), w));
+}
+
+/// The re-check of a stall ([`stall_to_recheck`]): case `i` is solved again as a warm start from the restart of its converged
 /// neighbour `nb`, with the normal rules (its reference is the cold reference of the chain raised to its own peak, as for any warm
 /// start) and without a cold retry; a re-solve that the divergence rule kills is run once more from the same restart with the CFL
-/// of the SA equation reduced (IY-F551), and given up when that is killed as well. The cold run is kept under the names of
-/// [`COLD_FILES`]. When the re-solve converges and its coefficients agree with the cold result ([`coefficients_agree`]), it is the
-/// case's result (IY-F535); otherwise the cold result is given back its files and kept (IY-F536, with the note of the repeat if
+/// of the SA equation reduced (IY-F551), and given up when that is killed as well. The stalled run is kept under the names of
+/// [`COLD_FILES`] (a cold start) or [`STALLED_FILES`] (a warm start). When the re-solve is taken ([`recheck_verdict`]), it is the
+/// case's result (IY-F535); otherwise the stalled result is given back its files and kept (IY-F536, with the note of the repeat if
 /// there was one), the re-solve kept under the names of [`WARM_FILES`]. `zero_angle`: the scales of the agreement of an angle-0
-/// offset case ([`coefficients_agree`]). The agreement does not show that the solution is independent of the start: the neighbour
-/// itself started from the cold solution.
-fn recheck_cold_stall(
+/// case, `normal_read`: whether the table reads its normal force and moment ([`coefficients_agree`]). The agreement does not show
+/// that the solution is independent of the start: the neighbour itself started from the stalled solution or from the cold one.
+#[allow(clippy::too_many_arguments)]
+fn recheck_stall(
     setup: &RunSetup,
     i: usize,
-    cold: CaseOutcome,
+    stalled: CaseOutcome,
     nb: &CaseOutcome,
     zero_angle: Option<ZeroAngleScale>,
+    normal_read: bool,
     hash: &str,
     tx: &mpsc::Sender<Event>,
 ) -> Result<CaseOutcome> {
-    let spec = cold.spec;
+    let spec = stalled.spec;
     let dir = spec.dir(&setup.work);
-    let cold_result = cold.result.clone().expect("a cold stall has a result");
+    let stalled_result = stalled.result.clone().expect("a stall has a result");
     let neighbour = nb.result.as_ref().expect("a converged neighbour has a result");
-    // Read before the cold files are renamed.
-    let cold_drop = cold_stall_drop(&cold_result, &dir);
-    keep_stage_files(&dir, &COLD_FILES)?;
+    // Read before the files of the stalled run are renamed.
+    let cold = dir.join("history_startup.csv").exists();
+    let head = recheck_head(&stalled_result, &dir, cold, &nb.spec.dir_name());
+    let kept = stalled_files(cold);
+    keep_stage_files(&dir, kept)?;
     crate::formulation::remove_restart(&dir.join("restart.dat"));
     let warm = WarmStart {
         restart: nb.spec.dir(&setup.work).join("restart.dat"),
         reference: neighbour.reference_peak,
         peaks: Reference::from_classification(&neighbour.convergence),
     };
-    let head = format!(
-        "the cold start stalled {:.1} orders below the peak of its startup (a converged case needs {RANS_RHO_DROP}); solved again from the converged case {}",
-        cold_drop.unwrap_or(f64::NAN),
-        nb.spec.dir_name()
-    );
     let mut notes = Vec::new();
     let again = run_rans_case_noted(setup, i, spec, hash, Some(warm), false, &mut notes, tx)?;
-    let body_length = length_ratio(setup, spec.mach) * setup.dims.length;
-    let judged = match again.result.as_ref() {
-        Some(r) if r.converged && r.convergence.status == Status::Converged => Ok(coefficients_agree(&cold_result.coeffs, &r.coeffs, body_length, zero_angle)),
-        Some(r) => Err(format!("the re-solve did not converge (classified {}: {})", r.convergence.status.name(), r.convergence.reason)),
-        None => Err(format!("the re-solve failed: {}", again.error.as_deref().unwrap_or("no result"))),
-    };
-    let warn = |w: &str| eprintln!("{}", crate::coded_line("warning", &format!("aero.cfd: case {}:", spec.dir_name()), w));
-    match judged {
-        Ok((true, diff)) => {
-            let mut r = again.result.clone().expect("a converged re-solve has a result");
-            let w = format!("[IY-F535] {head}: converged; {diff} (tolerances 0.5 % of the force scale and 0.002 body lengths)");
-            warn(&w);
-            r.warnings.push(w);
-            write_done(&dir, &r)?;
-            Ok(CaseOutcome { result: Some(r), warm: true, ..again })
-        }
-        other => {
-            let why = match other {
-                Ok((_, diff)) => format!("the re-solve converged, but {diff}, beyond the tolerances of 0.5 % of the force scale and 0.002 body lengths"),
-                Err(why) => why,
-            };
-            crate::formulation::remove_restart(&dir.join("restart.dat"));
-            keep_stage_files(&dir, &WARM_FILES)?;
-            restore_stage_files(&dir, &COLD_FILES)?;
-            let mut r = cold_result;
-            // The notes of the re-solve (the repeat of IY-F551) belong to the result that is kept; a re-solve that ended with a result has
-            // printed them with that result already.
-            if again.result.is_none() {
-                notes.iter().for_each(|n| warn(n));
-            }
-            r.warnings.extend(notes);
-            let w = format!("[IY-F536] {head}: {why}; the cold result is kept");
-            warn(&w);
-            r.warnings.push(w);
-            write_done(&dir, &r)?;
-            Ok(CaseOutcome { result: Some(r), ..cold })
-        }
+    let failed = again.error.as_deref().unwrap_or("no result");
+    let verdict = recheck_verdict(setup, spec, &stalled_result, again.result.as_ref().ok_or(failed), cold, zero_angle, normal_read);
+    let w = verdict_warning(&head, &verdict, cold);
+    if verdict.is_ok() {
+        let mut r = again.result.clone().expect("a taken re-solve has a result");
+        warn_case(&spec, &w);
+        r.warnings.push(w);
+        write_done(&dir, &r)?;
+        return Ok(CaseOutcome { result: Some(r), warm: true, ..again });
     }
+    crate::formulation::remove_restart(&dir.join("restart.dat"));
+    keep_stage_files(&dir, &WARM_FILES)?;
+    restore_stage_files(&dir, kept)?;
+    let mut r = stalled_result;
+    // The notes of the re-solve (the repeat of IY-F551) belong to the result that is kept; a re-solve that ended with a result has
+    // printed them with that result already.
+    if again.result.is_none() {
+        notes.iter().for_each(|n| warn_case(&spec, n));
+    }
+    r.warnings.extend(notes);
+    warn_case(&spec, &w);
+    r.warnings.push(w);
+    write_done(&dir, &r)?;
+    Ok(CaseOutcome { result: Some(r), ..stalled })
+}
+
+/// Codes of the notes of a run ([`run_rans_case_noted`]), which the stalled result keeps of a re-solve that is not taken.
+const NOTE_CODES: [&str; 4] = ["[IY-F525]", "[IY-F527]", "[IY-F532]", "[IY-F551]"];
+
+/// The re-check of a stall in an earlier run ([`recheck_stall`]) judged again with the options of this run, without a solve: the
+/// stalled result and the re-solve, both kept in the case directory, are compared once more ([`recheck_verdict`]). When the verdict
+/// changes, the files of the two runs change places and the result of the case changes with them; when only its text changes, the
+/// new text is written. `None` when nothing changes, or when the result carries no verdict or the result of the other run is not
+/// there (a re-solve that failed without a result: that verdict stands).
+fn rejudge_recheck(setup: &RunSetup, o: &CaseOutcome, zero_angle: Option<ZeroAngleScale>, normal_read: bool) -> Result<Option<CaseOutcome>> {
+    let Some(r) = o.result.as_ref() else { return Ok(None) };
+    let Some(k) = r.warnings.iter().position(|w| w.starts_with("[IY-F535] ") || w.starts_with("[IY-F536] ")) else { return Ok(None) };
+    let taken = r.warnings[k].starts_with("[IY-F535]");
+    let Some((head, _)) = r.warnings[k]["[IY-F535] ".len()..].split_once(": ") else { return Ok(None) };
+    let dir = o.spec.dir(&setup.work);
+    let cold = dir.join(if taken { "history_startup_cold.csv" } else { "history_startup.csv" }).exists();
+    let kept = stalled_files(cold);
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok().and_then(|t| serde_json::from_str::<CaseResult>(&t).ok());
+    let Some(other) = read(kept_done(if taken { kept } else { &WARM_FILES })) else { return Ok(None) };
+    let (stalled, again) = if taken { (&other, r) } else { (r, &other) };
+    let verdict = recheck_verdict(setup, o.spec, stalled, Ok(again), cold, zero_angle, normal_read);
+    let w = verdict_warning(head, &verdict, cold);
+    if verdict.is_ok() == taken {
+        if w == r.warnings[k] {
+            return Ok(None);
+        }
+        let mut same = r.clone();
+        same.warnings[k] = w;
+        write_done(&dir, &same)?;
+        return Ok(Some(CaseOutcome { result: Some(same), ..o.clone() }));
+    }
+    warn_case(&o.spec, &w);
+    // The notes of the re-solve, which a stalled result that is kept carries before its verdict ([`recheck_stall`]).
+    let notes: Vec<String> = again.warnings.iter().filter(|w| NOTE_CODES.iter().any(|c| w.starts_with(c))).cloned().collect();
+    crate::formulation::remove_restart(&dir.join("restart.dat"));
+    let mut new = if taken {
+        keep_stage_files(&dir, &WARM_FILES)?;
+        restore_stage_files(&dir, kept)?;
+        let mut s = stalled.clone();
+        s.warnings.extend(notes);
+        s
+    } else {
+        // The stalled result is kept with its files as its run left it: without the notes of the re-solve and the verdict.
+        let mut own = r.clone();
+        let from = if k >= notes.len() && own.warnings[k - notes.len()..k] == notes[..] { k - notes.len() } else { k };
+        own.warnings.drain(from..=k);
+        write_done(&dir, &own)?;
+        keep_stage_files(&dir, kept)?;
+        restore_stage_files(&dir, &WARM_FILES)?;
+        again.clone()
+    };
+    new.warnings.push(w);
+    write_done(&dir, &new)?;
+    Ok(Some(CaseOutcome { result: Some(new), warm: !taken || !cold, ..o.clone() }))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -2175,21 +2353,27 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
         }
     }
     let rans = setup.opt.model == FlowModel::Rans;
-    // RANS: a cold stall of an earlier run ([`cold_stall`]) is checked as well. Its converged neighbour has to start the re-solve;
-    // when that neighbour's restart file is gone, both are solved again in this run (the neighbour warm from the new cold solution).
+    // RANS: a stall of an earlier run that this run solves again ([`stall_to_recheck`]) is checked as well. Its converged neighbour
+    // has to start the re-solve; when that neighbour's restart file is gone, both are solved again in this run (the neighbour warm
+    // from the new solution of the stalled case).
+    let recheck = |o: &CaseOutcome, c: usize| stall_to_recheck(o, &cases[c].dir(&setup.work), setup.opt.recheck_stalls);
     if rans {
         for c in 0..n {
-            if !outcomes[c].as_ref().is_some_and(|o| cold_stall(o, &cases[c].dir(&setup.work))) {
+            if !outcomes[c].as_ref().is_some_and(|o| recheck(o, c)) {
                 continue;
             }
             if let Some(nb) = converged_neighbour(&cases, &outcomes, c).filter(|&nb| !cases[nb].dir(&setup.work).join("restart.dat").exists()) {
+                let what = if outcomes[c].as_ref().is_some_and(|o| cold_stall(o, &cases[c].dir(&setup.work))) {
+                    "its cold start stalled short of the peak of its startup"
+                } else {
+                    "it stalled"
+                };
                 for j in [c, nb] {
                     outcomes[j] = None;
                     state[j] = St::Pending;
                 }
                 eprintln!(
-                    "note: aero.cfd: case {}: its cold start stalled short of the peak of its startup and was not checked from a converged neighbour; \
-                     it is solved again with {} to check it",
+                    "note: aero.cfd: case {}: {what} and was not checked from a converged neighbour; it is solved again with {} to check it",
                     cases[c].dir_name(),
                     cases[nb].dir_name()
                 );
@@ -2197,14 +2381,12 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
         }
     }
     // A restart file goes once every case that starts from it has finished; with `hold`, a converged RANS case of a Mach number
-    // whose cold case stalled ([`cold_stall`]) keeps it for the re-solve that starts from it.
+    // with a stall that this run solves again ([`stall_to_recheck`]) keeps it for the re-solve that starts from it.
     let cleanup = |state: &[St], outcomes: &[Option<CaseOutcome>], hold: bool| {
-        let stalled_cold = |m: f64| {
-            (0..n).any(|c| state[c] == St::Finished && cases[c].mach == m && outcomes[c].as_ref().is_some_and(|o| cold_stall(o, &cases[c].dir(&setup.work))))
-        };
+        let stalled = |m: f64| (0..n).any(|c| state[c] == St::Finished && cases[c].mach == m && outcomes[c].as_ref().is_some_and(|o| recheck(o, c)));
         for s in 0..n {
             let converged = outcomes[s].as_ref().and_then(|o| o.result.as_ref()).is_some_and(|r| r.converged);
-            if hold && rans && converged && stalled_cold(cases[s].mach) {
+            if hold && rans && converged && stalled(cases[s].mach) {
                 continue;
             }
             if state[s] == St::Finished && (0..n).filter(|&j| sources[j] == Some(s)).all(|j| state[j] == St::Finished) {
@@ -2305,11 +2487,24 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
     if CANCEL.load(Ordering::SeqCst) {
         bail!("[IY-F111] interrupted");
     }
-    // RANS: every cold stall is solved again from its converged neighbour ([`recheck_cold_stall`]). The cases of one Mach number are
-    // checked in the order of the case list (a checked case can be the converged neighbour of the next one); the Mach numbers,
+    // RANS: the re-check of a stall of an earlier run is judged again with the options of this run ([`rejudge_recheck`]); then every
+    // stall that `recheck_stalls` names is solved again from its converged neighbour ([`recheck_stall`]). The cases of one Mach number
+    // are checked in the order of the case list (a checked case can be the converged neighbour of the next one); the Mach numbers,
     // whose cases never start from one another, side by side, as many at a time as cases run in parallel.
+    let zero_scale = |local: &[Option<CaseOutcome>], c: usize| {
+        offset_partner(setup.opt, &cases, c)
+            .and_then(|p| local[p].as_ref())
+            .and_then(|p| p.result.as_ref())
+            .map(|r| ZeroAngleScale { force: r.coeffs.ca.abs().max(r.coeffs.cn.abs()), cn: r.coeffs.cn.abs() })
+    };
     if rans {
-        let is_stall = |o: &Option<CaseOutcome>, c: usize| o.as_ref().is_some_and(|o| cold_stall(o, &cases[c].dir(&setup.work)));
+        for c in 0..n {
+            let Some(o) = outcomes[c].as_ref() else { continue };
+            if let Some(judged) = rejudge_recheck(setup, o, zero_scale(&outcomes, c), normal_read(setup.opt, &cases, &outcomes, c))? {
+                outcomes[c] = Some(judged);
+            }
+        }
+        let is_stall = |o: &Option<CaseOutcome>, c: usize| o.as_ref().is_some_and(|o| recheck(o, c));
         let mut machs: Vec<f64> = Vec::new();
         for c in 0..n {
             if is_stall(&outcomes[c], c) && !machs.contains(&cases[c].mach) {
@@ -2332,14 +2527,11 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
                                 let restart = |nb: &usize| cases[*nb].dir(&setup.work).join("restart.dat").exists();
                                 let Some(nb) = converged_neighbour(&cases, &local, c).filter(restart) else { continue };
                                 progress(CfdStage::Case { index: c, total: n, mach: cases[c].mach, alpha: cases[c].alpha_deg, iter: 0, residual: 0.0 });
-                                let zero = offset_partner(setup.opt, &cases, c)
-                                    .and_then(|p| local[p].as_ref())
-                                    .and_then(|p| p.result.as_ref())
-                                    .map(|r| ZeroAngleScale { force: r.coeffs.ca.abs().max(r.coeffs.cn.abs()), cn: r.coeffs.cn.abs() });
-                                let cold = local[c].take().expect("a cold stall has an outcome");
+                                let (zero, read) = (zero_scale(&local, c), normal_read(setup.opt, &cases, &local, c));
+                                let stalled = local[c].take().expect("a stall has an outcome");
                                 let (tx, _rx) = mpsc::channel::<Event>();
                                 let nb = local[nb].as_ref().expect("a converged neighbour");
-                                let o = recheck_cold_stall(setup, c, cold, nb, zero, &hashes[c], &tx)?;
+                                let o = recheck_stall(setup, c, stalled, nb, zero, read, &hashes[c], &tx)?;
                                 if CANCEL.load(Ordering::SeqCst) {
                                     bail!("[IY-F111] interrupted");
                                 }
@@ -2843,14 +3035,14 @@ exit 0
         // The sample rocket, RANS, Mach 0.3 alpha 0: the cold result and the converged re-solve, and the case at alpha 4.
         let cold = BodyCoeffs { cn: 0.002913417191932501, ca: 0.26070529255749975, mom: 0.0041549767972472815 };
         let warm = BodyCoeffs { cn: 0.001553961178, ca: 0.2610483502, mom: 0.0023149640778982023 };
-        let (ok, text) = coefficients_agree(&cold, &warm, 1.5, None);
+        let (ok, text) = coefficients_agree(&cold, &warm, 1.5, None, true);
         assert!(!ok && text.contains("CN by 0.52 %"), "{text}");
-        let (ok, text) = coefficients_agree(&cold, &warm, 1.5, Some(ZeroAngleScale { force: 1.170680986, cn: 1.170680986 }));
+        let (ok, text) = coefficients_agree(&cold, &warm, 1.5, Some(ZeroAngleScale { force: 1.170680986, cn: 1.170680986 }), true);
         assert!(ok, "{text}");
         assert!(text.contains("CN by 0.12 % of the force scale of the case at the smallest positive angle"), "{text}");
         // A CN 0.6 % of that scale apart fails.
         let off = BodyCoeffs { cn: cold.cn + 0.006 * 1.170680986, ..warm };
-        assert!(!coefficients_agree(&cold, &off, 1.5, Some(ZeroAngleScale { force: 1.170680986, cn: 1.170680986 })).0);
+        assert!(!coefficients_agree(&cold, &off, 1.5, Some(ZeroAngleScale { force: 1.170680986, cn: 1.170680986 }), true).0);
     }
 
     #[test]
@@ -3206,7 +3398,9 @@ exit 0
     /// coldstall_sa / coldstall_sa2 / coldstall_sadiffer (as coldstall / coldstall_differ for the cold case, and the re-solve of alpha 0
     /// is the warm stage whose SA residual climbs: coldstall_sa and coldstall_sadiffer cure it with `CFL_REDUCTION_TURB`, coldstall_sa2
     /// does not; with coldstall_sadiffer the cured re-solve ends at CFx 0.31). The climb is 0.4 orders per row without that line and 0.5
-    /// with it, so that the reasons of two kills differ.
+    /// with it, so that the reasons of two kills differ. |
+    /// coldstall_cndiffer (as coldstall; the re-solve of alpha 0 ends at CFz 0.003, the same CFx) | warmstall (the warm start of
+    /// alpha 4 of Mach 0.5 from alpha 0 stalls 2 orders below the cold startup peak; from another case it converges).
     ///
     /// Every start is recorded in `calls` ("mach aoa conv solution"), `stages` ("mach aoa conv cons=0|1", with " at=1" when the
     /// second-order stage with the normal CFL limit sets `CFL_REDUCTION_TURB`: the warm retry; `cons=1` is the CFL limit 20) and `cfgs`
@@ -3245,7 +3439,11 @@ case "$mode" in markers*) mk=1;; *) mk=0;; esac
 # start of alpha 0 (the re-solve from its neighbour) starts high (+1) and ends at the same floor, with CFx 0.31 in coldstall_differ;
 # coldspike: the cold final stage ends at a floor 3.2 orders below that peak with a spike to 2.9 orders every 5th row from row 15
 # (the median drop clears 3 orders, the largest residual of the last 20 rows does not)
-cs=0; case "$mode" in coldstall|coldstall_differ|coldspike|coldstall_sa|coldstall_sa2|coldstall_sadiffer) cs=1;; esac
+# coldstall_cndiffer: as coldstall, and the re-solve ends at CFz 0.003 (a normal force beyond the tolerance, the axial force the same)
+cs=0; case "$mode" in coldstall|coldstall_differ|coldstall_cndiffer|coldspike|coldstall_sa|coldstall_sa2|coldstall_sadiffer) cs=1;; esac
+# warmstall: the warm start of alpha 4 from alpha 0 ends at a floor 2 orders below the peak of the cold startup (-1): a stall; started
+# from another case it converges
+ws=0; [ "$mode" = warmstall ] && [ $warm = 1 ] && [ "$aoa" = 4.000000 ] && [ "$sol" = ../m0.500_a00.00/restart.dat ] && ws=1
 # warmsa / warmsa2 (every warm stage) and coldstall_sa / coldstall_sa2 / coldstall_sadiffer (the re-solve of alpha 0): the SA residual
 # climbs from row 20 of a warm second-order stage. warmsa, coldstall_sa and coldstall_sadiffer cure it with the CFL of the SA equation
 # in the input; warmsa2 and coldstall_sa2 do not, and the climb of their stage that has that line is steeper, so that the two kills differ.
@@ -3288,6 +3486,8 @@ while [ $i -lt $nrows ]; do
     if [ "$mode" = coldspike ]; then
       r=$(echo "a = -2.0 - 0.2*$i; if (a < -4.2) a = -4.2; a" | bc -l); [ $i -ge 15 ] && [ $((i % 5)) = 0 ] && r=-3.9
     fi
+  elif [ $ws = 1 ]; then
+    r=$(echo "a = -2.0 - 0.2*$i; if (a < -3.0) a = -3.0; a" | bc -l); nu=$(echo "a = -5.0 - 0.2*$i; if (a < -6.0) a = -6.0; a" | bc -l)
   elif [ $warm = 1 ]; then r=$(echo "-4.5 - 0.1*$i" | bc -l); nu=$(echo "-6.5 - 0.1*$i" | bc -l)
   elif [ "$mode" = weak ]; then r=$(echo "-2.0 - 0.03*$i" | bc -l); nu=$(echo "-5.0 - 0.03*$i" | bc -l)
   elif [ $cyc = 1 ]; then r=$(echo "-2.0 - 0.08*$i" | bc -l); nu=$(echo "-5.0 - 0.02*$i" | bc -l)
@@ -3319,6 +3519,7 @@ while [ $i -lt $nrows ]; do
   fi
   fx=0.3; fz=$(echo "$aoa * 0.05" | bc -l); my=$(echo "0 - $aoa * 0.08" | bc -l)
   case "$mode" in coldstall_differ|coldstall_sadiffer) [ $warm = 1 ] && [ "$aoa" = 0.000000 ] && fx=0.31;; esac
+  [ "$mode" = coldstall_cndiffer ] && [ $warm = 1 ] && [ "$aoa" = 0.000000 ] && fz=0.003
   if [ "$conv" = history ] && { { [ "$mode" = cycle ] && [ $warm = 0 ]; } || [ "$mode" = cycle_div ] || [ "$mode$warm" = warmdiv1 ]; }; then par=$((i % 2)); fx=$(echo "0.3 + $par * 0.002" | bc -l); fi
   if [ $mk = 1 ]; then
     # wall 0.2 (drifting 1e-6 per row, 0.002 apart in the cycle), base 0.1 + 0.05 for the total
@@ -3474,6 +3675,163 @@ exit 0
         let n1 = e.calls().len();
         run_all(&e.setup(), &|_| {}).unwrap();
         assert_eq!(e.calls().len(), n1);
+    }
+
+    /// A RANS table of Mach 0.5, alpha 0 and +-4 in `mirror` mode, with the mock in `mode`.
+    fn env_mirror(name: &str, mode: &str) -> Env {
+        let mut e = env_cold(name, mode);
+        e.opt.alpha_mode = AlphaMode::Mirror;
+        e.opt.z_mirror_mesh = false;
+        e
+    }
+
+    #[test]
+    fn the_re_solve_of_alpha_0_of_a_mirror_table_with_both_signs_is_judged_on_the_axial_force_alone_unless_full_is_asked_for() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // The re-solve ends at CFz 0.003: 1 % of the force scale of alpha 4, beyond the 0.5 %; CA and the moment agree.
+        let e = env_mirror("cold_mirror_table", "coldstall_cndiffer");
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        assert_eq!(out.iter().map(|o| o.spec.alpha_deg).collect::<Vec<_>>(), vec![0.0, 4.0, -4.0]);
+        let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
+        assert!(r.converged && out[0].warm && (r.coeffs.cn - 0.003).abs() < 1e-9, "{r:?}");
+        assert!(
+            r.warnings.iter().any(|w| w.starts_with("[IY-F535] the cold start stalled 2.4 orders below the peak of its startup")
+                && w.contains("CA differs by 0.00 % of the force scale; the table does not read the normal force and moment")
+                && w.contains("so they are not compared: CN differs by 1.00 % of the force scale of the case at the smallest positive angle")),
+            "{r:?}"
+        );
+        assert_eq!(e.calls()[4], "0.500000 0.000000 history ../m0.500_a04.00/restart.dat");
+        // `full` compares the normal force and the moment as well: the cold result is kept.
+        let mut e = env_mirror("cold_mirror_full", "coldstall_cndiffer");
+        e.opt.recheck_match = crate::config::RecheckMatch::Full;
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
+        assert!(!r.converged && r.stalled && !out[0].warm && r.coeffs.cn.abs() < 1e-9, "{r:?}");
+        assert!(
+            r.warnings.iter().any(|w| w.starts_with("[IY-F536] the cold start stalled 2.4 orders below the peak of its startup")
+                && w.contains("CN by 1.00 % of the force scale of the case at the smallest positive angle")
+                && !w.contains("not compared")),
+            "{r:?}"
+        );
+        // Without the case at -4 the table subtracts the alpha-0 normal force at 4 (an angle whose pair lacks a side): the default
+        // compares it as well.
+        let e = env_cold("cold_mirror_one_side", "coldstall_cndiffer");
+        let e = Env { opt: CfdOptions { alpha_mode: AlphaMode::Mirror, z_mirror_mesh: true, ..e.opt.clone() }, ..e };
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        assert_eq!(out.len(), 2);
+        let r = out[0].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[0].error));
+        assert!(!r.converged && r.warnings.iter().any(|w| w.starts_with("[IY-F536]") && !w.contains("not compared")), "{r:?}");
+    }
+
+    #[test]
+    fn a_re_check_of_an_earlier_run_is_judged_again_with_the_options_of_this_run_and_nothing_is_solved_again() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let e = env_mirror("cold_rejudge", "coldstall_cndiffer");
+        let full = CfdOptions { recheck_match: crate::config::RecheckMatch::Full, ..e.opt.clone() };
+        let solve = |opt: &CfdOptions| run_all(&RunSetup { opt, ..e.setup() }, &|_| {}).unwrap();
+        let checks = |r: &CaseResult| r.warnings.iter().filter(|w| w.starts_with("[IY-F535]") || w.starts_with("[IY-F536]")).count();
+        let dir = e.dir.join("work/m0.500_a00.00");
+        let out = solve(&full);
+        let r = out[0].result.as_ref().unwrap();
+        assert!(!r.converged && r.warnings.iter().any(|w| w.starts_with("[IY-F536]")), "{r:?}");
+        assert!(dir.join("done_warm.json").exists() && !dir.join("done_cold.json").exists());
+        let n0 = e.calls().len();
+        // The default judges on CA alone: the stored re-solve becomes the result, and nothing is solved.
+        let out = solve(&e.opt);
+        assert_eq!(e.calls().len(), n0, "{:?}", e.calls());
+        let r = out[0].result.as_ref().unwrap();
+        assert!(r.converged && (r.coeffs.cn - 0.003).abs() < 1e-9 && checks(r) == 1, "{r:?}");
+        assert!(r.warnings.iter().any(|w| w.starts_with("[IY-F535] the cold start stalled 2.4 orders") && w.contains("so they are not compared")), "{r:?}");
+        for f in ["done_cold.json", "history_cold.csv", "history_startup_cold.csv", "case_cold.cfg"] {
+            assert!(dir.join(f).exists(), "{f}");
+        }
+        assert!(!dir.join("done_warm.json").exists() && !dir.join("history_startup.csv").exists());
+        assert_eq!(done(&e, &out[0])["converged"], true);
+        // Unchanged options: nothing changes.
+        let again = solve(&e.opt);
+        assert_eq!(e.calls().len(), n0);
+        assert_eq!(again[0].result.as_ref().unwrap().warnings, r.warnings);
+        // `full` again: the cold result comes back, still without a solve.
+        let out = solve(&full);
+        assert_eq!(e.calls().len(), n0);
+        let r = out[0].result.as_ref().unwrap();
+        assert!(!r.converged && r.stalled && r.coeffs.cn.abs() < 1e-9 && checks(r) == 1, "{r:?}");
+        assert!(r.warnings.iter().any(|w| w.starts_with("[IY-F536] the cold start stalled 2.4 orders") && w.contains("CN by 1.00 %")), "{r:?}");
+        assert!(dir.join("done_warm.json").exists() && dir.join("history_startup.csv").exists() && !dir.join("done_cold.json").exists());
+        assert_eq!(done(&e, &out[0])["stalled"], true);
+    }
+
+    #[test]
+    fn with_recheck_stalls_any_a_warm_stall_is_solved_again_from_its_converged_neighbour() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // The default: the warm start of alpha 4 (from alpha 0) stays stalled and is not solved again.
+        let mut e = env_rans("warm_stall", "warmstall");
+        e.opt.machs = vec![0.5];
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let r = out[1].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[1].error));
+        assert!(r.stalled && !r.converged && !r.warnings.iter().any(|w| w.starts_with("[IY-F53")), "{r:?}");
+        assert_eq!(e.calls().len(), 4, "{:?}", e.calls());
+        // `any`: alpha 4 is solved again from alpha 8 (of alpha 0 and 8, at the same distance, the larger angle).
+        let mut e = env_rans("warm_stall_any", "warmstall");
+        e.opt.machs = vec![0.5];
+        e.opt.recheck_stalls = crate::config::RecheckStalls::Any;
+        let out = run_all(&e.setup(), &|_| {}).unwrap();
+        let r = out[1].result.as_ref().unwrap_or_else(|| panic!("{:?}", out[1].error));
+        assert!(r.converged && out[1].warm, "{r:?}");
+        assert!(
+            r.warnings.iter().any(|w| w.starts_with("[IY-F535] the warm start stalled; solved again from the converged case m0.500_a08.00: converged")),
+            "{r:?}"
+        );
+        let calls = e.calls();
+        assert_eq!(calls.len(), 5, "{calls:?}");
+        assert_eq!(calls[4], "0.500000 4.000000 history ../m0.500_a08.00/restart.dat");
+        // The stalled run is kept under its own names; no restart file is left at the end.
+        let dir = out[1].spec.dir(&e.dir.join("work"));
+        for f in ["case_stalled.cfg", "su2_stalled.log", "history_stalled.csv", "done_stalled.json"] {
+            assert!(dir.join(f).exists(), "{f}");
+        }
+        let stalled: CaseResult = serde_json::from_str(&std::fs::read_to_string(dir.join("done_stalled.json")).unwrap()).unwrap();
+        assert!(stalled.stalled && !stalled.converged, "{stalled:?}");
+        assert!(out.iter().all(|o| !o.spec.dir(&e.dir.join("work")).join("restart.dat").exists()));
+        assert_converged_means_classified(&out);
+        // A later run with `cold` judges the stored re-check again: `cold` does not take the re-solve of a warm start, so the stalled
+        // result comes back; `any` takes the re-solve again. Nothing is solved.
+        let n0 = e.calls().len();
+        let cold = CfdOptions { recheck_stalls: crate::config::RecheckStalls::Cold, ..e.opt.clone() };
+        let again = run_all(&RunSetup { opt: &cold, ..e.setup() }, &|_| {}).unwrap();
+        let r = again[1].result.as_ref().unwrap();
+        assert!(
+            r.stalled
+                && !r.converged
+                && r.warnings.iter().any(|w| w.starts_with("[IY-F536] the warm start stalled; solved again from the converged case m0.500_a08.00")
+                    && w.contains("recheck_stalls = \"cold\"")),
+            "{r:?}"
+        );
+        assert!(dir.join("done_warm.json").exists() && !dir.join("done_stalled.json").exists());
+        let again = run_all(&e.setup(), &|_| {}).unwrap();
+        assert!(again[1].result.as_ref().is_some_and(|r| r.converged && r.warnings.iter().any(|w| w.starts_with("[IY-F535]"))), "{:?}", again[1]);
+        assert!(dir.join("done_stalled.json").exists() && !dir.join("done_warm.json").exists());
+        assert_eq!(e.calls().len(), n0);
+    }
+
+    #[test]
+    fn with_recheck_stalls_any_a_warm_stall_of_an_earlier_run_is_solved_again_with_its_neighbour() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut e = env_rans("warm_stall_cached", "warmstall");
+        e.opt.machs = vec![0.5];
+        run_all(&e.setup(), &|_| {}).unwrap();
+        let n0 = e.calls().len();
+        // The stall was not checked and no restart file is left: alpha 4 and its neighbour alpha 8 are solved again (alpha 4 now
+        // from the freestream, as every case whose source has no restart file).
+        let any = CfdOptions { recheck_stalls: crate::config::RecheckStalls::Any, ..e.opt.clone() };
+        let out = run_all(&RunSetup { opt: &any, ..e.setup() }, &|_| {}).unwrap();
+        let calls = e.calls();
+        assert!(
+            calls[n0..].iter().any(|c| c.starts_with("0.500000 4.000000 ")) && calls[n0..].iter().any(|c| c.starts_with("0.500000 8.000000 ")),
+            "{calls:?}"
+        );
+        assert!(!calls[n0..].iter().any(|c| c.starts_with("0.500000 0.000000 ")), "{calls:?}");
+        assert!(out.iter().all(|o| o.result.as_ref().is_some_and(|r| r.converged)), "{out:?}");
     }
 
     #[test]

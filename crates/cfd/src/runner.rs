@@ -2015,7 +2015,7 @@ fn restore_stage_files(dir: &Path, names: &[(&str, &str)]) -> Result<()> {
 /// and normal force within [`crate::history::RANS_FORCE_DRIFT`] of the force scale (the larger of `|CA|` and `|CN|` of `a`) plus
 /// 1e-5, the centre of pressure within [`crate::history::RANS_XCP_DRIFT`] body lengths (`body_length` in metres), or the moment
 /// within the force tolerance times the body length where `CN` is too small to define it. The normal force and moment of an
-/// angle-0 case whose values are offsets of the cases at positive angles (`zero_angle`, [`offset_partner`]) are judged on the
+/// angle-0 case of a mirror or offset table (`zero_angle`, [`offset_partner`]) are judged on the
 /// case at the smallest positive angle: the normal force within the force tolerance of its force scale, the moment within the
 /// centre-of-pressure tolerance times its `|CN|`. The text gives the differences.
 fn coefficients_agree(a: &BodyCoeffs, b: &BodyCoeffs, body_length: f64, zero_angle: Option<ZeroAngleScale>) -> (bool, String) {
@@ -2371,9 +2371,11 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
     Ok(outcomes)
 }
 
-/// The case at the smallest positive angle of attack of the Mach number of the angle-0 case `c` (sideslip 0, no roll), of which the
-/// normal force and moment of `c` are offsets in the table (`alpha_mode` mirror or offset): `None` for another case, in `single`
-/// mode, or without such a case.
+/// The case at the smallest positive angle of attack of the Mach number of the angle-0 case `c` (sideslip 0, no roll), on whose
+/// scales the normal force and moment of `c` are judged (`alpha_mode` mirror or offset): `None` for another case, in `single`
+/// mode, or without such a case. In `offset` mode the table subtracts the normal force and moment of `c` from every positive
+/// angle; in `mirror` mode it takes the odd part of each +-alpha pair and subtracts them only at an angle whose pair lacks a side
+/// ([`crate::table::apply_alpha_mode`]).
 fn offset_partner(opt: &CfdOptions, cases: &[CaseSpec], c: usize) -> Option<usize> {
     let a = cases[c];
     if opt.alpha_mode == AlphaMode::Single || a.alpha_deg != 0.0 || a.beta_deg != 0.0 || a.is_roll() {

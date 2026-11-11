@@ -2,7 +2,7 @@
 // Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke)
 //! The convergence classifier on real SU2 8.3 histories (no SU2 needed).
 //!
-//! Fixtures in `tests/data/convergence/` are `history.csv` files of Basic Finner runs on the virgo cluster
+//! Fixtures in `tests/data/convergence/` are `history.csv` files of Basic Finner runs on the lab cluster
 //! (L = 0.3 m, d = 0.03 m, Mach 1.832 to 3.734):
 //!
 //! * `euler_converged.csv`: Euler, sample CAD, M 2, alpha 4 deg (as SU2 wrote it).

@@ -10,7 +10,7 @@ Work directory layout (one sub-directory per level, each holding a fetched ``ign
 
     coarse/  medium/  fine/  medium_nomirror/
         case.toml                  aero.cfd.wall_size, fin_size, z_mirror_mesh, ranks_per_case
-        done.json                  the job meta of virgo_run.sh (node, ppn, wall_seconds, ...)
+        done.json                  the job record of the cluster runner script (node, ppn, wall_seconds, ...)
         job.log                    its ``binary: <path>`` line is the evidence of the binary that ran
         out/cfd_cases.csv          one row per solved case, plus the ``combined`` rows
         out/cfd_report.json        mesh_nodes, mesh_cells
@@ -82,6 +82,9 @@ RESULTS = pathlib.Path(__file__).resolve().parents[1] / "results"
 LEVELS_CSV = RESULTS / "sample_euler_levels.csv"
 GCI_CSV = RESULTS / "gci_sample_euler.csv"
 DEFAULT_WORK = pathlib.Path.home() / ".cache" / "nasa_vv_sample"
+NODE_HARDWARE = "2 x AMD EPYC 7552 node"
+"""The compute node of the committed runs (96 cores), by its hardware. The job record (done.json) names the node by its
+host name, which is not copied: a run whose job record names a node is described by this text."""
 
 FAMILY_LEVELS = ("fine", "medium", "coarse")
 """Directory names of the family, finest first."""
@@ -242,7 +245,7 @@ def read_level(d: pathlib.Path) -> Level:
         name=d.name, wall_m=float(cfg["wall_size"]), fin_m=float(cfg["fin_size"]),
         mirror=bool(cfg.get("z_mirror_mesh", True)), ranks_per_case=int(cfg.get("ranks_per_case", 0)),
         nodes=int(rep.get("mesh_nodes", 0)), cells=int(rep.get("mesh_cells", 0)),
-        machine=str(job.get("node", "")), ppn=job.get("ppn"), job_wall_s=job.get("wall_seconds"),
+        machine=NODE_HARDWARE if job.get("node") else "", ppn=job.get("ppn"), job_wall_s=job.get("wall_seconds"),
         commit=str(job.get("ignisyeet_commit", "")), binary=str(job.get("binary", "")),
         binary_line=binary_line, cfg_machs=[float(m) for m in cfg.get("machs", [])], problems=problems)
     if lv.nodes <= 0 or lv.cells <= 0:
@@ -540,7 +543,7 @@ SIZING = {
     "medium_nomirror": (167592, 779764, 2.7),
 }
 REMOTE_VERSION = "IgnisYeet 0.4.0"
-"""`ssh virgo .../bin/ignisyeet-glibc-a8dff9c --version`, first words of the first line (2026-10-17)."""
+"""`--version` of the cluster's bin/ignisyeet-glibc-a8dff9c, run over ssh; first words of the first line (2026-10-17)."""
 LOCAL_VERSION = "IgnisYeet 0.4.0"
 """`target/release/ignisyeet --version`, first words of the first line (2026-10-17)."""
 MEMORY_EARLIER_GB = 3.3
@@ -559,7 +562,7 @@ def _binary_lines(levels: dict[str, Level]) -> list[str]:
     lines = [
         "Binary: " + ", ".join(names or ["unknown"]) + "; evidence: the job.log line " + (
             " and ".join(f'"{e}"' for e in evidence) if evidence else "(no job.log line found)")
-        + f". Version of that binary (ssh virgo ... --version): {REMOTE_VERSION}; of the local target/release/ignisyeet: {LOCAL_VERSION}. "
+        + f". Version of that binary (--version, run on the cluster): {REMOTE_VERSION}; of the local target/release/ignisyeet: {LOCAL_VERSION}. "
         "The version string carries no commit, so it does not tell the two apart.",
     ]
     suffixed = [n for n in names if n.rsplit("-", 1)[-1].isalnum() and len(n.rsplit("-", 1)[-1]) >= 7
@@ -567,9 +570,9 @@ def _binary_lines(levels: dict[str, Level]) -> list[str]:
     if suffixed:
         lines.append(
             "The binary name carries its source commit (" + ", ".join(n.rsplit("-", 1)[-1] for n in suffixed)
-            + "), built on virgo from that commit; the name is the only record of this, and no artifact verifies it. "
+            + "), built on the cluster from that commit; the name is the only record of this, and no artifact verifies it. "
             "The ignisyeet_commit of the job record done.json ("
-            + (", ".join(commits) if commits else "none") + ") is stale for this binary: virgo_run.sh copies it from the COMMIT file "
+            + (", ".join(commits) if commits else "none") + ") is stale for this binary: the cluster runner script copies it from the COMMIT file "
             "of the older remote checkout, not from the binary's source, so it is not used.")
     else:
         lines.append("The ignisyeet_commit of the job record is the remote checkout's COMMIT file ("
@@ -586,7 +589,7 @@ def _input_lines() -> list[str]:
         "Set by setup, not by hand: output.dir, output.kml = false, rocket.stl and motor.eng as absolute paths, aero.cfd.model/machs/alphas_deg [0, 4]/wall_size/fin_size/ranks_per_case/parallel_cases, "
         "aero.cfd.iterations left to the model default (the base file's `iterations = 3000` is commented out), and a [resources] block (threads = 12, memory_gb = 30; the job overrides threads with the core count).",
         "Edited by hand after setup: (1) setup writes the wall_size override into the comment line `# wall_size = 0.002 and iterations ...` of the base file and leaves the real `wall_size = 0.002` key, so the stray line was removed and the real key set (the stale trailing comment on it, '1.4 M cells, fins at 1 mm', and the orphaned comment line '2 mm RANS mesh needs far more ...' were dropped from the committed copies); "
-        "(2) sample_rocket.stl and sample_motor.eng were copied beside case.toml and referenced by relative names so the directory could be synced to virgo; (3) `output.html` was removed because the remote binary of the first submission rejected the key (unknown field); "
+        "(2) sample_rocket.stl and sample_motor.eng were copied beside case.toml and referenced by relative names so the directory could be synced to the cluster; (3) `output.html` was removed because the remote binary of the first submission rejected the key (unknown field); "
         "(4) ranks_per_case was set per level (4, 7, 11, 7) to split the cores in proportion to the cells, and the aero run used --force and `-l` (node-local work directory).",
     ]
 
@@ -597,9 +600,9 @@ def _sizing_lines() -> list[str]:
         "Before the runs a local mesh check (ignisyeet cfd-check --mesh, 4 threads) gave: " + "; ".join(
             f"{k} {n} nodes, {c} cells, {g} GB per case (the product's estimate)" for k, (n, c, g) in SIZING.items())
         + ". The meshes of the runs differ by a few cells (gmsh is not bitwise repeatable); the counts in the table above are those of the runs.",
-        f"Peak SU2 memory was not measured on virgo (the compute nodes cannot be reached from the login node and PBS keeps no accounting); the earlier 2 mm run of doc/data/cfd/mesh_convergence.csv (1.42 M cells, the mesh of level fine) measured {MEMORY_EARLIER_GB:g} GB per case.",
+        f"Peak SU2 memory was not measured on the cluster (the compute nodes cannot be reached from the login node and PBS keeps no accounting); the earlier 2 mm run of doc/data/cfd/mesh_convergence.csv (1.42 M cells, the mesh of level fine) measured {MEMORY_EARLIER_GB:g} GB per case.",
         f"Placement rule (coarse peak memory x 1.4^6 against 100 GB): {coarse[2]:g} GB x {1.4 ** 6:.2f} = {coarse[2] * 1.4 ** 6:.1f} GB, "
-        "below 100 GB, so the levels would fit on the local machine (20 threads, 30 GB RAM); they ran on virgo01 at the controller's instruction "
+        f"below 100 GB, so the levels would fit on the local machine (20 threads, 30 GB RAM); they ran on the {NODE_HARDWARE} at the controller's instruction "
         "to run all levels at once, and the coarse memory is the product's estimate, not a measurement.",
     ]
 
@@ -615,7 +618,7 @@ def _header(levels: dict[str, Level]) -> list[str]:
             f"{lv.name} {lv.wall_m * 1000:g} / {lv.fin_m * 1000:g} mm, {lv.nodes} nodes, {lv.cells} cells"
             for lv in coarse_first) + ". The knobs scale by 1.4 per level (aero.cfd.wall_size and aero.cfd.fin_size).",
         "Runs: " + "; ".join(
-            f"{lv.name} on {lv.machine or 'unknown'}"
+            f"{lv.name} on {'the ' + lv.machine if lv.machine else 'unknown'}"
             + (f" with {lv.ppn} cores" if lv.ppn else "")
             + (f" ({lv.ranks_per_case} ranks per case)" if lv.ranks_per_case else "")
             + (f", job wall time {lv.job_wall_s:.0f} s" if lv.job_wall_s else "")

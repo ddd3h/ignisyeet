@@ -10,7 +10,7 @@ verification against an exact solution, and the difference of their errors is re
 The CFD is not run here. ``main`` collects it from a work directory (default ~/.cache/nasa_vv_t18_layer1):
 
     <work>/versions.txt                      free text, copied into the CSV header (binary versions)
-    <work>/<level>/run/done.json             virgo_run.sh job record
+    <work>/<level>/run/done.json             job record of the cluster runner script
     <work>/<level>/run/job.log               job log (the verdict of a failed case is read from it)
     <work>/<level>/run/out/cfd/mesh/mesh_stats.json
     <work>/<level>/run/out/cfd/m2.350_a00.00/history.csv, done.json
@@ -46,6 +46,9 @@ from .layer0 import bounds_columns
 
 RESULTS = pathlib.Path(__file__).resolve().parents[1] / "results"
 DEFAULT_WORK = pathlib.Path.home() / ".cache" / "nasa_vv_t18_layer1"
+NODE_HARDWARE = "the 1 x EPYC 7742 node"
+"""The compute node of the committed runs (64 cores), by its hardware. The job record (done.json) names the node and the job
+by host name and number, which are not copied: a run whose job record names a node is described by this text."""
 
 MACH = 2.35
 DELTA_DEG = 10.0
@@ -650,7 +653,7 @@ def _levels_text(levels: dict[str, LevelData]) -> list[str]:
         out.append(
             f"{name}: wall_size {wall * 1000:g} mm, {lv.grid.nodes} nodes, {lv.cells} cells, residual drop {lv.grid.residual_drop_orders:.4g} orders "
             f"(history rms[Rho] peak {lv.history_peak:.4g}, last row {lv.history_last:.4g}{done_res}), "
-            f"solver verdict {lv.grid.solver_converged}, job {d.get('jobid', '?')} on {d.get('node', '?')} ({d.get('ppn', '?')} cores, {d.get('wall_seconds', '?')} s, "
+            f"solver verdict {lv.grid.solver_converged}, a cluster job on {NODE_HARDWARE if d.get('node') else '?'} ({d.get('ppn', '?')} cores, {d.get('wall_seconds', '?')} s, "
             f"binary {d.get('binary', '?')}), binned Cp sha256 {lv.cp_sha}")
         out.append(_source_text(lv))
     return out
@@ -685,7 +688,7 @@ def header_common(levels: dict[str, LevelData], work: pathlib.Path, extra: list[
         f"The difference of the two layers' errors is reported as '{CONTRIBUTION_NAME}', never as meshing error alone: the layers differ in mesh type (structured axisymmetric against 3-D unstructured tetrahedra), in the geometry of the domain, in the code path that writes the SU2 configuration, and in how the wall Cp is extracted.",
         "",
         "Binaries. " + " | ".join(versions) if versions else "Binaries: no versions.txt in the work directory.",
-        "Run: virgo_run.sh -l, the three levels as three concurrent jobs on one node (node, cores, wall time and binary of each below); each level solves the alpha = 0 and alpha = 4 cases (see below).",
+        "Run: the cluster runner script with a node-local work directory, the three levels as three concurrent jobs on one node (hardware of the node, cores, wall time and binary of each below); each level solves the alpha = 0 and alpha = 4 cases (see below).",
     ] + _levels_text(levels) + [
         "",
         "Geometry. doc/scripts/rans_geometry.py cone (called directly with r = 0.05, delta_deg = 10.0, lb = 0.3): a 10 degree half-angle cone of base radius 0.05 m, cone length L_cone = 0.05 / tan 10 deg = 0.28356 m, a cylinder of radius 0.05 m to x = 0.58356 m, a flat base.",

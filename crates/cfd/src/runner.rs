@@ -2840,7 +2840,7 @@ exit 0
 
     #[test]
     fn the_agreement_of_an_offset_case_judges_its_normal_force_and_moment_on_the_case_at_the_smallest_positive_angle() {
-        // The sample rocket, RANS, Mach 0.3 alpha 0 (job 2299): the cold result and the converged re-solve, and the case at alpha 4.
+        // The sample rocket, RANS, Mach 0.3 alpha 0: the cold result and the converged re-solve, and the case at alpha 4.
         let cold = BodyCoeffs { cn: 0.002913417191932501, ca: 0.26070529255749975, mom: 0.0041549767972472815 };
         let warm = BodyCoeffs { cn: 0.001553961178, ca: 0.2610483502, mom: 0.0023149640778982023 };
         let (ok, text) = coefficients_agree(&cold, &warm, 1.5, None);

@@ -2,7 +2,7 @@
  "description": "RANS (SA-neg) verification of the ignisyeet CFD mode; model-vs-model and model-vs-correlation comparisons (verification), no measured data",
  "date": "2026-10-07 (V1, V2: 2026-11-10; V8: 2026-11-10)",
  "tools": "SU2 8.3.0, Open MPI 5.0.11, gmsh 4.15.2",
- "machine": "i7-12700 (20 threads, 30 GB), shared with other jobs (V1, V2: one AMD EPYC 7742 node, virgo02; V8: the machine of its entry)",
+ "machine": "i7-12700 (20 threads, 30 GB), shared with other jobs (V1, V2: one AMD EPYC 7742 node; V8: the machine of its entry)",
  "commits": "each data file header names its commit",
  "gates": {
   "V1_flat_plate_M0.2": {

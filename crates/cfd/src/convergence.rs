@@ -332,7 +332,8 @@ pub struct Run {
     /// that the CFD does not give, [`crate::forces::axial_addition`]): the axial force is judged against the larger of the force
     /// scale and the axial coefficient the table holds there. `None`: against the force scale.
     pub table_axial: Option<f64>,
-    /// An angle-of-attack-0 case whose normal force and moment are offsets of the cases at positive angles of its Mach number:
+    /// An angle-of-attack-0 case of a mirror or offset table (its normal force and moment are subtracted from the cases at
+    /// positive angles of its Mach number in offset mode, and in mirror mode only at an angle whose +-alpha pair lacks a side):
     /// they are judged on the scales of the case at the smallest positive angle. `None`: on the case's own force scale.
     pub zero_angle: Option<ZeroAngleScale>,
 }
@@ -573,7 +574,8 @@ struct Item {
 /// where the force is large enough to define it and the moment against the force scale times the length ratio where it
 /// is not, and the rolling moment against its own mean. These are the quantities the acceptance checks of the runner
 /// judge and the table uses. With the scales of the table: the axial force against the larger of the force scale and the
-/// axial coefficient the table holds at the node ([`Run::table_axial`]); the normal force of an angle-0 offset case against
+/// axial coefficient the table holds at the node ([`Run::table_axial`]); the normal force of an angle-0 case of a mirror or
+/// offset table against
 /// the force scale of the case at the smallest positive angle and its moment against the centre-of-pressure tolerance times
 /// `|CN|` of that case ([`Run::zero_angle`]).
 fn judged_items(h: &History, cols: &[RawCol], m: usize, w: usize, tail: usize, run: &Run, c: &Criteria) -> Vec<Item> {

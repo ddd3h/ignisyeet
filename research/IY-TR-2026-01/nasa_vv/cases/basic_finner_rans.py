@@ -3,7 +3,7 @@
 
 ``setup`` writes one self-contained case directory per level from
 examples/basic_finner/basic_finner.toml. The levels are solved with
-``ignisyeet aero`` on virgo, one fetched run per level in ``<work>/<level>/``
+``ignisyeet aero`` on the lab cluster, one fetched run per level in ``<work>/<level>/``
 (``done.json`` and ``out/``); ``main`` reads them and writes
 
     results/basic_finner_rans_levels.csv   one row per solve: counts, status, residual drops, coefficients
@@ -132,7 +132,10 @@ GCI_CSV = RESULTS_DIR / "gci_basic_finner_rans.csv"
 D_REF = 0.030
 """Reference diameter [m] (DREV-TM-9703); xcp is reported in calibres from the nose tip."""
 EXPECTED_BINARY = "ignisyeet-glibc-a8dff9c"
-"""The only binary whose results are accepted (built on virgo from a8dff9c; see the header)."""
+"""The only binary whose results are accepted (built on the cluster from a8dff9c; see the header)."""
+NODE_HARDWARE = "the 2 x EPYC 7742 node"
+"""The compute node of the committed runs (128 cores), by its hardware. The job record (done.json) names the node and the job
+by host name and number, which are not copied: a run whose job record names a node is described by this text."""
 NOT_OBTAINED = "RANS GCI not obtained at M = 1.832"
 CELL_GROWTH_UNIFORM = 1.4 ** 3
 """Cell growth per level of a geometrically similar 1.4 refinement."""
@@ -202,12 +205,19 @@ def _fnum(s):
     return float(s) if s else None
 
 
+def mask_job_id(text: str) -> str:
+    """``text`` with the scheduler's job number in the node-local work directory (``/tmp/iy-<number>``) written as ``<job>``:
+    the quoted command then shows the option without naming the job."""
+    return re.sub(r"(/tmp/iy-)\d+", r"\1<job>", text)
+
+
 def check_job(run: pathlib.Path, binary: str = EXPECTED_BINARY) -> dict:
     """The job record of a fetched run, refused unless it is a finished job of the expected binary.
 
     ``done.json`` must exist, say state "done" and exit_code 0 and name ``binary``; the first "binary:" line of
     ``job.log`` must end in the same name. Returns the record with ``log_binary`` and ``log_cmd`` added
-    (the two log lines, with the home directory of the account that ran the job written as ``~``)."""
+    (the two log lines, with the home directory of the account that ran the job written as ``~`` and the scheduler's job number in
+    the work directory written as ``<job>``)."""
     run = pathlib.Path(run)
     if not (run / "done.json").is_file():
         raise ValueError(f"{run}: no done.json, so the job is not known to have finished")
@@ -227,11 +237,11 @@ def check_job(run: pathlib.Path, binary: str = EXPECTED_BINARY) -> dict:
     if log_binary is None or pathlib.PurePosixPath(log_binary.split(":", 1)[1].strip()).name != binary:
         raise ValueError(f"{run / 'job.log'}: binary line {log_binary!r} does not name {binary!r}")
     cmd = next((ln for ln in lines if ln.startswith("+ ") and " aero " in ln), "")
-    return dict(job, log_binary=home_to_tilde(log_binary), log_cmd=home_to_tilde(cmd))
+    return dict(job, log_binary=home_to_tilde(log_binary), log_cmd=mask_job_id(home_to_tilde(cmd)))
 
 
 def read_level(run: pathlib.Path, binary: str = EXPECTED_BINARY) -> dict:
-    """One level from its fetched run directory (``out/``, ``done.json`` and ``job.log`` of virgo_fetch.sh)."""
+    """One level from its fetched run directory (``out/``, ``done.json`` and ``job.log`` of the cluster fetch script)."""
     run = pathlib.Path(run)
     out = run / "out"
     job = check_job(run, binary)
@@ -465,15 +475,15 @@ def _drop_example(data: dict[str, dict]) -> str:
 def _common_header(data: dict[str, dict], prov: list[str]) -> list[str]:
     commits = sorted({lv["job"].get("ignisyeet_commit", "?") for lv in data.values()})
     lines = [
-        "Basic Finner, SU2 RANS Spalart-Allmaras grid family at Mach 1.832, alpha 0 and 2 deg: wall_size 2.1, 1.5 and 1.07 mm (a factor 1.4 per level), solved with `ignisyeet aero` on virgo.",
+        "Basic Finner, SU2 RANS Spalart-Allmaras grid family at Mach 1.832, alpha 0 and 2 deg: wall_size 2.1, 1.5 and 1.07 mm (a factor 1.4 per level), solved with `ignisyeet aero` on the lab cluster.",
         "Geometry, CG (cg_dry 0.165 m), nose direction (-x), STL scale, STEP surface and reference values are those of examples/basic_finner/basic_finner.toml; the case files are written by nasa_vv.cases.basic_finner_rans.setup.",
         "Keys set on top of that file by setup: aero.method = cfd (the file has barrowman), motor.eng = sample_motor.eng (copied next to case.toml; the file has ../sample_motor.eng), aero.cfd.model = rans, machs = [1.832], alphas_deg = [0, 2], wall_size per level, ranks_per_case and parallel_cases; fin_size is not set (auto). Set by the runner on the command line: resources.threads = the reserved cores, aero.cfd.prefix = \"\" (the environment's SU2 is used) and, with -l, aero.cfd.workdir on the node's local disk. resources.memory_gb is absent (the published run had 30).",
-        "Invocation per level: VIRGO_BIN=ignisyeet-glibc-a8dff9c virgo_run.sh -w -l -n t15-n-<level> <level>/case.toml virgo02 <cores> aero --force, the three levels submitted together on virgo02; the exact `ignisyeet` command of each job is quoted below from its job.log.",
+        f"Invocation per level: the cluster runner script (wait for the job, node-local work directory, run name t15-n-<level>) with the glibc build of a8dff9c, on <level>/case.toml, on {NODE_HARDWARE} with <cores> cores, running `aero --force`; the three levels were submitted together to that node; the exact `ignisyeet` command of each job is quoted below from its job.log.",
         f"Compared with the published RANS run ({PUBLISHED_CSV}; {PUBLISHED_RST}:704-712): the same toml, the same model (rans, Spalart-Allmaras), surface = step, yplus = 1, flat base (a RANS mesh always has one) and half domain, with fin_size left at 'auto', which for RANS is wall_size.",
         "Settings that differ from the published run: wall_size at the coarse and fine levels (the medium level has the published wall_size and fin_size); alpha_mode = mirror (the published run set alpha_mode = single, so these runs also solve alpha = -2, which is listed but not used); the CFD work directory on the node's local disk; ranks_per_case 32 at the fine level (the published run used 16 x 2 cases and 32 threads); and the binary (the published run used the remote binary built from 2f31ab9). cn_raw, xcp_raw_m and the axial force of the alpha = +2 solve are read raw, as in the published table.",
         _published_line(data),
         "Files read: done.json and job.log of each job, cfd_cases.csv, cfd_report.json and, per case, done.json and history.csv; the surface_flow files are not read. Each is checked: the job is in state 'done' with exit_code 0 and names ignisyeet-glibc-a8dff9c in both done.json and the first 'binary:' line of job.log; rows are whole, the history holds the reported iterations, both alpha = 0 and 2 are present. A level that fails a check is refused with the reason in its note; it never raises.",
-        "The fin_size of the brief (0.47, 0.336 and 0.24 mm, about 0.22 wall_size) was not used. With model = rans and surface = step and fin_size < wall_size, `ignisyeet aero` stops with error[IY-F011] 'gmsh meshing of the CAD surface failed (killed by signal 6)': the mesh.log of the 3-D meshing shows 'Recovering 2427 missing facet(s)', Steiner points, then glibc 'corrupted size vs. prev_size'. gmsh 4.15.2 in the virgo and in the local environment. Tried: coarse (0.47 mm) and medium (0.336 mm) on ignisyeet-glibc-a8dff9c at 16 cores, on the older remote binary ignisyeet-glibc (coarse at 32 and 16 cores, medium at 16) and the coarse level on the local build with resources.threads = 2; the fine level was not tried. The logs are not committed. The product was not modified.",
+        "The fin_size of the brief (0.47, 0.336 and 0.24 mm, about 0.22 wall_size) was not used. With model = rans and surface = step and fin_size < wall_size, `ignisyeet aero` stops with error[IY-F011] 'gmsh meshing of the CAD surface failed (killed by signal 6)': the mesh.log of the 3-D meshing shows 'Recovering 2427 missing facet(s)', Steiner points, then glibc 'corrupted size vs. prev_size'. gmsh 4.15.2 on the cluster and in the local environment. Tried: coarse (0.47 mm) and medium (0.336 mm) on ignisyeet-glibc-a8dff9c at 16 cores, on the older remote binary ignisyeet-glibc (coarse at 32 and 16 cores, medium at 16) and the coarse level on the local build with resources.threads = 2; the fine level was not tried. The logs are not committed. The product was not modified.",
         "Grids built through ignisyeet aero cannot be geometrically similar: max_size is fixed at farfield radius / 10 (crates/cfd/src/mesh.rs:396) and the volume is graded up to it (crates/cfd/src/mesh_gmsh.py:153), so refining wall_size refines only the near-wall region. nasa_vv.family.check_similar sees only the recorded knobs (wall_size and fin_size, both scaled by 1.4), not the cell counts.",
         f"A geometrically similar 1.4 refinement would grow the cells by 1.4^3 = {CELL_GROWTH_UNIFORM:.2f}x per level; the measured growth is in the cells_growth column and below.",
     ]
@@ -487,16 +497,16 @@ def _common_header(data: dict[str, dict], prov: list[str]) -> list[str]:
         g = "" if prev is None else (
             f"; cells x{lv['cells'] / prev['cells']:.3f} and nodes x{lv['nodes'] / prev['nodes']:.3f} against the next coarser level (uniform: {CELL_GROWTH_UNIFORM:.2f})")
         lines.append(
-            f"Level {name} ({_mm(wall):g} mm): {lv['nodes']} nodes, {lv['cells']} cells{g}; run on {job.get('node', '?')} "
+            f"Level {name} ({_mm(wall):g} mm): {lv['nodes']} nodes, {lv['cells']} cells{g}; run on {NODE_HARDWARE if job.get('node') else '?'} "
             f"with {job.get('ppn', '?')} cores reserved, ranks_per_case {lv['ranks_per_case']}, parallel_cases {lv['parallel_cases']}; "
             f"job wall time {job.get('wall_seconds', '?')} s; job.log: '{job['log_binary']}'; command: {job['log_cmd'][2:] or '?'}")
         prev = lv
     lines += [
         "Binary provenance (captured when the runs were made; provenance.txt of the work directory):",
         *["  " + ln for ln in prov],
-        f"done.json's ignisyeet_commit is {', '.join(commits)} for the jobs read: it is the COMMIT file of the repository checkout on virgo (repo/COMMIT, the older build), not a property of ignisyeet-glibc-a8dff9c, and it was not used.",
-        "'Built from a8dff9c' rests on the binary's name and on the controller's build record: PBS job 1627 built it from a8dff9c sources uploaded to repo-a8dff9c on virgo, whose COMMIT file reads a8dff9c (above). `--version` prints only 0.4.0 for every binary, so nothing in the binary itself shows the commit.",
-        "Observed, not explained: the coarse level's verdicts differ between two runs of one build. t15-bf-coarse-r8-v040 (job.log: 'binary: ~/ignisyeet-remote/bin/ignisyeet-glibc-a8dff9c', 16 cores reserved, ranks_per_case 8, parallel_cases 2, the same case.toml, job 1641, exit 0, 886.6 s; not part of these tables): alpha 0 unconverged (555 iterations, residual_last -7.0897), alpha 2 converged (405), alpha -2 converged (453); its alpha 2 solve warm-starts (residual_first -0.824). The coarse run read here (the same binary, 32 cores reserved, ranks_per_case 16, parallel_cases 2): alpha 0 converged (406), alpha 2 unconverged (505); its alpha 2 solve starts cold (residual_first -3.75). With one build, the coarse level's verdicts differ between the two run setups (8 ranks x 2 parallel cases on 16 cores, against 16 ranks on 32 cores), which also differ in warm-start order. The flip therefore follows the run setup, not the build. Which part of the setup is responsible is not established.",
+        f"done.json's ignisyeet_commit is {', '.join(commits)} for the jobs read: it is the COMMIT file of the repository checkout on the cluster (repo/COMMIT, the older build), not a property of ignisyeet-glibc-a8dff9c, and it was not used.",
+        "'Built from a8dff9c' rests on the binary's name and on the controller's build record: a cluster job built it from a8dff9c sources uploaded to repo-a8dff9c on the cluster, whose COMMIT file reads a8dff9c (above). `--version` prints only 0.4.0 for every binary, so nothing in the binary itself shows the commit.",
+        "Observed, not explained: the coarse level's verdicts differ between two runs of one build. t15-bf-coarse-r8-v040 (job.log: 'binary: ~/ignisyeet-remote/bin/ignisyeet-glibc-a8dff9c', 16 cores reserved, ranks_per_case 8, parallel_cases 2, the same case.toml, exit 0, 886.6 s; not part of these tables): alpha 0 unconverged (555 iterations, residual_last -7.0897), alpha 2 converged (405), alpha -2 converged (453); its alpha 2 solve warm-starts (residual_first -0.824). The coarse run read here (the same binary, 32 cores reserved, ranks_per_case 16, parallel_cases 2): alpha 0 converged (406), alpha 2 unconverged (505); its alpha 2 solve starts cold (residual_first -3.75). With one build, the coarse level's verdicts differ between the two run setups (8 ranks x 2 parallel cases on 16 cores, against 16 ranks on 32 cores), which also differ in warm-start order. The flip therefore follows the run setup, not the build. Which part of the setup is responsible is not established.",
         f"Source files and the last commit that changed each: {PUBLISHED_CSV} @ {_last_commit(PUBLISHED_CSV, INPUTS_REV)}, examples/basic_finner/basic_finner.toml @ {_last_commit('examples/basic_finner/basic_finner.toml')}.",
     ]
     return lines

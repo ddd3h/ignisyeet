@@ -25,7 +25,7 @@ def _combined(mach, alpha, cn, xcp):
 
 def make_level(work, name, wall_mm, fin_mm, nodes, cells, mirror=True, cn_slope=1.2, ca0=-0.03,
                status4="converged", status0="converged", drop=8.0, xcp=1.21, cn_m4=None,
-               machs=(0.3, 0.8, 2.0), node="virgo01", ppn=20, binary="ignisyeet-glibc-a8dff9c"):
+               machs=(0.3, 0.8, 2.0), node="node01", ppn=20, binary="ignisyeet-glibc-a8dff9c"):
     d = pathlib.Path(work) / name
     out = d / "out"
     (out / "cfd").mkdir(parents=True)
@@ -234,8 +234,12 @@ def test_a_home_directory_in_the_job_log_is_written_as_a_tilde(work, tmp_path):
 
 
 def test_the_header_names_the_binary_its_evidence_and_the_machine(work, tmp_path):
-    h = _head(run(work, tmp_path)[1])
-    assert "virgo01" in h
+    lv, gci = run(work, tmp_path)
+    h = _head(gci)
+    assert "coarse on the 2 x AMD EPYC 7552 node with 20 cores (4 ranks per case), job wall time 1000 s" in h
+    assert "they ran on the 2 x AMD EPYC 7552 node at the controller's instruction" in h
+    assert "node01" not in h and "node01" not in _head(lv)  # the host name of the job record is not copied
+    assert {r["machine"] for r in _read(lv)} == {"2 x AMD EPYC 7552 node"}
     assert 'Binary: ignisyeet-glibc-a8dff9c; evidence: the job.log line "binary: /remote/bin/ignisyeet-glibc-a8dff9c"' in h
     assert "IgnisYeet 0.4.0" in h
 
@@ -378,7 +382,7 @@ def test_a_cut_report_refuses_the_level(work, tmp_path):
 
 def test_a_job_that_did_not_finish_refuses_the_level(work, tmp_path):
     d = work / "fine" / "done.json"
-    d.write_text(json.dumps({"state": "running", "node": "virgo01"}))
+    d.write_text(json.dumps({"state": "running", "node": "node01"}))
     _refused_for(work, tmp_path, "state 'running'")
 
 

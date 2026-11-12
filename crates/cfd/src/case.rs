@@ -547,4 +547,42 @@ mod tests {
         write_done(&dir, &nan).unwrap();
         assert_eq!(read_done(&dir, &h).unwrap().convergence.equations[0].drop, None);
     }
+
+    #[test]
+    fn a_result_read_and_written_again_keeps_every_digit_of_its_numbers() {
+        // A result is read and written again when a stall is judged again or a record moves to another hash. Its numbers
+        // must come back with the same bits: 0.40333766842150004 (the axial coefficient of a real case) read one unit in the
+        // last place off would be written back as 0.4033376684215.
+        let dir = TempDir::new("cfd_case_roundtrip");
+        let h = case_hash("a", "m");
+        let r = CaseResult {
+            input_hash: h.clone(),
+            mach: 0.4,
+            alpha_deg: 0.0,
+            coeffs: BodyCoeffs { cn: -2.7755575615628914e-17, ca: 0.40333766842150004, mom: 1.0000000000000002 },
+            coeffs6: None,
+            beta_deg: 0.0,
+            roll_hat: 0.0,
+            iterations: 1100,
+            converged: false,
+            residual_first: Some(-1.2345678901234567),
+            residual_last: Some(-6.789012345678901),
+            wall_seconds: 1234.5678901234567,
+            reference_peak: None,
+            limit_cycle: false,
+            stalled: false,
+            residual_drop: None,
+            yplus_p95: None,
+            axial: None,
+            warnings: vec![],
+            convergence: Default::default(),
+        };
+        write_done(&dir, &r).unwrap();
+        let first = std::fs::read_to_string(dir.join("done.json")).unwrap();
+        assert!(first.contains("0.40333766842150004"), "{first}");
+        let back = read_done(&dir, &h).unwrap();
+        assert_eq!(back.coeffs.ca.to_bits(), r.coeffs.ca.to_bits());
+        write_done(&dir, &back).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("done.json")).unwrap(), first);
+    }
 }

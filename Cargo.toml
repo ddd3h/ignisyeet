@@ -13,7 +13,8 @@ repository = "https://github.com/ddd3h/ignisyeet"
 [workspace.dependencies]
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: a number read from JSON is the number that was written (a result read and written again keeps its bits).
+serde_json = { version = "1", features = ["float_roundtrip"] }
 toml = "0.8"
 clap = { version = "4", features = ["derive"] }
 rayon = "1"

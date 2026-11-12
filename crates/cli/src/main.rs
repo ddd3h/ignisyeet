@@ -1294,33 +1294,12 @@ fn family_hash(cfg: &Config) -> Result<String> {
     source_hash_of(cfg, true)
 }
 
-/// Significant digits kept of every floating-point number of the extracted geometry in the cache key. The geometry comes out of
-/// floating-point sums and trigonometry whose last digit depends on the machine (the maths library, the instruction set); 12
-/// digits are far below any change of the input that matters and far above that noise.
-const GEOMETRY_KEY_DIGITS: usize = 12;
-
-/// `value` with every floating-point number rounded to `digits` significant digits (integers, strings and the structure are
-/// unchanged).
-fn round_floats(value: &mut serde_json::Value, digits: usize) {
-    match value {
-        serde_json::Value::Number(n) if n.is_f64() => {
-            let x = n.as_f64().unwrap_or_default();
-            let rounded = format!("{:.*e}", digits.saturating_sub(1), x).parse::<f64>().unwrap_or(x);
-            if let Some(r) = serde_json::Number::from_f64(rounded) {
-                *n = r;
-            }
-        }
-        serde_json::Value::Array(a) => a.iter_mut().for_each(|v| round_floats(v, digits)),
-        serde_json::Value::Object(o) => o.values_mut().for_each(|v| round_floats(v, digits)),
-        _ => {}
-    }
-}
-
 /// The bytes of the extracted geometry that enter the cache key: its JSON with the numbers rounded to
-/// [`GEOMETRY_KEY_DIGITS`] significant digits.
+/// [`cfd::case::HASH_DIGITS`] significant digits. The geometry comes out of floating-point sums and trigonometry whose last
+/// digit depends on the machine (the maths library, the instruction set).
 fn geometry_key_bytes<T: Serialize>(geometry: &T) -> Result<Vec<u8>> {
     let mut v = serde_json::to_value(geometry)?;
-    round_floats(&mut v, GEOMETRY_KEY_DIGITS);
+    cfd::case::round_floats(&mut v, cfd::case::HASH_DIGITS);
     Ok(serde_json::to_vec(&v)?)
 }
 
@@ -5059,9 +5038,9 @@ mod tests {
         assert_eq!(geometry_key_bytes(&a).unwrap(), geometry_key_bytes(&f).unwrap());
         // The rounding is a fixed point, and whole numbers stay numbers.
         let mut v = a.clone();
-        round_floats(&mut v, GEOMETRY_KEY_DIGITS);
+        cfd::case::round_floats(&mut v, cfd::case::HASH_DIGITS);
         let mut w = v.clone();
-        round_floats(&mut w, GEOMETRY_KEY_DIGITS);
+        cfd::case::round_floats(&mut w, cfd::case::HASH_DIGITS);
         assert_eq!(v, w);
         assert_eq!(v["length"].as_f64(), Some(2.0));
         assert_eq!(v["n"].as_i64(), Some(12));

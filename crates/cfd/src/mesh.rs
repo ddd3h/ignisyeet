@@ -750,16 +750,29 @@ pub struct MeshResult {
     pub stl: Option<crate::stl_mesh::StlMeshInfo>,
     /// `surface = "step"`: import, registration against the STL, symmetry and domain.
     pub step: Option<crate::step_mesh::StepMeshInfo>,
+    /// The unrounded hash the mesh was stamped with before ([`Stamp::previous`]): cases recorded under it are its cases.
+    pub previous: Option<String>,
 }
 
-/// Hash of the geometry description, every setting that changes the mesh and the script itself.
+/// Hash of the geometry description, every setting that changes the mesh and the script itself. The numbers enter rounded to
+/// [`crate::case::HASH_DIGITS`] significant digits ([`crate::case::hash_json`]), so that the mesh made on one machine is the
+/// mesh of another whose floating-point sums differ in the last digit.
 pub fn mesh_hash(params: &MeshParams) -> String {
+    mesh_hash_of(params, crate::case::hash_json)
+}
+
+/// [`mesh_hash`] with the numbers as they are: the stamp of a mesh made before the numbers were rounded ([`stored_mesh`]).
+pub fn unrounded_mesh_hash(params: &MeshParams) -> String {
+    mesh_hash_of(params, |q| serde_json::to_string(q).unwrap_or_default())
+}
+
+fn mesh_hash_of(params: &MeshParams, json_of: impl Fn(&MeshParams) -> String) -> String {
     let mut q = params.clone();
     // Paths and thread count do not change the mesh.
     q.out_su2.clear();
     q.stats_json.clear();
     q.threads = 0;
-    let json = serde_json::to_string(&q).unwrap_or_default();
+    let json = json_of(&q);
     if q.kind == "stl" {
         hash_parts(&[json.as_bytes(), crate::stl_mesh::SCRIPT.as_bytes(), crate::stl_mesh::UNION_SCRIPT.as_bytes()])
     } else if let Some(w) = q.wake.as_ref() {
@@ -815,10 +828,50 @@ pub(crate) fn run_python(py: &Path, prefix: Option<&Path>, dir: &Path, script: &
     Ok(text)
 }
 
+/// The stamp of a finished mesh (`mesh.json`): the hash of the parameters it was made from and its statistics.
 #[derive(Serialize, Deserialize)]
-struct Stamp {
-    hash: String,
-    stats: MeshStats,
+pub(crate) struct Stamp {
+    pub(crate) hash: String,
+    pub(crate) stats: MeshStats,
+    /// The unrounded hash of a mesh stamped before the numbers of its hash were rounded, kept when it is stamped again under the
+    /// rounded hash: its cases are recorded under it until a run records them again, and a run cut short in between still finds
+    /// them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) previous: Option<String>,
+}
+
+/// Writes the stamp of the mesh of the hash `hash` with the statistics `stats` (and the unrounded hash `previous`) to `path`.
+pub(crate) fn write_stamp(path: &Path, hash: &str, stats: &MeshStats, previous: Option<&str>) -> Result<()> {
+    let stamp = Stamp { hash: hash.to_string(), stats: stats.clone(), previous: previous.map(str::to_string) };
+    Ok(std::fs::write(path, serde_json::to_string(&stamp)?)?)
+}
+
+/// Whether the stamp hash `stamped` of a mesh is the unrounded hash of a mesh of the rounded hash `hash`: the unrounded hash of the
+/// parameters of the run (the machine that made the mesh), or that of the parameters stored with the mesh in `stored` when they
+/// round to `hash` (another machine).
+fn unrounded_stamp_of(stamped: &str, params: &MeshParams, hash: &str, stored: Option<MeshParams>) -> bool {
+    stamped == unrounded_mesh_hash(params) || stored.is_some_and(|s| stamped == unrounded_mesh_hash(&s) && mesh_hash(&s) == hash)
+}
+
+/// The statistics and the unrounded hash ([`Stamp::previous`]) of the mesh in `dir` when the mesh file is there and its stamp is
+/// of the parameters `params` of the hash `hash`: stamped with `hash`, or with the unrounded hash of a mesh made before the
+/// numbers were rounded ([`unrounded_mesh_hash`] of `params`, or of the `params.json` stored with the mesh when they round to
+/// `hash`). A mesh of the unrounded hash is stamped again with `hash`, the unrounded hash kept. A mesh of other settings
+/// (another `size_factor` among them) is not served.
+pub(crate) fn stored_mesh(dir: &Path, params: &MeshParams, hash: &str) -> Option<(MeshStats, Option<String>)> {
+    let st = std::fs::read_to_string(dir.join("mesh.json")).ok().and_then(|t| serde_json::from_str::<Stamp>(&t).ok())?;
+    if !dir.join("mesh.su2").exists() {
+        return None;
+    }
+    if st.hash == hash {
+        return Some((st.stats, st.previous));
+    }
+    let stored = std::fs::read_to_string(dir.join("params.json")).ok().and_then(|t| serde_json::from_str::<MeshParams>(&t).ok());
+    if !unrounded_stamp_of(&st.hash, params, hash, stored) {
+        return None;
+    }
+    let _ = write_stamp(&dir.join("mesh.json"), hash, &st.stats, Some(&st.hash));
+    Some((st.stats, Some(st.hash)))
 }
 
 /// Code prefix of the headline of a failed mesher process: `IY-F011` when it was killed by a signal, none when the
@@ -847,13 +900,6 @@ fn failure_kind(status: &std::process::ExitStatus) -> String {
     }
     let _ = status;
     "gmsh meshing failed".into()
-}
-
-/// The statistics of the mesh in `dir` when its stamp is for the mesh hash `hash` and the mesh file is there: a mesh of
-/// other settings (another `size_factor` among them) is not served.
-fn cached_stats(dir: &Path, hash: &str) -> Option<MeshStats> {
-    let st = std::fs::read_to_string(dir.join("mesh.json")).ok().and_then(|t| serde_json::from_str::<Stamp>(&t).ok())?;
-    (st.hash == hash && dir.join("mesh.su2").exists()).then_some(st.stats)
 }
 
 /// Name of the mesh directory below the working directory: `mesh-M<mach>` for RANS (one mesh per Mach number; `mach` in
@@ -954,15 +1000,15 @@ pub fn ensure_mesh(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, mach: f6
     let su2 = dir.join("mesh.su2");
     let stamp_path = dir.join("mesh.json");
     let wake = wake_record(opt, geom, None, params.wake.as_ref());
-    if let Some(mut stats) = cached_stats(&dir, &hash) {
+    if let Some((mut stats, previous)) = stored_mesh(&dir, &params, &hash) {
         if record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length) {
-            std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
+            write_stamp(&stamp_path, &hash, &stats, previous.as_deref())?;
         }
         if let Some(w) = &wake {
             crate::wake_box::record_in_stats_file(Path::new(&params.stats_json), w);
         }
         stats.wake_refinement = wake;
-        return Ok(MeshResult { mach, su2, hash, stats, cached: true, stl: None, step: None });
+        return Ok(MeshResult { mach, su2, hash, stats, cached: true, stl: None, step: None, previous });
     }
     let _ = std::fs::remove_file(&stamp_path);
     let tools = tools::check_tools(opt, &[]);
@@ -992,12 +1038,12 @@ pub fn ensure_mesh(opt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, mach: f6
     }
     let mut stats: MeshStats = serde_json::from_str(&std::fs::read_to_string(&params.stats_json)?).context("bad mesh_stats.json")?;
     record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length);
-    std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
+    write_stamp(&stamp_path, &hash, &stats, None)?;
     if let Some(w) = &wake {
         crate::wake_box::record_in_stats_file(Path::new(&params.stats_json), w);
     }
     stats.wake_refinement = wake;
-    Ok(MeshResult { mach, su2, hash, stats, cached: false, stl: None, step: None })
+    Ok(MeshResult { mach, su2, hash, stats, cached: false, stl: None, step: None, previous: None })
 }
 
 #[cfg(test)]
@@ -1305,7 +1351,7 @@ mod tests {
                 size_bands: vec![SizeBand { name: "0..T".into(), from_m: 0.0, to_m: None, cells: 1, median_m: None, p90_m: None }],
                 ..Default::default()
             };
-            std::fs::write(p.dir.join("mesh.json"), serde_json::to_string(&Stamp { hash: p.hash.clone(), stats }).unwrap()).unwrap();
+            std::fs::write(p.dir.join("mesh.json"), serde_json::to_string(&Stamp { hash: p.hash.clone(), stats, previous: None }).unwrap()).unwrap();
             p.hash
         };
         // The mesh of M 1.832 was made in a run of one Mach number; a run of three finds it, and the others are not there.
@@ -1318,8 +1364,8 @@ mod tests {
         assert_eq!((r1.mach, r2.mach, r1.stats.cells, r2.stats.cells), (Some(1.832), Some(2.375), 11, 22));
         assert_eq!(r1.su2, dir.join("mesh-M1.832/mesh.su2"));
         let p3 = plan_mesh(&opt(&three), &g, &atm, 3.147, &dir, 4);
-        assert!(cached_stats(&p3.dir, &p3.hash).is_none(), "M 3.147 has no mesh yet");
-        assert!(cached_stats(&dir.join("mesh-M2.375"), &p3.hash).is_none(), "the mesh of M 2.375 is not the mesh of M 3.147");
+        assert!(stored_mesh(&p3.dir, &p3.params, &p3.hash).is_none(), "M 3.147 has no mesh yet");
+        assert!(stored_mesh(&dir.join("mesh-M2.375"), &p3.params, &p3.hash).is_none(), "the mesh of M 2.375 is not the mesh of M 3.147");
         // The note a run prints as each mesh is ready.
         let note = mach_mesh_note(
             2.375,
@@ -1439,17 +1485,19 @@ mod tests {
             ("rans_wall3_yplus2", cad(&CfdOptions { wall_size: 0.003, yplus: 2.0, ..CfdOptions::rans() })),
             ("stl", stl),
         ];
+        // The parameters, the mesh hash, and the unrounded hash: the stamp the versions before the rounding wrote, which a stored
+        // mesh is taken under ([`stored_mesh`]).
         let want = [
-            ("euler", "7999c85c7f7528e8", "4c4ec9c4982b1f17"),
-            ("euler_wall6", "66cd451b6b4f3a14", "df9c4786d90af66b"),
-            ("euler_fin_size", "13a6d4b27fb64a45", "3fd985f03ffb7718"),
-            ("rans", "e01a3e1c12a1b62a", "842414cf857b023d"),
-            ("rans_wall3_yplus2", "eb868958534796c8", "8fb7f1c995565cf7"),
-            ("stl", "d3345145954c995a", "9b4c74d33c9c8f47"),
+            ("euler", "7999c85c7f7528e8", "f41058cb5acc9bd9", "4c4ec9c4982b1f17"),
+            ("euler_wall6", "66cd451b6b4f3a14", "d0db2758df1ed655", "df9c4786d90af66b"),
+            ("euler_fin_size", "13a6d4b27fb64a45", "1660f850b1588b08", "3fd985f03ffb7718"),
+            ("rans", "e01a3e1c12a1b62a", "55199f5251719abf", "842414cf857b023d"),
+            ("rans_wall3_yplus2", "eb868958534796c8", "86c8f531b01253e3", "8fb7f1c995565cf7"),
+            ("stl", "d3345145954c995a", "14cc01ded6337eab", "9b4c74d33c9c8f47"),
         ];
         assert_eq!(cases.len(), want.len());
-        for ((name, p), (wn, wd, wh)) in cases.iter().zip(want) {
-            assert_eq!((*name, digest(p).as_str(), mesh_hash(p).as_str()), (wn, wd, wh), "{name}");
+        for ((name, p), (wn, wd, wh, wu)) in cases.iter().zip(want) {
+            assert_eq!((*name, digest(p).as_str(), mesh_hash(p).as_str(), unrounded_mesh_hash(p).as_str()), (wn, wd, wh, wu), "{name}");
         }
     }
 
@@ -1635,7 +1683,7 @@ mod tests {
         std::fs::write(mesh_dir.join("mesh.su2"), "fake").unwrap();
         let band = SizeBand { name: "0..0.01L".into(), from_m: 0.0, to_m: Some(0.016), cells: 1, median_m: Some(1e-3), p90_m: Some(1e-3) };
         let stats = MeshStats { nodes: 7, cells: 9, size_factor: opt.size_factor, size_bands: vec![band], ..Default::default() };
-        std::fs::write(mesh_dir.join("mesh.json"), serde_json::to_string(&Stamp { hash: hash.clone(), stats }).unwrap()).unwrap();
+        std::fs::write(mesh_dir.join("mesh.json"), serde_json::to_string(&Stamp { hash: hash.clone(), stats, previous: None }).unwrap()).unwrap();
         hash
     }
 
@@ -1654,20 +1702,101 @@ mod tests {
         assert!(ra.cached && rb.cached && ra.hash == ha && rb.hash == hb);
         assert_eq!((ra.stats.nodes, ra.stats.size_factor, rb.stats.size_factor), (7, 1.0, 0.794));
         // The same directory with another size factor does not reuse the mesh: the stamp is of another hash.
-        let hash = |f: f64| mesh_hash(&MeshParams::cad(&level(f), &g, &atm, M, &a.join("mesh"), 4));
-        assert!(cached_stats(&a.join("mesh"), &hash(1.0)).is_some());
+        let stored = |f: f64| {
+            let p = MeshParams::cad(&level(f), &g, &atm, M, &a.join("mesh"), 4);
+            stored_mesh(&a.join("mesh"), &p, &mesh_hash(&p))
+        };
+        assert!(stored(1.0).is_some());
         for f in [0.794, 0.63, 2.0] {
-            assert!(cached_stats(&a.join("mesh"), &hash(f)).is_none(), "{f}");
+            assert!(stored(f).is_none(), "{f}");
         }
         // A missing mesh file is not served either.
         std::fs::remove_file(a.join("mesh/mesh.su2")).unwrap();
-        assert!(cached_stats(&a.join("mesh"), &hash(1.0)).is_none());
+        assert!(stored(1.0).is_none());
         // The working directory is below the output directory: two output directories never share one (a relative
         // workdir); an absolute workdir is shared by every run that names it.
         let o = CfdOptions::default();
         assert_ne!(crate::work_dir(&o, Path::new("/out_a")), crate::work_dir(&o, Path::new("/out_b")));
         let abs = CfdOptions { workdir: "/scratch/shared".into(), ..CfdOptions::default() };
         assert_eq!(crate::work_dir(&abs, Path::new("/out_a")), crate::work_dir(&abs, Path::new("/out_b")));
+    }
+
+    /// `p` with the radius of its second profile point set to `r`.
+    fn with_radius(p: &MeshParams, r: f64) -> MeshParams {
+        let mut q = p.clone();
+        q.profile[1][1] = r;
+        q
+    }
+
+    #[test]
+    fn the_mesh_hash_does_not_see_the_last_digits_of_the_geometry() {
+        // The radius of one profile point of a real rocket as two machines extracted it, 6.9e-18 m apart (the last bit): one mesh,
+        // for the rebuilt geometry and for the STL surface alike.
+        let atm = AtmosphereModel::default().at(0.0);
+        let p = MeshParams::cad(&CfdOptions::rans(), &sample_geom(), &atm, M, Path::new("/w"), 4);
+        let (a, b) = (with_radius(&p, 0.036203041591608545), with_radius(&p, 0.03620304159160855));
+        assert_ne!(a.profile[1][1].to_bits(), b.profile[1][1].to_bits());
+        assert_eq!(mesh_hash(&a), mesh_hash(&b));
+        let stl = |q: &MeshParams| MeshParams { kind: "stl".into(), union_hash: "u".into(), ..q.clone() };
+        assert_eq!(mesh_hash(&stl(&a)), mesh_hash(&stl(&b)));
+        // A difference in the tenth digit is another geometry.
+        assert_ne!(mesh_hash(&a), mesh_hash(&with_radius(&p, 0.03620304159)));
+        // The parameters the mesher reads keep every digit.
+        assert!(serde_json::to_string(&a).unwrap().contains("0.036203041591608545"));
+    }
+
+    #[test]
+    fn a_mesh_stamped_with_the_unrounded_hash_is_taken_when_its_parameters_agree_and_is_stamped_again() {
+        let g = sample_geom();
+        let atm = AtmosphereModel::default().at(0.0);
+        // No tools: a mesh that is not taken from the directory cannot be built here, so a call that returns took it.
+        let opt = CfdOptions { prefix: "/nonexistent-cfd-prefix".into(), ..CfdOptions::rans() };
+        let work = TempDir::new("unrounded_stamp");
+        let plan = plan_mesh(&opt, &g, &atm, M, &work, 4);
+        std::fs::create_dir_all(&plan.dir).unwrap();
+        std::fs::write(plan.su2(), "fake").unwrap();
+        // The hash the parameters had when the numbers entered it as they are.
+        let unrounded = |p: &MeshParams| {
+            let mut q = p.clone();
+            q.out_su2.clear();
+            q.stats_json.clear();
+            q.threads = 0;
+            hash_parts(&[serde_json::to_string(&q).unwrap().as_bytes(), SCRIPT.as_bytes(), WRITER.as_bytes(), BL_LAYER.as_bytes()])
+        };
+        let band = SizeBand { name: "0..0.01L".into(), from_m: 0.0, to_m: Some(0.016), cells: 1, median_m: Some(1e-3), p90_m: Some(1e-3) };
+        let stats = MeshStats { nodes: 7, cells: 9, size_bands: vec![band], ..Default::default() };
+        let stamp = |hash: &str| {
+            std::fs::write(plan.dir.join("mesh.json"), format!(r#"{{"hash":"{hash}","stats":{}}}"#, serde_json::to_string(&stats).unwrap())).unwrap()
+        };
+        let store = |p: &MeshParams| std::fs::write(plan.dir.join("params.json"), serde_json::to_string_pretty(p).unwrap()).unwrap();
+        // Made on another machine: one number of its parameters differs in the last bit, and its stamp is the unrounded hash
+        // of those parameters.
+        let there = with_radius(&plan.params, f64::from_bits(plan.params.profile[1][1].to_bits() + 1));
+        store(&there);
+        stamp(&unrounded(&there));
+        let r = ensure_mesh(&opt, &g, &atm, M, &work, 4).expect("the mesh of the other machine is taken");
+        assert!(r.cached && r.hash == plan.hash && r.stats.nodes == 7);
+        assert_eq!(r.previous.as_deref(), Some(unrounded(&there).as_str()));
+        // Stamped again with the rounded hash, the unrounded one kept: the cases recorded under it are found by the next run too,
+        // also when this run is cut short before it records them again.
+        let st: Stamp = serde_json::from_str(&std::fs::read_to_string(plan.dir.join("mesh.json")).unwrap()).unwrap();
+        assert_eq!((st.hash.as_str(), st.previous.as_deref()), (plan.hash.as_str(), Some(unrounded(&there).as_str())));
+        let again = ensure_mesh(&opt, &g, &atm, M, &work, 4).unwrap();
+        assert!(again.cached && again.previous == r.previous);
+        // Stored parameters that differ in the tenth digit are another mesh: not taken (and the build fails without tools).
+        let other = with_radius(&plan.params, plan.params.profile[1][1] * (1.0 + 1e-9));
+        store(&other);
+        stamp(&unrounded(&other));
+        assert!(ensure_mesh(&opt, &g, &atm, M, &work, 4).is_err());
+        // A stamp that is not of the stored parameters is not taken either.
+        store(&there);
+        stamp("0123456789abcdef");
+        assert!(ensure_mesh(&opt, &g, &atm, M, &work, 4).is_err());
+        // On the machine that made it the unrounded hash of the parameters of the run is the stamp, with or without params.json.
+        std::fs::remove_file(plan.dir.join("params.json")).unwrap();
+        stamp(&unrounded(&plan.params));
+        let here = ensure_mesh(&opt, &g, &atm, M, &work, 4).unwrap();
+        assert!(here.cached && here.previous == Some(unrounded(&plan.params)));
     }
 
     #[test]
@@ -1693,7 +1822,7 @@ mod tests {
         q.out_su2.clear();
         q.stats_json.clear();
         q.threads = 0;
-        let today = hash_parts(&[serde_json::to_string(&q).unwrap().as_bytes(), SCRIPT.as_bytes(), WRITER.as_bytes(), BL_LAYER.as_bytes()]);
+        let today = hash_parts(&[crate::case::hash_json(&q).as_bytes(), SCRIPT.as_bytes(), WRITER.as_bytes(), BL_LAYER.as_bytes()]);
         assert_eq!(mesh_hash(&plain), today);
         assert_eq!(wake_record(&rans, &g, None, None), None);
         // With the key: the box of the layer of the Mach number, another hash, the applied record.

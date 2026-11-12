@@ -208,6 +208,9 @@ pub struct MeshRef {
     pub mach: Option<f64>,
     pub hash: String,
     pub file: PathBuf,
+    /// The unrounded hash the mesh was stamped with before its numbers entered the hash rounded
+    /// ([`crate::mesh::stored_mesh`]): a result recorded under it is a result of this mesh.
+    pub previous: Option<String>,
 }
 
 /// Everything the runner needs.
@@ -2323,7 +2326,20 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
     let _sig = SignalGuard::new();
     std::fs::create_dir_all(&setup.work)?;
     let hashes: Vec<String> = cases.iter().map(|c| case_hash(&hash_text(setup, c), &setup.mesh_for(c.mach).hash)).collect();
-    let absolute: Vec<String> = cases.iter().map(|c| case_hash(&absolute_hash_text(setup, c), &setup.mesh_for(c.mach).hash)).collect();
+    // The hashes an earlier version may have recorded a result of the case under: of the text with the absolute paths (in this
+    // work directory), and with the unrounded hash of its mesh ([`MeshRef::previous`]), of either text.
+    let earlier: Vec<Vec<String>> = cases
+        .iter()
+        .map(|c| {
+            let mesh = setup.mesh_for(c.mach);
+            let (text, absolute) = (hash_text(setup, c), absolute_hash_text(setup, c));
+            let mut h = vec![case_hash(&absolute, &mesh.hash)];
+            if let Some(p) = &mesh.previous {
+                h.extend([case_hash(&text, p), case_hash(&absolute, p)]);
+            }
+            h
+        })
+        .collect();
     let sources: Vec<Option<usize>> = (0..n).map(|i| warm_start_source_for(&cases, i, setup.opt.model != FlowModel::Rans)).collect();
     let mut outcomes: Vec<Option<CaseOutcome>> = vec![None; n];
     let mut state = vec![St::Pending; n];
@@ -2331,10 +2347,10 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
         // Results stored before the six coefficients existed cannot feed a general table or the roll pair.
         let need6 = cases[i].is_roll() || setup.opt.general_table();
         let dir = cases[i].dir(&setup.work);
-        // A result recorded under the hash of the absolute paths (in this work directory) is recorded again under the hash
-        // without them, so that the table can be moved.
+        // A result recorded under an earlier hash is recorded again under the hash of this run (without the work directory, so
+        // that the table can be moved, and with the rounded hash of the mesh, so that it can be moved to another machine).
         let recorded = read_done(&dir, &hashes[i]).or_else(|| {
-            let r = CaseResult { input_hash: hashes[i].clone(), ..read_done(&dir, &absolute[i])? };
+            let r = CaseResult { input_hash: hashes[i].clone(), ..earlier[i].iter().find_map(|h| read_done(&dir, h))? };
             let _ = write_done(&dir, &r);
             Some(r)
         });
@@ -2951,7 +2967,7 @@ exit 0
                 opt: &self.opt,
                 dims: RefDims { length: 0.1, area: 0.0078 },
                 atm: AtmosphereModel::default().at(0.0),
-                meshes: vec![MeshRef { mach: None, hash: "mh".into(), file: self.dir.join("mesh.su2") }],
+                meshes: vec![MeshRef { mach: None, hash: "mh".into(), file: self.dir.join("mesh.su2"), previous: None }],
                 work: self.dir.join("work"),
                 ranks: self.opt.ranks_per_case,
                 parallel: self.opt.parallel_cases,
@@ -2974,7 +2990,7 @@ exit 0
         if !file.exists() {
             std::fs::write(&file, "x").unwrap();
         }
-        RunSetup { meshes: vec![MeshRef { mach: None, hash: "mh".into(), file }], work: work.to_path_buf(), ..e.setup() }
+        RunSetup { meshes: vec![MeshRef { mach: None, hash: "mh".into(), file, previous: None }], work: work.to_path_buf(), ..e.setup() }
     }
 
     #[test]
@@ -3071,6 +3087,35 @@ exit 0
         let spec = out[0].spec;
         assert_eq!(absolute_hash_text(&s, &spec).replace(&format!("{}/", w.display()), "<work>/"), hash_text(&s, &spec));
         assert_ne!(absolute_hash_text(&s, &spec), hash_text(&s, &spec));
+    }
+
+    #[test]
+    fn a_result_recorded_under_the_unrounded_hash_of_its_mesh_is_reused_and_recorded_again() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let e = env("unrounded_mesh_hash", "ok");
+        let w = e.dir.join("work");
+        let s = setup_in(&e, &w);
+        let out = run_all(&s, &|_| {}).unwrap();
+        // The results of a mesh stamped "old" before its numbers entered its hash rounded, and stamped "mh" since: recorded under
+        // the case hashes of "old", with and without the work directory in the text.
+        for (k, o) in out.iter().enumerate() {
+            let text = if k % 2 == 0 { hash_text(&s, &o.spec) } else { absolute_hash_text(&s, &o.spec) };
+            write_done(&o.spec.dir(&w), &CaseResult { input_hash: case_hash(&text, "old"), ..o.result.clone().unwrap() }).unwrap();
+        }
+        let n0 = e.calls().len();
+        let earlier = RunSetup { meshes: vec![MeshRef { previous: Some("old".into()), ..s.meshes[0].clone() }], ..setup_in(&e, &w) };
+        let again = run_all(&earlier, &|_| {}).unwrap();
+        assert_eq!(e.calls().len(), n0, "no case is solved again: {:?}", e.calls());
+        // Reused, and recorded again under the hash of the mesh as it is stamped now.
+        for o in &again {
+            assert!(o.cached, "{}", o.spec.dir_name());
+            assert!(read_done(&o.spec.dir(&w), &case_hash(&hash_text(&s, &o.spec), "mh")).is_some(), "{}", o.spec.dir_name());
+        }
+        // A run cut short after a part of them was recorded again: the rest is still found through the earlier hash.
+        let first = again[0].spec;
+        write_done(&first.dir(&w), &CaseResult { input_hash: case_hash(&hash_text(&s, &first), "old"), ..again[0].result.clone().unwrap() }).unwrap();
+        assert!(run_all(&earlier, &|_| {}).unwrap().iter().all(|o| o.cached));
+        assert_eq!(e.calls().len(), n0, "{:?}", e.calls());
     }
 
     #[test]
@@ -3873,7 +3918,7 @@ exit 0
                 let file = e.dir.join(format!("mesh-M{m}/mesh.su2"));
                 std::fs::create_dir_all(file.parent().unwrap()).unwrap();
                 std::fs::write(&file, "x").unwrap();
-                MeshRef { mach: Some(m), hash: h.into(), file }
+                MeshRef { mach: Some(m), hash: h.into(), file, previous: None }
             })
             .collect()
     }
@@ -3959,7 +4004,7 @@ exit 0
             );
             let work = PathBuf::from(work);
             let plans: Vec<_> = crate::mesh::mesh_machs(&opt).iter().map(|&m| (m, crate::mesh::plan_mesh(&opt, &g, &atm, m, &work, 4))).collect();
-            let meshes = plans.iter().map(|(m, p)| MeshRef { mach: Some(*m), hash: p.hash.clone(), file: p.su2() }).collect();
+            let meshes = plans.iter().map(|(m, p)| MeshRef { mach: Some(*m), hash: p.hash.clone(), file: p.su2(), previous: None }).collect();
             let setup =
                 RunSetup { opt: &opt, dims: crate::ref_dims(&g), atm, meshes, work: work.clone(), ranks: 4, parallel: 2, tools: &tools, table_axial: None };
             let mesh = setup.mesh_for(spec.mach).clone();

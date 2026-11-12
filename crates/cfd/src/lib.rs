@@ -932,7 +932,7 @@ pub fn build_table_with_progress(
         opt: cfd,
         dims,
         atm,
-        meshes: meshes.iter().map(|m| runner::MeshRef { mach: m.mach, hash: m.hash.clone(), file: m.su2.clone() }).collect(),
+        meshes: meshes.iter().map(|m| runner::MeshRef { mach: m.mach, hash: m.hash.clone(), file: m.su2.clone(), previous: m.previous.clone() }).collect(),
         work: work.clone(),
         ranks: plan.ranks,
         parallel: plan.parallel,

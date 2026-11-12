@@ -195,6 +195,37 @@ pub fn hash_parts(parts: &[&[u8]]) -> String {
     format!("{h:016x}")
 }
 
+/// Significant digits kept of every floating-point number of the computed values that enter a hash (the extracted geometry and
+/// the settings made from it). Such a number comes out of floating-point sums and trigonometry whose last digit depends on the
+/// machine (the maths library, the instruction set); 12 digits are far below any change of the input that matters and far above
+/// that noise.
+pub const HASH_DIGITS: usize = 12;
+
+/// `value` with every floating-point number rounded to `digits` significant digits (integers, strings and the structure are
+/// unchanged).
+pub fn round_floats(value: &mut serde_json::Value, digits: usize) {
+    match value {
+        serde_json::Value::Number(n) if n.is_f64() => {
+            let x = n.as_f64().unwrap_or_default();
+            let rounded = format!("{:.*e}", digits.saturating_sub(1), x).parse::<f64>().unwrap_or(x);
+            if let Some(r) = serde_json::Number::from_f64(rounded) {
+                *n = r;
+            }
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(|v| round_floats(v, digits)),
+        serde_json::Value::Object(o) => o.values_mut().for_each(|v| round_floats(v, digits)),
+        _ => {}
+    }
+}
+
+/// The JSON of `value` with its floating-point numbers rounded to [`HASH_DIGITS`] significant digits: the form in which computed
+/// values enter a hash, so that a hash made on one machine is the hash of another.
+pub fn hash_json<T: Serialize>(value: &T) -> String {
+    let mut v = serde_json::to_value(value).unwrap_or_default();
+    round_floats(&mut v, HASH_DIGITS);
+    v.to_string()
+}
+
 /// Hash of everything that determines a case result: its SU2 configuration text and the mesh hash.
 pub fn case_hash(cfg_text: &str, mesh_hash: &str) -> String {
     hash_parts(&[cfg_text.as_bytes(), mesh_hash.as_bytes()])
@@ -546,5 +577,43 @@ mod tests {
         nan.convergence.equations[0].drop = Some(f64::NAN);
         write_done(&dir, &nan).unwrap();
         assert_eq!(read_done(&dir, &h).unwrap().convergence.equations[0].drop, None);
+    }
+
+    #[test]
+    fn a_result_read_and_written_again_keeps_every_digit_of_its_numbers() {
+        // A result is read and written again when a stall is judged again or a record moves to another hash. Its numbers
+        // must come back with the same bits: 0.40333766842150004 (the axial coefficient of a real case) read one unit in the
+        // last place off would be written back as 0.4033376684215.
+        let dir = TempDir::new("cfd_case_roundtrip");
+        let h = case_hash("a", "m");
+        let r = CaseResult {
+            input_hash: h.clone(),
+            mach: 0.4,
+            alpha_deg: 0.0,
+            coeffs: BodyCoeffs { cn: -2.7755575615628914e-17, ca: 0.40333766842150004, mom: 1.0000000000000002 },
+            coeffs6: None,
+            beta_deg: 0.0,
+            roll_hat: 0.0,
+            iterations: 1100,
+            converged: false,
+            residual_first: Some(-1.2345678901234567),
+            residual_last: Some(-6.789012345678901),
+            wall_seconds: 1234.5678901234567,
+            reference_peak: None,
+            limit_cycle: false,
+            stalled: false,
+            residual_drop: None,
+            yplus_p95: None,
+            axial: None,
+            warnings: vec![],
+            convergence: Default::default(),
+        };
+        write_done(&dir, &r).unwrap();
+        let first = std::fs::read_to_string(dir.join("done.json")).unwrap();
+        assert!(first.contains("0.40333766842150004"), "{first}");
+        let back = read_done(&dir, &h).unwrap();
+        assert_eq!(back.coeffs.ca.to_bits(), r.coeffs.ca.to_bits());
+        write_done(&dir, &back).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("done.json")).unwrap(), first);
     }
 }

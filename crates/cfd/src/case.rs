@@ -195,6 +195,37 @@ pub fn hash_parts(parts: &[&[u8]]) -> String {
     format!("{h:016x}")
 }
 
+/// Significant digits kept of every floating-point number of the computed values that enter a hash (the extracted geometry and
+/// the settings made from it). Such a number comes out of floating-point sums and trigonometry whose last digit depends on the
+/// machine (the maths library, the instruction set); 12 digits are far below any change of the input that matters and far above
+/// that noise.
+pub const HASH_DIGITS: usize = 12;
+
+/// `value` with every floating-point number rounded to `digits` significant digits (integers, strings and the structure are
+/// unchanged).
+pub fn round_floats(value: &mut serde_json::Value, digits: usize) {
+    match value {
+        serde_json::Value::Number(n) if n.is_f64() => {
+            let x = n.as_f64().unwrap_or_default();
+            let rounded = format!("{:.*e}", digits.saturating_sub(1), x).parse::<f64>().unwrap_or(x);
+            if let Some(r) = serde_json::Number::from_f64(rounded) {
+                *n = r;
+            }
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(|v| round_floats(v, digits)),
+        serde_json::Value::Object(o) => o.values_mut().for_each(|v| round_floats(v, digits)),
+        _ => {}
+    }
+}
+
+/// The JSON of `value` with its floating-point numbers rounded to [`HASH_DIGITS`] significant digits: the form in which computed
+/// values enter a hash, so that a hash made on one machine is the hash of another.
+pub fn hash_json<T: Serialize>(value: &T) -> String {
+    let mut v = serde_json::to_value(value).unwrap_or_default();
+    round_floats(&mut v, HASH_DIGITS);
+    v.to_string()
+}
+
 /// Hash of everything that determines a case result: its SU2 configuration text and the mesh hash.
 pub fn case_hash(cfg_text: &str, mesh_hash: &str) -> String {
     hash_parts(&[cfg_text.as_bytes(), mesh_hash.as_bytes()])

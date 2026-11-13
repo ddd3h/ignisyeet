@@ -2327,3 +2327,23 @@ IY-O570
 
 関連
     :ref:`sec-research`、:ref:`cfg-research`
+
+.. _IY-O571:
+
+IY-O571
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O571]: a thrust-line tilt of <tilt_deg> deg changes the nominal apogee by <min> to <max> %, more than <warn_percent> %, but <study> and the disturbances near the rail exit: the landing dispersion comes out too narrow; <fix> (dispersion.monte_carlo.thrust_misalignment_deg, of the order of 1 deg for a slow rail exit)
+
+意味
+    ``dispersion`` の名目の飛翔で、推力軸の誤差への感度の確かめ（:ref:`sec-thrust-line-check`）がしきい値を超えた。それなのに、計算する落下分散が推力軸の誤差を含まない。``<study>`` は、風の格子では「名目の機体だけを飛ばし、推力軸の誤差を含まない」、モンテカルロ解析では「``thrust_misalignment_deg = 0`` で推力軸の誤差を含まない」である。離脱直後の乱れで着地点が大きく変わる機体なので、着地点の広がりが小さく出る。終了ステータスは変えない。
+
+対処
+    モンテカルロ解析で ``dispersion.monte_carlo.thrust_misalignment_deg`` を与えて計算する（``<fix>``。風の格子では ``dispersion.mode = "monte_carlo"`` に替える）。目安は、離脱の遅い機体で 1° 程度である。保安域は、推力軸の誤差を含めた結果で考える。感度の確かめを ``sim.thrust_line_check.enabled = false`` で切ると、この警告も出ない。
+
+関連
+    :ref:`sec-thrust-line-check`、:ref:`IY-O569`、:ref:`cfg-dispersion-monte_carlo-thrust_misalignment_deg`

@@ -2560,6 +2560,7 @@ fn nominal_warnings(cfg: &Config, p: &Prepared, base: &Simulation) -> (Vec<Strin
     match base.run(Descent::Ballistic, false) {
         Ok(r) => {
             w.extend(flight_warnings_at(cfg, &r.summary, Some(ref_speed)));
+            w.extend(dispersion_thrust_line_warning(cfg, base, r.summary.apogee));
             nominal = Some(r.summary);
         }
         Err(e) => w.push(format!("[IY-O529] the nominal flight could not be simulated ({e:#}): stability and wind-model checks were skipped")),
@@ -2571,6 +2572,35 @@ fn nominal_warnings(cfg: &Config, p: &Prepared, base: &Simulation) -> (Vec<Strin
         }
     }
     (w, nominal)
+}
+
+/// IY-O571: a dispersion study of a flight that the thrust-line check finds sensitive (the check of `sim` on the nominal
+/// flight, as configured), when the study leaves the thrust-line error out: the wind grid always (it flies the nominal
+/// rocket), the Monte Carlo when it draws no thrust misalignment. None when the check is off, fails or stays within its
+/// threshold.
+fn dispersion_thrust_line_warning(cfg: &Config, base: &Simulation, apogee: f64) -> Option<String> {
+    let mc = cfg.dispersion.mode == sim::DispersionMode::MonteCarlo;
+    if mc && cfg.dispersion.monte_carlo.thrust_misalignment_deg > 0.0 {
+        return None;
+    }
+    let c = &cfg.sim.thrust_line_check;
+    let [lo, hi] = configured_thrust_line_check(cfg, base, apogee)?;
+    if 100.0 * lo.abs().max(hi.abs()) <= c.warn_percent {
+        return None;
+    }
+    let study = if mc {
+        "dispersion.monte_carlo.thrust_misalignment_deg = 0, so the Monte Carlo leaves out the thrust-line error"
+    } else {
+        "the wind grid flies the nominal rocket and leaves out the thrust-line error"
+    };
+    let fix = if mc { "draw a thrust misalignment" } else { "use dispersion.mode = \"monte_carlo\" with a thrust misalignment" };
+    Some(format!(
+        "[IY-O571] a thrust-line tilt of {} deg changes the nominal apogee by {:+.1} to {:+.1} %, more than {} %, but {study} and the disturbances near the rail exit: the landing dispersion comes out too narrow; {fix} (dispersion.monte_carlo.thrust_misalignment_deg, of the order of 1 deg for a slow rail exit)",
+        c.tilt_deg,
+        100.0 * lo,
+        100.0 * hi,
+        c.warn_percent
+    ))
 }
 
 /// `stable`, `static_margin_min_cal` and `stability_unknown` of the nominal flight for the dispersion JSON files
@@ -4553,6 +4583,40 @@ mod tests {
         assert_eq!(o569(&j), 1);
         let w = j["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).find(|w| w.starts_with("[IY-O569]")).unwrap();
         assert!(w.starts_with("[IY-O569] a thrust-line tilt of 2 deg changes") && w.contains("more than 0.1 %:"), "{w}");
+    }
+
+    #[test]
+    fn dispersion_warns_when_a_sensitive_flight_draws_no_thrust_misalignment() {
+        let (mut cfg, _g_cfg) = sample_config("dispersion_thrust_line");
+        let p = prepare(&cfg).unwrap();
+        let o571 = |cfg: &Config| -> Vec<String> {
+            let base = simulation(cfg, &p).unwrap();
+            nominal_warnings(cfg, &p, &base).0.into_iter().filter(|w| w.starts_with("[IY-O571]")).collect()
+        };
+        // The sample flight is not sensitive (its check stays inside the default 10 %): no warning in either mode.
+        cfg.dispersion.mode = sim::DispersionMode::MonteCarlo;
+        assert!(o571(&cfg).is_empty());
+        cfg.dispersion.mode = sim::DispersionMode::WindGrid;
+        assert!(o571(&cfg).is_empty());
+        // A threshold the flight crosses: the Monte Carlo without a thrust misalignment and the wind grid are warned about.
+        cfg.sim.thrust_line_check = config::ThrustLineCheckCfg { enabled: true, tilt_deg: 0.5, warn_percent: 0.1 };
+        cfg.dispersion.mode = sim::DispersionMode::MonteCarlo;
+        let w = o571(&cfg);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("dispersion.monte_carlo.thrust_misalignment_deg = 0") && w[0].contains("more than 0.1 %"), "{}", w[0]);
+        cfg.dispersion.mode = sim::DispersionMode::WindGrid;
+        let w = o571(&cfg);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("the wind grid flies the nominal rocket"), "{}", w[0]);
+        // A Monte Carlo that draws a thrust misalignment is not warned about; nor is anything with the check switched off.
+        cfg.dispersion.mode = sim::DispersionMode::MonteCarlo;
+        cfg.dispersion.monte_carlo.thrust_misalignment_deg = 1.0;
+        assert!(o571(&cfg).is_empty());
+        cfg.dispersion.monte_carlo.thrust_misalignment_deg = 0.0;
+        cfg.sim.thrust_line_check.enabled = false;
+        assert!(o571(&cfg).is_empty());
+        cfg.dispersion.mode = sim::DispersionMode::WindGrid;
+        assert!(o571(&cfg).is_empty());
     }
 
     /// The sample configuration with `extra` appended, its output in a temporary directory.

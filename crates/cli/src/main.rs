@@ -2560,7 +2560,7 @@ fn nominal_warnings(cfg: &Config, p: &Prepared, base: &Simulation) -> (Vec<Strin
     match base.run(Descent::Ballistic, false) {
         Ok(r) => {
             w.extend(flight_warnings_at(cfg, &r.summary, Some(ref_speed)));
-            w.extend(dispersion_thrust_line_warning(cfg, base, r.summary.apogee));
+            w.extend(dispersion_thrust_line_warning(cfg, base, &r.summary));
             nominal = Some(r.summary);
         }
         Err(e) => w.push(format!("[IY-O529] the nominal flight could not be simulated ({e:#}): stability and wind-model checks were skipped")),
@@ -2574,20 +2574,52 @@ fn nominal_warnings(cfg: &Config, p: &Prepared, base: &Simulation) -> (Vec<Strin
     (w, nominal)
 }
 
-/// IY-O571: a dispersion study of a flight that the thrust-line check finds sensitive (the check of `sim` on the nominal
-/// flight, as configured), when the study leaves the thrust-line error out: the wind grid always (it flies the nominal
-/// rocket), the Monte Carlo when it draws no thrust misalignment. None when the check is off, fails or stays within its
-/// threshold.
-fn dispersion_thrust_line_warning(cfg: &Config, base: &Simulation, apogee: f64) -> Option<String> {
-    let mc = cfg.dispersion.mode == sim::DispersionMode::MonteCarlo;
-    if mc && cfg.dispersion.monte_carlo.thrust_misalignment_deg > 0.0 {
-        return None;
-    }
+/// Rail exit speed [m/s] of the nominal flight below which `dispersion` takes the flight as sensitive to the disturbances
+/// near the rail exit (IY-O571), whatever the thrust-line check gives.
+const DISPERSION_SLOW_RAIL_EXIT_SPEED: f64 = 25.0;
+
+/// IY-O571: a dispersion study of a flight that is sensitive to the disturbances near the rail exit, when the study leaves
+/// the thrust-line error out: the wind grid always (it flies the nominal rocket), the Monte Carlo when it draws no thrust
+/// misalignment. The flight `nominal` (the nominal ballistic flight of `base`) is sensitive when the thrust-line check of
+/// `sim` crosses its threshold or its rail exit speed is below [`DISPERSION_SLOW_RAIL_EXIT_SPEED`]. None when the check is
+/// switched off (`sim.thrust_line_check.enabled = false`) or neither holds.
+fn dispersion_thrust_line_warning(cfg: &Config, base: &Simulation, nominal: &Summary) -> Option<String> {
     let c = &cfg.sim.thrust_line_check;
-    let [lo, hi] = configured_thrust_line_check(cfg, base, apogee)?;
-    if 100.0 * lo.abs().max(hi.abs()) <= c.warn_percent {
+    let mc = cfg.dispersion.mode == sim::DispersionMode::MonteCarlo;
+    if !c.enabled || (mc && cfg.dispersion.monte_carlo.thrust_misalignment_deg > 0.0) {
         return None;
     }
+    dispersion_thrust_line_message(cfg, configured_thrust_line_check(cfg, base, nominal.apogee), nominal.rail_exit_speed)
+}
+
+/// The text of IY-O571 for the thrust-line check `range` (None when it failed) and the rail exit speed `rail_exit_speed`
+/// [m/s] of the nominal flight; None when neither makes the flight sensitive. The caller has checked that the check is on
+/// and that the study leaves the thrust-line error out.
+fn dispersion_thrust_line_message(cfg: &Config, range: Option<[f64; 2]>, rail_exit_speed: f64) -> Option<String> {
+    let c = &cfg.sim.thrust_line_check;
+    let mut reasons = Vec::new();
+    if let Some([lo, hi]) = range {
+        if 100.0 * lo.abs().max(hi.abs()) > c.warn_percent {
+            reasons.push(format!(
+                "a thrust-line tilt of {} deg changes the nominal apogee by {:+.1} to {:+.1} %, more than {} %",
+                c.tilt_deg,
+                100.0 * lo,
+                100.0 * hi,
+                c.warn_percent
+            ));
+        }
+    }
+    let v = rail_exit_speed;
+    if v.is_finite() && v > 0.0 && v < DISPERSION_SLOW_RAIL_EXIT_SPEED {
+        reasons.push(format!(
+            "the nominal rail exit speed {} m/s is below {DISPERSION_SLOW_RAIL_EXIT_SPEED:.0} m/s",
+            fmt_vs(v, DISPERSION_SLOW_RAIL_EXIT_SPEED, 1)
+        ));
+    }
+    if reasons.is_empty() {
+        return None;
+    }
+    let mc = cfg.dispersion.mode == sim::DispersionMode::MonteCarlo;
     let study = if mc {
         "dispersion.monte_carlo.thrust_misalignment_deg = 0, so the Monte Carlo leaves out the thrust-line error"
     } else {
@@ -2595,11 +2627,8 @@ fn dispersion_thrust_line_warning(cfg: &Config, base: &Simulation, apogee: f64) 
     };
     let fix = if mc { "draw a thrust misalignment" } else { "use dispersion.mode = \"monte_carlo\" with a thrust misalignment" };
     Some(format!(
-        "[IY-O571] a thrust-line tilt of {} deg changes the nominal apogee by {:+.1} to {:+.1} %, more than {} %, but {study} and the disturbances near the rail exit: the landing dispersion comes out too narrow; {fix} (dispersion.monte_carlo.thrust_misalignment_deg, of the order of 1 deg for a slow rail exit)",
-        c.tilt_deg,
-        100.0 * lo,
-        100.0 * hi,
-        c.warn_percent
+        "[IY-O571] {}, but {study} and the disturbances near the rail exit: the landing dispersion comes out too narrow; {fix} (dispersion.monte_carlo.thrust_misalignment_deg, of the order of 1 deg for a slow rail exit)",
+        reasons.join(", and ")
     ))
 }
 
@@ -4617,6 +4646,64 @@ mod tests {
         assert!(o571(&cfg).is_empty());
         cfg.dispersion.mode = sim::DispersionMode::WindGrid;
         assert!(o571(&cfg).is_empty());
+    }
+
+    #[test]
+    fn dispersion_warns_about_a_slow_rail_exit_without_a_thrust_misalignment() {
+        let (mut cfg, _g_cfg) = sample_config("dispersion_slow_rail");
+        // The sample leaves a 1 m rail at about 20 m/s; a threshold of the thrust-line check that the flight stays
+        // within, so that only the slow rail exit makes it sensitive.
+        cfg.launch.rail_length = 1.0;
+        cfg.sim.thrust_line_check.warn_percent = 100.0;
+        let p = prepare(&cfg).unwrap();
+        let o571 = |cfg: &Config| -> Vec<String> {
+            let base = simulation(cfg, &p).unwrap();
+            nominal_warnings(cfg, &p, &base).0.into_iter().filter(|w| w.starts_with("[IY-O571]")).collect()
+        };
+        for mode in [sim::DispersionMode::MonteCarlo, sim::DispersionMode::WindGrid] {
+            cfg.dispersion.mode = mode;
+            let w = o571(&cfg);
+            assert_eq!(w.len(), 1, "{w:?}");
+            assert!(w[0].contains("the nominal rail exit speed 2") && w[0].contains("m/s is below 25 m/s"), "{}", w[0]);
+            assert!(!w[0].contains("thrust-line tilt"), "{}", w[0]);
+        }
+        // A Monte Carlo that draws a thrust misalignment is not warned about; nor is anything with the check switched off.
+        cfg.dispersion.mode = sim::DispersionMode::MonteCarlo;
+        cfg.dispersion.monte_carlo.thrust_misalignment_deg = 1.0;
+        assert!(o571(&cfg).is_empty());
+        cfg.dispersion.monte_carlo.thrust_misalignment_deg = 0.0;
+        cfg.sim.thrust_line_check.enabled = false;
+        assert!(o571(&cfg).is_empty());
+        cfg.dispersion.mode = sim::DispersionMode::WindGrid;
+        assert!(o571(&cfg).is_empty());
+    }
+
+    #[test]
+    fn the_dispersion_thrust_line_warning_names_each_reason_that_holds() {
+        let (mut cfg, _g_cfg) = sample_config("dispersion_reasons");
+        cfg.dispersion.mode = sim::DispersionMode::MonteCarlo;
+        let msg = |range: Option<[f64; 2]>, v: f64| dispersion_thrust_line_message(&cfg, range, v);
+        // Neither reason: a check inside 10 % and a fast rail exit, or a failed check and a fast rail exit.
+        assert!(msg(Some([-0.05, 0.01]), 30.0).is_none());
+        assert!(msg(None, 30.0).is_none());
+        // The check alone.
+        let w = msg(Some([-0.12, 0.01]), 30.0).unwrap();
+        assert!(w.starts_with("[IY-O571] a thrust-line tilt of 0.5 deg changes the nominal apogee by -12.0 to +1.0 %, more than 10 %, but "), "{w}");
+        assert!(!w.contains("rail exit speed"), "{w}");
+        // The rail exit speed alone, also when the check failed.
+        let w = msg(Some([-0.05, 0.01]), 20.0).unwrap();
+        assert!(w.starts_with("[IY-O571] the nominal rail exit speed 20.0 m/s is below 25 m/s, but "), "{w}");
+        assert!(!w.contains("thrust-line tilt"), "{w}");
+        assert_eq!(msg(None, 20.0), Some(w));
+        // Both.
+        let w = msg(Some([-0.12, 0.01]), 20.0).unwrap();
+        assert!(w.contains("more than 10 %, and the nominal rail exit speed 20.0 m/s is below 25 m/s, but "), "{w}");
+        // A speed just below the threshold is not printed as the threshold; the threshold itself and speeds that are
+        // not a speed do not count.
+        assert!(msg(None, 24.99).unwrap().contains("24.99 m/s is below 25 m/s"));
+        for v in [25.0, 0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(msg(None, v).is_none(), "{v}");
+        }
     }
 
     /// The sample configuration with `extra` appended, its output in a temporary directory.

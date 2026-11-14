@@ -1287,7 +1287,7 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 
        ``dispersion.monte_carlo.thrust_misalignment_deg``
           数値、``0``
-     - 絶対 [deg]。推力の傾き。:math:`y_b`、:math:`z_b` 方向の傾き成分に独立な正規乱数を足し、傾きの角度と方位を決める。0 以上（:ref:`sec-thrust-line`）。推力軸の誤差への感度が大きい機体で 0 のままにすると警告が出る（:ref:`IY-O571`）。
+     - 絶対 [deg]。推力の傾き。:math:`y_b`、:math:`z_b` 方向の傾き成分に独立な正規乱数を足し、傾きの角度と方位を決める。0 以上（:ref:`sec-thrust-line`）。推力軸の誤差への感度が大きい機体や、離脱速度が 25 m/s より小さい機体で 0 のままにすると警告が出る（:ref:`IY-O571`）。
    * - .. _cfg-dispersion-monte_carlo-thrust_offset:
 
        ``dispersion.monte_carlo.thrust_offset``

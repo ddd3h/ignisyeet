@@ -2337,13 +2337,16 @@ IY-O571
 
 メッセージ::
 
-    warning[IY-O571]: a thrust-line tilt of <tilt_deg> deg changes the nominal apogee by <min> to <max> %, more than <warn_percent> %, but <study> and the disturbances near the rail exit: the landing dispersion comes out too narrow; <fix> (dispersion.monte_carlo.thrust_misalignment_deg, of the order of 1 deg for a slow rail exit)
+    warning[IY-O571]: <reason>, but <study> and the disturbances near the rail exit: the landing dispersion comes out too narrow; <fix> (dispersion.monte_carlo.thrust_misalignment_deg, of the order of 1 deg for a slow rail exit)
 
 意味
-    ``dispersion`` の名目の飛翔で、推力軸の誤差への感度の確かめ（:ref:`sec-thrust-line-check`）がしきい値を超えた。それなのに、計算する落下分散が推力軸の誤差を含まない。``<study>`` は、風の格子では「名目の機体だけを飛ばし、推力軸の誤差を含まない」、モンテカルロ解析では「``thrust_misalignment_deg = 0`` で推力軸の誤差を含まない」である。離脱直後の乱れで着地点が大きく変わる機体なので、着地点の広がりが小さく出る。終了ステータスは変えない。
+    ``dispersion`` の名目の飛翔が離脱直後の乱れに敏感なのに、計算する落下分散が推力軸の誤差を含まない。
+    敏感とみなすのは、推力軸の誤差への感度の確かめ（:ref:`sec-thrust-line-check`）がしきい値を超えたとき、または名目の飛翔の離脱速度が 25 m/s より小さいときである。
+    ``<reason>`` は、成り立つほうを書く。感度の確かめなら ``a thrust-line tilt of <tilt_deg> deg changes the nominal apogee by <min> to <max> %, more than <warn_percent> %``、離脱速度なら ``the nominal rail exit speed <value> m/s is below 25 m/s`` である。両方が成り立つときは ``, and`` でつなぐ。
+    ``<study>`` は、風の格子では「名目の機体だけを飛ばし、推力軸の誤差を含まない」、モンテカルロ解析では「``thrust_misalignment_deg = 0`` で推力軸の誤差を含まない」である。離脱直後の乱れで着地点が大きく変わる機体なので、着地点の広がりが小さく出る。終了ステータスは変えない。
 
 対処
-    モンテカルロ解析で ``dispersion.monte_carlo.thrust_misalignment_deg`` を与えて計算する（``<fix>``。風の格子では ``dispersion.mode = "monte_carlo"`` に替える）。目安は、離脱の遅い機体で 1° 程度である。保安域は、推力軸の誤差を含めた結果で考える。感度の確かめを ``sim.thrust_line_check.enabled = false`` で切ると、この警告も出ない。
+    モンテカルロ解析で ``dispersion.monte_carlo.thrust_misalignment_deg`` を与えて計算する（``<fix>``。風の格子では ``dispersion.mode = "monte_carlo"`` に替える）。目安は、離脱の遅い機体で 1° 程度である。保安域は、推力軸の誤差を含めた結果で考える。感度の確かめを ``sim.thrust_line_check.enabled = false`` で切ると、離脱速度による場合も含めて、この警告は出ない。
 
 関連
-    :ref:`sec-thrust-line-check`、:ref:`IY-O569`、:ref:`cfg-dispersion-monte_carlo-thrust_misalignment_deg`
+    :ref:`sec-thrust-line-check`、:ref:`IY-O569`、:ref:`IY-O515`、:ref:`cfg-dispersion-monte_carlo-thrust_misalignment_deg`

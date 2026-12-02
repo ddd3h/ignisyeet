@@ -2338,7 +2338,7 @@ mod tests {
         let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
         let h = &r.html;
         assert!(h.contains("<strong>Research mode in the flight.</strong> research mode ([research]): 1 force act on the flight"), "no flight notice");
-        assert!(h.contains("href=\"https://www.ddd3h.com/ignisyeet/errors/cli.html#iy-o570\""), "the code links to its documentation");
+        assert!(h.contains("href=\"https://www.ddd3h.com/ignisyeet/docs/errors/cli.html#iy-o570\""), "the code links to its documentation");
         assert!(!h.contains("Research mode in the wind-grid study"));
     }
 
@@ -2360,7 +2360,7 @@ mod tests {
         assert!(h.contains("the results are not usable, the run exits with status 3"));
         assert!(h.contains("40 lookups used table nodes outside the Mach range of the CFD cases, Mach 0.00 to 0.20"));
         assert!(h.contains("<strong>Aerodynamics of doubtful quality in the wind-grid study.</strong>") && h.contains("300 lookups used table nodes"));
-        assert!(h.contains("href=\"https://www.ddd3h.com/ignisyeet/errors/cli.html#iy-o034\""), "the code links to its documentation");
+        assert!(h.contains("href=\"https://www.ddd3h.com/ignisyeet/docs/errors/cli.html#iy-o034\""), "the code links to its documentation");
         // The flight and the wind grid list what they used.
         assert!(h.contains("Aerodynamics used by the flight") && h.contains("Aerodynamics used by the wind-grid runs"));
         assert!(h.contains("1000 (method cfd)") && h.contains("880 converged, 120 stalled"));

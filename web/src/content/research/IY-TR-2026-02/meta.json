@@ -1,0 +1,30 @@
+{
+  "id": "IY-TR-2026-02",
+  "year": 2026,
+  "kind": { "en": "Technical report", "ja": "技術報告" },
+  "title": {
+    "en": "Validation of the Flight Simulator IgnisYeet against Launch Records of CORE",
+    "ja": "COREの打上げ記録による飛行シミュレータ IgnisYeet の到達高度の検証"
+  },
+  "authors": { "en": "Daisuke Nishihama", "ja": "西濱 大将" },
+  "date": { "en": "December 2026", "ja": "2026年12月" },
+  "publicationDate": "2026/12",
+  "keywords": {
+    "en": "flight simulation, aerodynamic prediction, computational fluid dynamics, student rockets, validation",
+    "ja": "飛行シミュレーション, 空力推算, 数値流体力学, 学生ロケット, 検証"
+  },
+  "summary": "We compare the apogees computed by IgnisYeet with six past launches of the student rocket club CORE. For four rockets the error was about 4 %, and the differences between the four aerodynamic methods were smaller than those due to errors in input parameters such as thrust and wind. The two rockets with HyperTEK motors came out 31–34 % high; for CANVAS, the records show that it pitched over right after rail exit.",
+  "description": {
+    "en": "IY-TR-2026-02. Validation of the flight simulator IgnisYeet against launch records of CORE: apogees and landing points of six student rockets computed with four aerodynamic methods and compared with the measurements.",
+    "ja": "IY-TR-2026-02（日本語版）。学生ロケット団体 CORE の 6 機の打上げ記録と、IgnisYeet が 4 つの空力手法で計算した到達高度と着地点を比べた技術報告。"
+  },
+  "thumbnail": "fig/g03_summary.svg",
+  "pdf": { "en": "IY-TR-2026-02.pdf", "ja": "IY-TR-2026-02-ja.pdf" },
+  "bib": "IY-TR-2026-02.bib",
+  "bibtex": "@techreport{nishihama2026iytr202602,\n  author      = {Nishihama, Daisuke},\n  title       = {Validation of the flight simulator {IgnisYeet} against launch records of {CORE}},\n  institution = {IgnisYeet},\n  type        = {Technical report},\n  number      = {IY-TR-2026-02},\n  year        = {2026},\n  month       = dec,\n  url         = {https://www.ddd3h.com/ignisyeet/research/IY-TR-2026-02/}\n}",
+  "citeText": {
+    "en": "Nishihama, D. (2026). <i>Validation of the flight simulator IgnisYeet against launch records of CORE</i> (Technical report IY-TR-2026-02). IgnisYeet. https://www.ddd3h.com/ignisyeet/research/IY-TR-2026-02/",
+    "ja": "Nishihama, D. (2026). <i>Validation of the flight simulator IgnisYeet against launch records of CORE</i> (Technical report IY-TR-2026-02). IgnisYeet. https://www.ddd3h.com/ignisyeet/research/IY-TR-2026-02/"
+  },
+  "shareTitle": "Validation of the flight simulator IgnisYeet against launch records of CORE (IY-TR-2026-02)"
+}

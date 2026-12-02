@@ -1,4 +1,4 @@
-// R&D reports: web/src/content/research/<id>/meta.json, with paper.html and paper-ja.html from scripts/make_tr_page.py.
+// R&D reports: web/src/content/research/<id>/meta.json, with paper.html and paper-ja.html from scripts/make_tr_page.py (a LaTeX paper) or scripts/make_typst_tr_page.py (a Typst paper).
 import { defineCollection } from "astro:content";
 import { glob } from "astro/loaders";
 import { z } from "astro/zod";

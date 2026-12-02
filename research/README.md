@@ -3,6 +3,7 @@
 | Study | Status | Report | Paper |
 |---|---|---|---|
 | NASA WIND V&V of the aerodynamic methods | written; what it did not obtain is listed below | `IY-TR-2026-01/nasa_vv/report/ja/report.md` (Japanese, not published) | `IY-TR-2026-01/paper/en/`, `IY-TR-2026-01/paper/ja/`; web page `/research/IY-TR-2026-01/` (English) and `/research/IY-TR-2026-01/ja/` (Japanese) |
+| Validation against launch records of CORE | written | none (the launch data of CORE are not published) | `IY-TR-2026-02/paper/en/`, `IY-TR-2026-02/paper/ja/`; web page `/research/IY-TR-2026-02/` (English) and `/research/IY-TR-2026-02/ja/` (Japanese) |
 
 ## IY-TR-2026-01 (NASA V&V)
 
@@ -108,3 +109,25 @@ The two figures (`IY-TR-2026-01/nasa_vv/figures/`; `make_tr_page.py` crops them 
 SU2 output, meshes and the CFD work directories are not committed. The layer 0 producers
 run SU2 under `~/.cache`; the layer 1 and layer 2 producers collect CFD that was run
 separately (on the lab cluster for the three-dimensional cases).
+
+## IY-TR-2026-02 (validation against launch records of CORE)
+
+The technical report IY-TR-2026-02 compares the apogees and landing points computed by IgnisYeet 0.5.0 with six past
+launches of the student rocket club CORE (Challengers of Rocket Engineering), with the four aerodynamic methods.
+The launch records, the thrust records and the drawings of the rockets belong to CORE and are not published; so are the
+configurations and scripts that read them. This directory holds the paper only:
+
+- `IY-TR-2026-02/paper/ja/paper.typ`: the Japanese paper; `IY-TR-2026-02/paper/en/paper.typ`: the same paper in English.
+- Beside each: `tab_results.typ` (the cells of the results table of appendix B), `refs.bib`, `apj-linked.csl` (the
+  bibliography style) and `fig/*.pdf` (the figures). The figures and the table cells were made from the launch records
+  and are kept as they are.
+
+The papers need typst 0.15 and the fonts Nimbus Roman, Nimbus Sans, IPAexMincho and Noto Sans CJK JP:
+
+    cd research/IY-TR-2026-02/paper/ja && typst compile paper.typ
+    cd research/IY-TR-2026-02/paper/en && typst compile paper.typ
+
+The web pages, their PDFs and the SVG figures are written by `../web/scripts/make_typst_tr_page.py` (see its docstring):
+
+    python3 web/scripts/make_typst_tr_page.py --lang en
+    python3 web/scripts/make_typst_tr_page.py --lang ja

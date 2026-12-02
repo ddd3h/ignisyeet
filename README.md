@@ -5,8 +5,8 @@
 
 **A rocket simulator that estimates aerodynamics from the rocket's CAD data, flies the rocket in 6 degrees of freedom, and computes the landing dispersion**
 
-[![Docs](https://github.com/ddd3h/ignisyeet/actions/workflows/docs.yml/badge.svg?branch=main)](https://github.com/ddd3h/ignisyeet/actions/workflows/docs.yml)
-[![Documentation](https://img.shields.io/badge/docs-www.ddd3h.com%2Fignisyeet-1f6feb?logo=readthedocs&logoColor=white)](https://www.ddd3h.com/ignisyeet/)
+[![Site](https://github.com/ddd3h/ignisyeet/actions/workflows/site.yml/badge.svg?branch=main)](https://github.com/ddd3h/ignisyeet/actions/workflows/site.yml)
+[![Documentation](https://img.shields.io/badge/docs-www.ddd3h.com%2Fignisyeet-1f6feb?logo=readthedocs&logoColor=white)](https://www.ddd3h.com/ignisyeet/docs/)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-0.5.0-informational)](CITATION.cff)
 
@@ -29,7 +29,7 @@ Given the rocket's **CAD data**, mass properties, a motor thrust curve and launc
 
 The heavy parts (geometry extraction, coefficient tables, the 6-DoF integration, the parallel dispersion) are written in Rust; plotting is written in Python (matplotlib).
 
-The documentation is in Japanese: <https://www.ddd3h.com/ignisyeet/> (sources in [`doc/`](doc/)). It is one book: a quick start, usage, the configuration keys, workflows, the models behind every option, and the verification and validation results, with the error and warning codes in an appendix. The links below point to its main chapters.
+The documentation is in Japanese: <https://www.ddd3h.com/ignisyeet/docs/> (sources in [`doc/`](doc/)); the project page and the R&D reports are at <https://www.ddd3h.com/ignisyeet/> (sources in [`web/`](web/)). It is one book: a quick start, usage, the configuration keys, workflows, the models behind every option, and the verification and validation results, with the error and warning codes in an appendix. The links below point to its main chapters.
 
 ## Features
 
@@ -40,7 +40,7 @@ The documentation is in Japanese: <https://www.ddd3h.com/ignisyeet/> (sources in
 - **Landing dispersion**: wind grid and Monte Carlo with error ellipses and percentiles of the landing distance, and a documented procedure for a keep-out distance.
 - **Output**: CSV and JSON files, KML for Google Earth, readable terminal output with progress bars.
 
-Limits and assumptions of the models are listed in the [limitations](https://www.ddd3h.com/ignisyeet/limitations.html) page. The results are model results. Only the supersonic Basic Finner range data have been compared with measurements ([validation](https://www.ddd3h.com/ignisyeet/validation.html)); all other comparisons are cross-checks between methods or between programs (the ascent of the sample rocket is also compared with OpenRocket and RocketPy).
+Limits and assumptions of the models are listed in the [limitations](https://www.ddd3h.com/ignisyeet/docs/limitations.html) page. The results are model results. Only the supersonic Basic Finner range data have been compared with measurements ([validation](https://www.ddd3h.com/ignisyeet/docs/validation.html)); all other comparisons are cross-checks between methods or between programs (the ascent of the sample rocket is also compared with OpenRocket and RocketPy).
 
 ## What is new in 0.5.0
 
@@ -77,7 +77,7 @@ One-line installer (Linux x86_64 / aarch64, macOS Intel / Apple Silicon; on Wind
 curl -fsSL https://raw.githubusercontent.com/ddd3h/ignisyeet/main/install.sh | bash
 ```
 
-The installer asks whether you are a **user** or a **developer**, installs only what is missing, and can install the optional CFD tools. The steps, options, environment variables and uninstalling are described in the [installation chapter](https://www.ddd3h.com/ignisyeet/install.html).
+The installer asks whether you are a **user** or a **developer**, installs only what is missing, and can install the optional CFD tools. The steps, options, environment variables and uninstalling are described in the [installation chapter](https://www.ddd3h.com/ignisyeet/docs/install.html).
 
 To build from source:
 
@@ -97,7 +97,7 @@ make all                                  # aero, sim, dispersion and plots from
 make all CONFIG=my/rocket.toml            # your own configuration file
 ```
 
-The [tutorial](https://www.ddd3h.com/ignisyeet/quickstart.html) walks through the first run. Before the results are used to set a keep-out distance, read the [keep-out procedure](https://www.ddd3h.com/ignisyeet/workflows.html#sec-dispersion-safety).
+The [tutorial](https://www.ddd3h.com/ignisyeet/docs/quickstart.html) walks through the first run. Before the results are used to set a keep-out distance, read the [keep-out procedure](https://www.ddd3h.com/ignisyeet/docs/workflows.html#sec-dispersion-safety).
 
 ## Commands
 
@@ -121,32 +121,38 @@ The HTML report is one self-contained file (inline SVG, no scripts) with the inp
 
 <p align="center"><img src="doc/figures/report/report_summary.png" width="520" alt="HTML report: summary and inputs"> <img src="doc/figures/report/report_flight.png" width="520" alt="HTML report: flight section"></p>
 
-Every configuration key can be overridden for one run with `--set KEY=VALUE`, and the output directory with `--out DIR`. See the [command-line reference](https://www.ddd3h.com/ignisyeet/usage.html) and the [configuration reference](https://www.ddd3h.com/ignisyeet/config.html).
+Every configuration key can be overridden for one run with `--set KEY=VALUE`, and the output directory with `--out DIR`. See the [command-line reference](https://www.ddd3h.com/ignisyeet/docs/usage.html) and the [configuration reference](https://www.ddd3h.com/ignisyeet/docs/config.html).
 
 ## Documentation
 
 | Chapter | Content |
 |---|---|
-| [Getting started](https://www.ddd3h.com/ignisyeet/quickstart.html) | Install and fly the sample rocket |
-| [Usage](https://www.ddd3h.com/ignisyeet/usage.html) | Commands, output files, exit status, plots and KML |
-| [Configuration](https://www.ddd3h.com/ignisyeet/config.html) | Every configuration key, with type, default and range |
-| [Workflows](https://www.ddd3h.com/ignisyeet/workflows.html) | Own rocket, motor, wind, dispersion, keep-out distance |
-| [CFD](https://www.ddd3h.com/ignisyeet/cfd_usage.html) | Building aerodynamic tables with CFD |
-| [Models](https://www.ddd3h.com/ignisyeet/intro.html) | Coordinates, geometry, aerodynamics, environment, dynamics, descent, dispersion |
-| [Verification and validation](https://www.ddd3h.com/ignisyeet/verification.html) | Evidence for each model and its limits |
-| [Error and warning codes](https://www.ddd3h.com/ignisyeet/errors/index.html) | Every error and warning, with its cause and fix |
-| [Developer guide](https://www.ddd3h.com/ignisyeet/development.html) | Crate architecture, build, tests, release |
+| [Getting started](https://www.ddd3h.com/ignisyeet/docs/quickstart.html) | Install and fly the sample rocket |
+| [Usage](https://www.ddd3h.com/ignisyeet/docs/usage.html) | Commands, output files, exit status, plots and KML |
+| [Configuration](https://www.ddd3h.com/ignisyeet/docs/config.html) | Every configuration key, with type, default and range |
+| [Workflows](https://www.ddd3h.com/ignisyeet/docs/workflows.html) | Own rocket, motor, wind, dispersion, keep-out distance |
+| [CFD](https://www.ddd3h.com/ignisyeet/docs/cfd_usage.html) | Building aerodynamic tables with CFD |
+| [Models](https://www.ddd3h.com/ignisyeet/docs/intro.html) | Coordinates, geometry, aerodynamics, environment, dynamics, descent, dispersion |
+| [Verification and validation](https://www.ddd3h.com/ignisyeet/docs/verification.html) | Evidence for each model and its limits |
+| [Error and warning codes](https://www.ddd3h.com/ignisyeet/docs/errors/index.html) | Every error and warning, with its cause and fix |
+| [Developer guide](https://www.ddd3h.com/ignisyeet/docs/development.html) | Crate architecture, build, tests, release |
 
-To build the HTML or PDF version from `doc/` (Sphinx), see the [developer guide](https://www.ddd3h.com/ignisyeet/development.html):
+To build the HTML or PDF version from `doc/` (Sphinx), see the [developer guide](https://www.ddd3h.com/ignisyeet/docs/development.html):
 
 ```sh
 cd doc && make html     # doc/build/html/index.html
 cd doc && make pdf      # doc/build/latex/ignisyeet.pdf
 ```
 
+To build the whole site (the project page and the R&D reports with the documentation under `docs/`):
+
+```sh
+scripts/build_site.sh   # site/index.html
+```
+
 ## Development
 
-`cargo test --release`, `cargo clippy --all-targets -- -D warnings` and `cargo fmt --all -- --check` must pass. A release is made by pushing a tag equal to the workspace version; see the [developer guide](https://www.ddd3h.com/ignisyeet/development.html).
+`cargo test --release`, `cargo clippy --all-targets -- -D warnings` and `cargo fmt --all -- --check` must pass. A release is made by pushing a tag equal to the workspace version; see the [developer guide](https://www.ddd3h.com/ignisyeet/docs/development.html).
 
 ## License
 

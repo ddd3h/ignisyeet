@@ -12,3 +12,6 @@ __pycache__/
 .serena/
 /dist/
 /examples/basic_finner/out*/
+
+# Local scratch files at the repository root (never committed)
+/tmp/

@@ -15,3 +15,6 @@ __pycache__/
 
 # Local scratch files at the repository root (never committed)
 /tmp/
+
+# Merged website (scripts/build_site.sh)
+/site/

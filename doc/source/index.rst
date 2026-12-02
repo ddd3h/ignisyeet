@@ -1,4 +1,4 @@
-:og:title: IgnisYeet - CAD データから飛ばすロケット飛翔シミュレータ
+:og:title: IgnisYeet ドキュメント
 :og:description: IgnisYeet は、ロケットの CAD データから空力特性を推算し、6 自由度の剛体運動の飛翔シミュレーションと落下分散解析までを一貫して行うオープンソースの飛翔シミュレータである。
 
 .. meta::
@@ -9,8 +9,7 @@ IgnisYeet ドキュメント
 
 .. only:: html
 
-   .. raw:: html
-      :file: _landing/landing.html
+   `IgnisYeet のトップページ <../>`__
 
 .. only:: latex
 
@@ -32,7 +31,6 @@ IgnisYeet ドキュメント
 .. toctree::
    :maxdepth: 2
    :numbered:
-   :hidden:
    :caption: 目次
 
    intro
@@ -70,7 +68,6 @@ IgnisYeet ドキュメント
 
 .. toctree::
    :maxdepth: 1
-   :hidden:
    :caption: 付録
 
    errors/index

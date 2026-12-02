@@ -185,7 +185,27 @@ Makefile は既定では ``uv run --project .`` 経由で ``sphinx-build`` と `
 PDF の組版中に LaTeX がエラーで止まったときは、``doc/build/latex/ignisyeet.log`` を開き、``!`` で始まる行とその直後の行番号を確認する。
 多くはパッケージ不足かフォント不足である。原因を直したあと、もう一度 ``make pdf`` を実行すればよい。
 
-ページ名を変えるときは、``conf.py`` の ``redirects`` に元の URL と新しいページの対応を書く。転送ではアンカーは引き継がれない。
+ページ名を変えるときは、``web/src/redirects.json`` に元の URL と新しいページの対応を書く。転送ではアンカーも引き継がれる。
+
+.. _sec-site-build:
+
+ウェブサイトのビルド
+~~~~~~~~~~~~~~~~~~~~
+
+公開するサイトは、トップページと R&D のページ（``web/``、Astro）と、このドキュメント（``doc/``、Sphinx）でできている。
+ドキュメントは ``/docs/`` に置き、それ以外はサイトの直下に置く。
+``scripts/build_site.sh`` は両方をビルドして ``site/`` にまとめ、転送ページとリンクの切れを調べ、検索エンジン向けの ``sitemap.xml`` と、サイト全体の検索の索引を作る。
+
+.. code-block:: sh
+
+   scripts/build_site.sh              # site/index.html ができる
+   SKIP_DOC=1 scripts/build_site.sh   # doc/build/html の既存のビルドを使う
+
+上のドキュメントのビルドに必要なソフトウェアに加えて、Node.js（版は ``web/.nvmrc``）が要る。
+R&D の報告書は ``web/src/content/research/<番号>/`` に置く。論文の HTML は ``web/scripts/make_tr_page.py`` で作り、生成物をコミットする。
+トップページの回る機体（``web/public/landing/`` の ``rocket.mp4``、``rocket.webm``、``rocket-poster.webp``）は ``web/scripts/make_rocket_loop.sh`` で作り、生成物をコミットする。
+``examples/sample_rocket.stl`` を、作り物の気流（計算結果ではない）のなかで回る姿として Blender で描き、ffmpeg で動画にまとめる（どちらも要る。描画に 10 分ほどかかる）。
+環境変数 ``ROCKET_GIF`` にファイル名を渡すと、サイトの外で使う GIF（約 5 MB）も作る。
 
 .. _sec-dev-doc-scripts:
 
@@ -240,7 +260,7 @@ clippy は ``-D warnings``、rustfmt は ``--check`` で実行し、違反があ
 ShellCheck（``install.sh`` と ``scripts/*.sh``）も、指摘があるとジョブが失敗する。誤検出は、理由を書いた ``# shellcheck disable=SCxxxx`` の行で個別に除く。
 別のジョブが、必要な最低の Rust の版 1.87 で ``cargo build --locked`` を実行する。
 
-ワークフロー ``docs.yml`` は、プルリクエストと ``main`` への push で HTML のドキュメントを警告をエラーとして（``-W``）ビルドする。
+ワークフロー ``site.yml`` は、プルリクエストと ``main`` への push で ``scripts/build_site.sh`` を実行する。ドキュメントは警告をエラーとして（``-W``）ビルドし、転送ページとリンクの切れも調べる。
 GitHub Pages への公開は ``main`` への push（と手動の実行）のときだけで、プルリクエストではビルドだけを行う。
 ワークフローが使う Action は、コミットの SHA で固定している。
 

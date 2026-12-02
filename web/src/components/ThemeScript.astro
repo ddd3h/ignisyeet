@@ -1,0 +1,23 @@
+---
+// Colour theme as in Furo: localStorage "theme" = auto | light | dark, shown as body[data-theme].
+// The website and the manual share the origin, so a choice made on one applies to the other.
+---
+<script is:inline>
+  document.body.dataset.theme = localStorage.getItem("theme") || "auto";
+</script>
+<script is:inline>
+  (function () {
+    var cycle = function () {
+      var current = localStorage.getItem("theme") || "auto";
+      var dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      var next = dark
+        ? { auto: "light", light: "dark", dark: "auto" }[current]
+        : { auto: "dark", dark: "light", light: "auto" }[current];
+      document.body.dataset.theme = next || "auto";
+      localStorage.setItem("theme", next || "auto");
+    };
+    document.addEventListener("DOMContentLoaded", function () {
+      document.querySelectorAll(".theme-toggle").forEach(function (b) { b.addEventListener("click", cycle); });
+    });
+  })();
+</script>

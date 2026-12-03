@@ -1,21 +1,29 @@
 // IY-TR-2026-02 (English): the same paper as ../ja/paper.typ, translated. The figures fig/*.pdf (the English versions of
 // the Japanese figures) and the table cells of tab_results.typ were made from the launch records of CORE, which are not
-// published; they are kept here as they are. Compile with  typst compile paper.typ  (from this directory).
-// With --input web=1 (HTML export for the R&D page) the title block, the address and the two columns are left out.
+// published; they are kept here as they are. Layout: iyreport.typ, with ignisyeet-logo.pdf. Compile with
+//   typst compile paper.typ   (from this directory)
+// With --input web=1 (HTML export for the R&D page) the masthead, the title block and the two columns are left out.
+#import "iyreport.typ": iy-page, iy-front, accent, dark
 #set document(title: "Validation of the Flight Simulator IgnisYeet against Launch Records of CORE", author: ("Daisuke Nishihama", "CORE"))
-#set page(paper: "a4", margin: (top: 19mm, bottom: 18mm, x: 16mm), numbering: "1")
-#set columns(gutter: 6mm)
-#set text(font: ("Nimbus Roman", "IPAexMincho"), size: 9pt, lang: "en")
-#let gothic = ("Nimbus Sans", "Noto Sans CJK JP")   // set in bold wherever it is used
+#set columns(gutter: 22pt)
+#set text(font: ("STIX Two Text", "IPAexMincho"), size: 10pt, lang: "en", top-edge: "ascender", bottom-edge: "descender")
+#let gothic = ("STIX Two Text", "Noto Sans CJK JP")   // set in bold wherever it is used
 // Paragraphs are indented except the first after a heading and the text that continues a sentence after a display
 // equation (#noindent there).
-#set par(justify: true, first-line-indent: 1em, leading: 0.62em, spacing: 0.62em)
-#let noindent = h(-1em)
+#set par(justify: true, first-line-indent: 1.5em, leading: 2.3pt, spacing: 2.3pt, linebreaks: "optimized")
+// (only where the paragraph would be indented: the body indents only a paragraph that follows a paragraph, the appendices
+// every paragraph)
+#let noindent = context { let fi = par.first-line-indent; if fi.all { h(-fi.amount) } }
 #show heading: set text(font: gothic, weight: "bold")
 #set heading(numbering: "1.1")
-#show heading.where(level: 1): it => block(above: 18pt, below: 8pt, sticky: true, text(size: 10.5pt, it))
-#show heading.where(level: 2): it => block(above: 13pt, below: 7pt, sticky: true, text(size: 9.5pt, it))
-#show math.equation: set text(font: ("New Computer Modern Math", "IPAexMincho"))
+#let web = sys.inputs.at("web", default: "0") == "1"
+// the number of a numbered heading and a gap after it
+#let headnum(it) = if it.numbering != none { counter(heading).display(it.numbering) + h(1em) }
+#show heading.where(level: 1): it => if web { block(above: 18pt, below: 8pt, sticky: true, text(size: 10.5pt, it)) } else {
+  block(above: 18pt, below: 7pt, sticky: true, text(size: 10.6pt, fill: accent, tracking: 1.4pt, upper(headnum(it) + it.body))) }
+#show heading.where(level: 2): it => if web { block(above: 13pt, below: 7pt, sticky: true, text(size: 9.5pt, it)) } else {
+  block(above: 10pt, below: 4pt, sticky: true, text(size: 10pt, headnum(it) + it.body)) }
+#show math.equation: set text(font: ("STIX Two Math", "IPAexMincho"))
 // MathML has no overline; the HTML export writes it as an accent (the same bar over the symbol)
 #show math.overline: it => if sys.inputs.at("web", default: "0") == "1" { math.accent(it.body, "\u{203E}") } else { it }
 #set math.equation(numbering: "(1)")
@@ -24,12 +32,12 @@
 #show figure: set block(above: 10pt, below: 10pt)
 #set place(clearance: 12pt)
 #set figure.caption(separator: [ ])
-#show figure.caption: set text(size: 8pt)
-#show figure.caption: it => if sys.inputs.at("web", default: "0") == "1" { html.elem("figcaption")[#strong[#it.supplement #context it.counter.display(it.numbering).]#it.separator#it.body] } else { align(left)[#text(font: gothic, weight: "bold")[#it.supplement #context it.counter.display(it.numbering).]#it.separator#it.body] }
+#show figure.caption: set text(size: 8.8pt)
+#show figure.caption: it => if sys.inputs.at("web", default: "0") == "1" { html.elem("figcaption")[#strong[#it.supplement #context it.counter.display(it.numbering).]#it.separator#it.body] } else { align(left)[#text(font: gothic, weight: "bold", fill: accent)[#it.supplement #context it.counter.display(it.numbering).]#h(0.6em)#it.body] }
 #show figure.caption: set par(justify: true, first-line-indent: 0pt)
 #show figure.where(kind: table): set figure.caption(position: top)
 // Everything that links somewhere (references to figures, tables and equations, citations, URLs and DOIs) in one blue
-#let linkblue = rgb("#1f4e9c")
+#let linkblue = accent
 // a section number that links to its heading (computed, so it stays right when sections move)
 #let secref(l) = context { let h = query(l).first(); link(l, numbering(h.numbering, ..counter(heading).at(l))) }
 // a reference to a figure, a table or an equation: the name in black, only the number a (blue) link
@@ -51,7 +59,8 @@
 #let citet(k) = [#cite(k, form: "author") #cite(k, form: "year")]
 #show link: set text(fill: linkblue)
 #let qa = sys.inputs.at("qa", default: "0") == "1"
-#let web = sys.inputs.at("web", default: "0") == "1"
+#show: it => if web { it } else { iy-page(kind: "Technical report", date: "December 2026", report-id: "IY-TR-2026-02",
+  short-title: [Validation of IgnisYeet against launch records of CORE], notice: [© 2026 Daisuke Nishihama and CORE.], it) }
 // the gap between table notes: the HTML export drops h(), so the web gets a space
 #let notegap = if web [ ] else { h(0.8em) }
 #let twocol(body) = if web { body } else { columns(2, body) }
@@ -63,42 +72,24 @@
 #show table.cell.where(y: 0): set text(font: gothic, weight: "bold")
 #show table: set par(justify: false, first-line-indent: 0pt)
 #import "tab_results.typ": results_cells
-#let rule = table.hline(stroke: 0.8pt)
-#let mid = table.hline(stroke: 0.45pt)
+#let rule = table.hline(stroke: 0.8pt + dark)
+#let mid = table.hline(stroke: 0.45pt + dark)
 
 #let abstract = [The flight simulator IgnisYeet had so far been checked against aeroballistic range tests and against other simulators, but never against actual launches. In this study we compare the apogees computed by IgnisYeet with the measured apogees of six past launches of the student rocket club CORE for which the shape of the rocket, the thrust and the measured altitude are all available. The aerodynamics were computed with four methods: the Barrowman method, a panel method, Euler CFD and RANS CFD. For the four rockets other than the two that used the commercial small hybrid motor HyperTEK, the apogee error was about 4~%. For the five rockets for which the range due to the input parameters could be obtained, the differences in apogee between the aerodynamic methods were smaller than those due to errors in input parameters such as thrust and wind, and the Barrowman and panel methods, whose runs take less than a second to a few tens of seconds, give apogees comparable to CFD. For the two HyperTEK rockets, all four methods gave apogees 31–34~% too high. Of these, CANVAS, the rocket with the most records, pitched over strongly right after rail exit and flew at a slant. When the actual flight path, including the pitch-over, was reconstructed from the gyro and accelerometer records of the rocket, its apogee agreed with the measurement. For the three rockets whose landing points were recorded, the landing points estimated from the landing dispersion were within 0.5~km of the actual ones, so landing points can also be estimated accurately. Furthermore, compared with FROGS, the flight simulator that CORE has used so far, the accuracy was equivalent. In addition, IgnisYeet has features useful for rocket design: it computes the aerodynamic coefficients from the shape of the rocket in a short time and warns about rockets that are sensitive to disturbances.]
 #if web [
   #heading(numbering: none, outlined: false)[Abstract] <sec-abstract>
   #abstract
 ] else [
-#block(width: 100%, below: 7mm)[
-  #set align(center)
-  #set par(first-line-indent: 0pt, justify: false)
-  #text(font: gothic, weight: "bold", size: 15.5pt)[Validation of the Flight Simulator IgnisYeet\ against Launch Records of CORE]
-  #v(5pt)
-  #text(size: 10.5pt)[Daisuke Nishihama and CORE]
-  #v(7pt)
-  #block(width: 92%)[
-    #set align(left)
-    #set par(justify: true, first-line-indent: 0pt, leading: 0.6em)
-    #set text(size: 8.4pt)
-    #text(font: gothic, weight: "bold")[Abstract]#h(0.6em)
-    #abstract
-    #v(3pt)
-    #text(font: gothic, weight: "bold")[Keywords]#h(0.6em) flight simulation, aerodynamic prediction, computational fluid dynamics, student rockets, validation
-  ]
-]
+#iy-front(
+  title: [Validation of the Flight Simulator IgnisYeet against Launch Records of CORE],
+  authors: [Daisuke Nishihama#text(fill: accent, super[\*]) and CORE],
+  contact: ([#text(fill: accent)[\*]~Correspondence to: #link("mailto:daisukenishihama63@gmail.com")[daisukenishihama63\@gmail.com]], link("https://github.com/ddd3h/ignisyeet")),
+  abstract: abstract,
+  keywords: ("flight simulation", "aerodynamic prediction", "computational fluid dynamics", "student rockets", "validation"),
+)
 ]
 
 #twocol[
-// The corresponding author's address at the foot of the first column (as in ApJ).
-#if not web { place(bottom, float: true, clearance: 1em)[
-  #set par(first-line-indent: 0pt, justify: false, leading: 0.5em)
-  #set text(size: 7.5pt)
-  #line(length: 35%, stroke: 0.4pt)
-  #v(-0.3em)
-  #link("mailto:daisukenishihama63@gmail.com")[daisukenishihama63\@gmail.com]
-] }
 = Introduction
 In rocket launches, the apogee and the stability are predicted with a flight simulator, and the predictions are used to plan the recovery and in the safety review of the launch. Widely used simulators include OpenRocket #cite(<niskanen>) and RocketPy #cite(<ceotto2021rocketpy>). IgnisYeet is a simulator that derives the aerodynamics from the shape of the rocket and computes its six-degree-of-freedom flight #cite(<etkin>)\; for the aerodynamics it has four methods, from fast theoretical formulas to CFD.
 
@@ -115,7 +106,7 @@ In this study we therefore use past launch records of the student rocket club Ch
 Of the launches of CORE from 2016 to 2024, we used the six rockets for which the shape, the thrust record and the measured altitude are all available. #ref(<tab-rockets>) lists the launch, motor, thrust record and measured apogee of each rocket, and #ref(<fig-shapes>) shows their shapes. The overall lengths are 1.4–2.5~m and the measured apogees about 190–1290~m. The thrust of three rockets is the record of a static firing; that of the other three is the in-flight thrust derived from the onboard accelerometer (Appendix #link(<app-a4>)[A.4]). The error of the measured values differs from rocket to rocket (Section #secref(<sec-limits>)).
 
 #figure(
-  table(columns: (auto, auto, auto, auto, auto), align: (left, left, left, left, right), stroke: none, inset: (x: 2.6pt, y: 2.6pt),
+  table(columns: (auto, auto, auto, 1fr, auto), align: (left, left, left, left, right), stroke: none, inset: (x: 2.2pt, y: 2.6pt),
     rule,
     table.header([Rocket], [Launch], [Motor], [Thrust record], [Measured [m]]),
     mid,
@@ -139,7 +130,7 @@ The aerodynamics were computed with four methods. #ref(<tab-methods>) shows what
 The computations are based on the conditions known before the launch (mass, launch elevation and the planned wind of the organiser), which we call the baseline conditions. The baseline conditions of each rocket are given in Appendix #link(<app-b>)[B].
 
 #figure(
-  table(columns: (17%, 53%, 30%), align: (left, left, left), stroke: none,
+  table(columns: (auto, 1fr, 28%), align: (left, left, left), stroke: none,
     rule,
     table.header([Method], [What is solved], [Computing time]),
     mid,

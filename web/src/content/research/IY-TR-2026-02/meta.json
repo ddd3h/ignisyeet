@@ -6,7 +6,8 @@
     "en": "Validation of the Flight Simulator IgnisYeet against Launch Records of CORE",
     "ja": "COREの打上げ記録による飛行シミュレータ IgnisYeet の到達高度の検証"
   },
-  "authors": { "en": "Daisuke Nishihama", "ja": "西濱 大将" },
+  "authors": { "en": "Daisuke Nishihama and CORE", "ja": "西濱 大将、CORE" },
+  "citationAuthors": ["Nishihama, Daisuke", "CORE"],
   "date": { "en": "December 2026", "ja": "2026年12月" },
   "publicationDate": "2026/12",
   "keywords": {
@@ -21,10 +22,10 @@
   "thumbnail": "fig/g03_summary.svg",
   "pdf": { "en": "IY-TR-2026-02.pdf", "ja": "IY-TR-2026-02-ja.pdf" },
   "bib": "IY-TR-2026-02.bib",
-  "bibtex": "@techreport{nishihama2026iytr202602,\n  author      = {Nishihama, Daisuke},\n  title       = {Validation of the flight simulator {IgnisYeet} against launch records of {CORE}},\n  institution = {IgnisYeet},\n  type        = {Technical report},\n  number      = {IY-TR-2026-02},\n  year        = {2026},\n  month       = dec,\n  url         = {https://www.ddd3h.com/ignisyeet/research/IY-TR-2026-02/}\n}",
+  "bibtex": "@techreport{nishihama2026iytr202602,\n  author      = {Nishihama, Daisuke and {CORE}},\n  title       = {Validation of the flight simulator {IgnisYeet} against launch records of {CORE}},\n  institution = {IgnisYeet},\n  type        = {Technical report},\n  number      = {IY-TR-2026-02},\n  year        = {2026},\n  month       = dec,\n  url         = {https://www.ddd3h.com/ignisyeet/research/IY-TR-2026-02/}\n}",
   "citeText": {
-    "en": "Nishihama, D. (2026). <i>Validation of the flight simulator IgnisYeet against launch records of CORE</i> (Technical report IY-TR-2026-02). IgnisYeet. https://www.ddd3h.com/ignisyeet/research/IY-TR-2026-02/",
-    "ja": "Nishihama, D. (2026). <i>Validation of the flight simulator IgnisYeet against launch records of CORE</i> (Technical report IY-TR-2026-02). IgnisYeet. https://www.ddd3h.com/ignisyeet/research/IY-TR-2026-02/"
+    "en": "Nishihama, D., &amp; CORE. (2026). <i>Validation of the flight simulator IgnisYeet against launch records of CORE</i> (Technical report IY-TR-2026-02). IgnisYeet. https://www.ddd3h.com/ignisyeet/research/IY-TR-2026-02/",
+    "ja": "Nishihama, D., &amp; CORE. (2026). <i>Validation of the flight simulator IgnisYeet against launch records of CORE</i> (Technical report IY-TR-2026-02). IgnisYeet. https://www.ddd3h.com/ignisyeet/research/IY-TR-2026-02/"
   },
   "shareTitle": "Validation of the flight simulator IgnisYeet against launch records of CORE (IY-TR-2026-02)"
 }

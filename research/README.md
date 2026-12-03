@@ -119,10 +119,11 @@ configurations and scripts that read them. This directory holds the paper only:
 
 - `IY-TR-2026-02/paper/ja/paper.typ`: the Japanese paper; `IY-TR-2026-02/paper/en/paper.typ`: the same paper in English.
 - Beside each: `tab_results.typ` (the cells of the results table of appendix B), `refs.bib`, `apj-linked.csl` (the
-  bibliography style) and `fig/*.pdf` (the figures). The figures and the table cells were made from the launch records
-  and are kept as they are.
+  bibliography style), `iyreport.typ` and `ignisyeet-logo.pdf` (the layout of the IgnisYeet technical reports, the same
+  as that of IY-TR-2026-01) and `fig/*.pdf` (the figures). The figures and the table cells were made from the launch
+  records and are kept as they are.
 
-The papers need typst 0.15 and the fonts Nimbus Roman, Nimbus Sans, IPAexMincho and Noto Sans CJK JP:
+The papers need typst 0.15 and the fonts STIX Two Text, STIX Two Math, IPAexMincho and Noto Sans CJK JP:
 
     cd research/IY-TR-2026-02/paper/ja && typst compile paper.typ
     cd research/IY-TR-2026-02/paper/en && typst compile paper.typ

@@ -2,7 +2,7 @@
 // the Japanese figures) and the table cells of tab_results.typ were made from the launch records of CORE, which are not
 // published; they are kept here as they are. Compile with  typst compile paper.typ  (from this directory).
 // With --input web=1 (HTML export for the R&D page) the title block, the address and the two columns are left out.
-#set document(title: "Validation of the Flight Simulator IgnisYeet against Launch Records of CORE", author: "Daisuke Nishihama")
+#set document(title: "Validation of the Flight Simulator IgnisYeet against Launch Records of CORE", author: ("Daisuke Nishihama", "CORE"))
 #set page(paper: "a4", margin: (top: 19mm, bottom: 18mm, x: 16mm), numbering: "1")
 #set columns(gutter: 6mm)
 #set text(font: ("Nimbus Roman", "IPAexMincho"), size: 9pt, lang: "en")
@@ -52,8 +52,7 @@
 #show link: set text(fill: linkblue)
 #let qa = sys.inputs.at("qa", default: "0") == "1"
 #let web = sys.inputs.at("web", default: "0") == "1"
-// a run-in heading (acknowledgements) and the gap between table notes: the HTML export drops h(), so the web gets a space
-#let runin(label) = if web [#strong(label) ] else [#text(font: gothic, weight: "bold")[#label]#h(0.6em)]
+// the gap between table notes: the HTML export drops h(), so the web gets a space
 #let notegap = if web [ ] else { h(0.8em) }
 #let twocol(body) = if web { body } else { columns(2, body) }
 #show image: it => if qa { hide(it) } else { it }
@@ -77,7 +76,7 @@
   #set par(first-line-indent: 0pt, justify: false)
   #text(font: gothic, weight: "bold", size: 15.5pt)[Validation of the Flight Simulator IgnisYeet\ against Launch Records of CORE]
   #v(5pt)
-  #text(size: 10.5pt)[Daisuke Nishihama]
+  #text(size: 10.5pt)[Daisuke Nishihama and CORE]
   #v(7pt)
   #block(width: 92%)[
     #set align(left)
@@ -233,8 +232,6 @@ We compared the apogees computed by IgnisYeet with the measurements of six launc
 + The two HyperTEK rockets came out 31–34~% high. CANVAS pitched over right after rail exit and flew at a slant, and the apogee of the actual flight path derived from the records agreed with the measurement. This pitch-over was the main cause of the deviation. The records of Violet, which used the same motor, are consistent with this.
 + Run with the same thrust, mass, launch elevation and wind as FROGS of CORE, IgnisYeet gave rings of the landing dispersion that overlapped those of FROGS, with centres 31–37~m apart. For Chisha and Croffle, the differences in the agreement with the measurement were within the input parameter errors, and IgnisYeet gives results equivalent to FROGS.
 
-#v(4pt)
-#noindent #runin[Acknowledgements]We are deeply grateful to CORE for providing the launch data and the static firing data.
 ]
 
 #[

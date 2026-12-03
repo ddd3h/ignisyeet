@@ -2,7 +2,7 @@
 // same page. The figures fig/*.pdf and the table cells of tab_results.typ were made from the launch records of CORE, which
 // are not published; they are kept here as they are. Compile with  typst compile paper.typ  (from this directory).
 // With --input qa=1 the figures are laid out but not drawn (the text of that PDF is the body only).
-#set document(title: "COREの打上げ記録による飛行シミュレータ IgnisYeet の到達高度の検証", author: "西濱大将")
+#set document(title: "COREの打上げ記録による飛行シミュレータ IgnisYeet の到達高度の検証", author: ("西濱大将", "CORE"))
 #set page(paper: "a4", margin: (top: 19mm, bottom: 18mm, x: 16mm), numbering: "1")
 #set columns(gutter: 6mm)
 #set text(font: ("Nimbus Roman", "IPAexMincho"), size: 9pt, lang: "ja", cjk-latin-spacing: auto)
@@ -54,8 +54,7 @@
 // With --input web=1 (HTML export for the R&D page) the title block, the address and the two columns are left out;
 // the page writes the title itself, and the abstract becomes a heading and a paragraph.
 #let web = sys.inputs.at("web", default: "0") == "1"
-// a run-in heading (acknowledgements) and the gap between table notes: the HTML export drops h(), so the web gets a space
-#let runin(label) = if web [#strong(label)　] else [#text(font: gothic, weight: "bold")[#label]#h(0.6em)]
+// the gap between table notes: the HTML export drops h(), so the web gets none
 #let notegap = if web [] else { h(0.8em) }
 #let twocol(body) = if web { body } else { columns(2, body) }
 #show image: it => if qa { hide(it) } else { it }
@@ -81,7 +80,7 @@
   #v(3pt)
   #text(size: 9.5pt)[Validation of the Flight Simulator IgnisYeet against Launch Records of CORE]
   #v(5pt)
-  #text(size: 10.5pt)[西濱 大将]
+  #text(size: 10.5pt)[西濱 大将、CORE]
   #v(7pt)
   #block(width: 92%)[
     #set align(left)
@@ -241,8 +240,6 @@ CORE の打上げ記録 6 機で、IgnisYeet が計算する到達高度を実�
 + HyperTEK の 2 機は 31〜34~% 高く出た。CANVAS では、レール離脱の直後に機体が首を振って斜めに飛んでおり、記録から求めた実際の飛行経路の頂点は実測と合った。ずれの主因はこの首振りであった。同じモータの Violet の記録も、これと矛盾しない。
 + CORE の FROGS と推力、質量、射角、風を同じにして計算すると、落下分散の輪は中心の差 31〜37~m で重なった。萵苣とくろっふるでは、実測との一致の差は入力パラメータの誤差の中に収まり、IgnisYeet は FROGS と同等の結果を出す。
 
-#v(4pt)
-#noindent #runin[謝辞]打上げデータならびに燃焼試験データの提供にご協力いただきました CORE には多大なる感謝を表する。
 ]
 
 #[

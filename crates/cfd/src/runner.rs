@@ -208,8 +208,8 @@ pub struct MeshRef {
     pub mach: Option<f64>,
     pub hash: String,
     pub file: PathBuf,
-    /// The unrounded hash the mesh was stamped with before its numbers entered the hash rounded
-    /// ([`crate::mesh::stored_mesh`]): a result recorded under it is a result of this mesh.
+    /// The earlier hash the mesh was stamped with before ([`crate::mesh::Stamp::previous`]): a result recorded under it is a
+    /// result of this mesh.
     pub previous: Option<String>,
 }
 
@@ -2327,7 +2327,7 @@ pub fn run_all(setup: &RunSetup, progress: &(dyn Fn(CfdStage) + Sync)) -> Result
     std::fs::create_dir_all(&setup.work)?;
     let hashes: Vec<String> = cases.iter().map(|c| case_hash(&hash_text(setup, c), &setup.mesh_for(c.mach).hash)).collect();
     // The hashes an earlier version may have recorded a result of the case under: of the text with the absolute paths (in this
-    // work directory), and with the unrounded hash of its mesh ([`MeshRef::previous`]), of either text.
+    // work directory), and with the earlier hash of its mesh ([`MeshRef::previous`]), of either text.
     let earlier: Vec<Vec<String>> = cases
         .iter()
         .map(|c| {

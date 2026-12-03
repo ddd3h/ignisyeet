@@ -316,8 +316,10 @@ const docs = base + "docs/";
     <h3 class="iy-people-title">CONTRIBUTORS</h3>
     <ul class="iy-people">
       {contributors.map((c) => (
-        <li><a class="iy-person" href={c.url} rel="noopener" title={`${c.name}（@${c.handle}）`}>
-          <img class="iy-avatar" src={base + c.avatar} alt="" width="76" height="76" loading="lazy" decoding="async">
+        <li><a class="iy-person" href={c.url} rel="noopener" title={c.title}>
+          {c.logo
+            ? <span class="iy-avatar iy-avatar-logo"><img src={base + c.avatar} alt="" width="46" height="40" loading="lazy" decoding="async"></span>
+            : <img class="iy-avatar" src={base + c.avatar} alt="" width="76" height="76" loading="lazy" decoding="async">}
           <span class="iy-person-name">{c.name}</span>
           <span class="iy-person-role">{c.role}</span></a></li>
       ))}

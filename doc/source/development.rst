@@ -203,7 +203,7 @@ PDF の組版中に LaTeX がエラーで止まったときは、``doc/build/lat
 
 上のドキュメントのビルドに必要なソフトウェアに加えて、Node.js（版は ``web/.nvmrc``）が要る。
 R&D の報告書は ``web/src/content/research/<番号>/`` に置く。論文の HTML は ``web/scripts/make_tr_page.py``（LaTeX の論文）または ``web/scripts/make_typst_tr_page.py``（Typst の論文）で作り、生成物をコミットする。
-リンクを共有したときの画像（日本語と英語の題名が入る。``web/public/research/<番号>/ogp.png``）は ``web/scripts/make_tr_ogp.py`` で作り、生成物をコミットする。この画像がない報告書があると、サイトのビルドは止まる。
+リンクを共有したときの表示（題名、説明、画像）は、英語のページと日本語のページで共通で、英語である。画像（``web/public/research/<番号>/ogp.png``）は ``web/scripts/make_tr_ogp.py`` で作り、生成物をコミットする。この画像がない報告書があると、サイトのビルドは止まる。
 トップページの回る機体（``web/public/landing/`` の ``rocket.mp4``、``rocket.webm``、``rocket-poster.webp``）は ``web/scripts/make_rocket_loop.sh`` で作り、生成物をコミットする。
 ``examples/sample_rocket.stl`` を、作り物の気流（計算結果ではない）のなかで回る姿として Blender で描き、ffmpeg で動画にまとめる（どちらも要る。描画に 10 分ほどかかる）。
 環境変数 ``ROCKET_GIF`` にファイル名を渡すと、サイトの外で使う GIF（約 5 MB）も作る。

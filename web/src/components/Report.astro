@@ -27,7 +27,8 @@ interface Props {
 }
 const { r, lang } = Astro.props;
 
-// The link-preview image of the report (both languages), drawn by scripts/make_tr_ogp.py and committed; the build
+// The link preview (og:title, og:description and the image) is in English on both pages of the report. The image is
+// drawn by scripts/make_tr_ogp.py and committed; the build
 // (run in web/) stops when it is missing.
 if (!existsSync(join(process.cwd(), "public", "research", r.id, "ogp.png"))) {
   throw new Error(`web/public/research/${r.id}/ogp.png is missing: run web/scripts/make_tr_ogp.py --report ${r.id}`);
@@ -166,8 +167,9 @@ const script = `
 })();
 `;
 ---
-<Base title={`${r.id}: ${r.title[lang]} - IgnisYeet`} ogTitle={`${r.id}: ${r.title[lang]}`} description={r.description[lang]} hreflang={hreflang} navCurrent="research"
-      ogImage={`research/${r.id}/ogp.png`} ogImageAlt={`${r.id}: ${r.title.ja} / ${r.title.en}`}>
+<Base title={`${r.id}: ${r.title[lang]} - IgnisYeet`} description={r.description[lang]} hreflang={hreflang} navCurrent="research"
+      ogTitle={`${r.id}: ${r.title.en}`} ogDescription={r.description.en}
+      ogImage={`research/${r.id}/ogp.png`} ogImageAlt={`${r.id}: ${r.title.en}`}>
   {lang === "en" && (
     <Fragment slot="head">
       <meta name="citation_title" content={r.title.en} />

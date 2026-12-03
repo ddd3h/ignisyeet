@@ -94,7 +94,7 @@ The Japanese report `IY-TR-2026-01/nasa_vv/report/ja/report.md` is the study's l
 and is not published. The papers are published on the R&D page of the website, in English
 at `/research/IY-TR-2026-01/` and in Japanese at `/research/IY-TR-2026-01/ja/`; those pages, their
 PDFs and figures are written by `../web/scripts/make_tr_page.py` (see its docstring), and the link-preview image
-(`web/public/research/IY-TR-2026-01/ogp.png`, with the Japanese and the English title) by
+(`web/public/research/IY-TR-2026-01/ogp.png`, in English, shared by both pages) by
 `../web/scripts/make_tr_ogp.py`.
 
 The papers (`IY-TR-2026-01/paper/en/main.pdf` in English, `IY-TR-2026-01/paper/ja/main.pdf` in Japanese; two-column
@@ -135,7 +135,7 @@ The web pages, their PDFs and the SVG figures are written by `../web/scripts/mak
     python3 web/scripts/make_typst_tr_page.py --lang en
     python3 web/scripts/make_typst_tr_page.py --lang ja
 
-The link-preview image of both pages (`web/public/research/IY-TR-2026-02/ogp.png`, with the Japanese and the English
-title) is drawn by `../web/scripts/make_tr_ogp.py`:
+The link-preview image (`web/public/research/IY-TR-2026-02/ogp.png`, in English, shared by both pages) is drawn by
+`../web/scripts/make_tr_ogp.py`:
 
     uv run --project doc python web/scripts/make_tr_ogp.py --report IY-TR-2026-02

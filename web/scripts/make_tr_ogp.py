@@ -2,8 +2,8 @@
 # Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke)
 """Draw the 1200 x 630 Open Graph image of each R&D report (web/public/research/<id>/ogp.png).
 
-The card shows the report number and kind, the Japanese and the English title, the authors and the date, all from
-web/src/content/research/<id>/meta.json; the English and the Japanese page of the report share it. The images are
+The card is in English: the report number and kind, the English title, the authors and the date, all from
+web/src/content/research/<id>/meta.json. The English and the Japanese page of the report share it. The images are
 committed, so the website build does not need this script. Run it by hand from the repository root after a report is
 added or its title or authors change (needs inkscape, fontconfig and Pillow):
 
@@ -14,7 +14,6 @@ Without --report it draws every report. The colours and the logo are those of th
 
 import argparse
 import json
-import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -34,46 +33,19 @@ def font_file(pattern: str) -> str:
     return subprocess.run(["fc-match", "-f", "%{file}", pattern], check=True, capture_output=True, text=True).stdout
 
 
-JP_BOLD = font_file("Noto Sans CJK JP:bold")
 LATIN_BOLD = font_file("Inter:bold")
 LATIN_MEDIUM = font_file("Inter:medium")
 LATIN_REGULAR = font_file("Inter:regular")
 MONO = font_file("DejaVu Sans Mono")
 
-# a line may not start with these (they stay with the character before them)
-NO_START = set("、。，．・：；？！）」』】〕ー〜%")
-
-
-def tokens(text: str) -> list[str]:
-    """Units a line may break between, close to Japanese phrases: a Latin word or number, a run of katakana or of
-    kanji, each with the hiragana after it (okurigana and particles, also across a space after a Latin word), a
-    kanji run with the katakana right after it (飛行シミュレータ), a space, one other character."""
-    out: list[str] = []
-    for m in re.finditer(r"[A-Za-z0-9][A-Za-z0-9.\-–:]*|[\u30A0-\u30FF]+|[\u4E00-\u9FFF々]+|[\u3040-\u309F]+|\s+|.", text):
-        t = m.group(0)
-        if re.fullmatch(r"[\u3040-\u309F]+", t) and out:
-            if out[-1].isspace() and len(out) > 1:
-                t = out.pop() + t
-            out[-1] += t
-        elif re.fullmatch(r"[\u30A0-\u30FF]+", t) and out and re.search(r"[\u4E00-\u9FFF々]$", out[-1]):
-            out[-1] += t
-        elif t in NO_START and out:
-            out[-1] += t
-        else:
-            out.append(t)
-    return out
-
-
 def wrap(text: str, font: ImageFont.FreeTypeFont, width: int) -> list[str]:
-    lines, line = [], ""
-    for t in tokens(text):
-        if line and font.getlength(line + t) > width:
-            lines.append(line.rstrip())
-            line = t.lstrip()
+    """The text broken between words into lines no wider than width."""
+    lines: list[str] = []
+    for word in text.split():
+        if lines and font.getlength(f"{lines[-1]} {word}") <= width:
+            lines[-1] += f" {word}"
         else:
-            line += t
-    if line.strip():
-        lines.append(line.rstrip())
+            lines.append(word)
     return lines
 
 
@@ -127,20 +99,14 @@ def draw(meta: dict, mark: Image.Image) -> Image.Image:
     tag = f"{meta['id']}  ·  {meta['kind']['en']}"
     d.text((X1, 56 + mark.height / 2), tag, font=ImageFont.truetype(MONO, 24), fill=INK2, anchor="rm")
 
-    # titles: Japanese (large), English (below); the block sits between the masthead and the footer
-    ja_font, ja = fit(meta["title"]["ja"], JP_BOLD, range(56, 45, -2), X1 - X0, 3)
-    en_font, en = fit(meta["title"]["en"], LATIN_MEDIUM, range(32, 27, -1), X1 - X0, 3)
-    ja_lh, en_lh = round(ja_font.size * 1.32), round(en_font.size * 1.34)
-    block = len(ja) * ja_lh + 26 + len(en) * en_lh
+    # title, centred between the masthead and the footer
+    font, lines = fit(meta["title"]["en"], LATIN_BOLD, range(64, 43, -2), X1 - X0, 3)
+    lh = round(font.size * 1.24)
     top, bottom = 56 + mark.height + 40, H - 120
-    y = top + max(0, (bottom - top - block) // 2)
-    for line in ja:
-        d.text((X0, y), line, font=ja_font, fill=INK)
-        y += ja_lh
-    y += 26
-    for line in en:
-        d.text((X0, y), line, font=en_font, fill=INK2)
-        y += en_lh
+    y = top + max(0, (bottom - top - len(lines) * lh) // 2)
+    for line in lines:
+        d.text((X0, y), line, font=font, fill=INK)
+        y += lh
 
     # footer: accent bar, authors and date
     d.rectangle((X0, H - 96, X0 + 120, H - 90), fill=ACCENT)

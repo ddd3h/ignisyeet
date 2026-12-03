@@ -708,16 +708,54 @@ struct PrepareKey<'a> {
     fairing: &'a Option<FairingParams>,
 }
 
-/// Cache key of the prepare mode: the file bytes, the prepare parameters and the script. The numbers enter rounded to
-/// [`crate::case::HASH_DIGITS`] significant digits ([`crate::case::hash_json`]), so that a machine whose floating-point sums
-/// differ in the last digit has the same key.
-pub fn prepare_hash(p: &StepParams, file_bytes: &[u8]) -> String {
-    prepare_hash_of(p, file_bytes, |k| crate::case::hash_json(k))
+/// Entries of the CFD-frame transform ([`cfd_affine`]) smaller in magnitude than this are rounding residues of a zero entry
+/// (about 1e-18 where the rotation maps an axis onto an axis, and not the same on every machine); the keys take them as zero.
+const AFFINE_ZERO: f64 = 1e-12;
+
+/// `p` as the keys read it: the entries of the transform below [`AFFINE_ZERO`] (a negative zero among them) set to zero.
+fn keyed(p: &StepParams) -> StepParams {
+    StepParams { affine: p.affine.map(|v| if v.abs() < AFFINE_ZERO { 0.0 } else { v }), ..p.clone() }
 }
 
-/// [`prepare_hash`] with the numbers as they are: the stamp of a shape prepared before the numbers were rounded.
-fn unrounded_prepare_hash(p: &StepParams, file_bytes: &[u8]) -> String {
-    prepare_hash_of(p, file_bytes, |k| serde_json::to_string(k).unwrap_or_default())
+/// The parameters stored in the file `path` (`prepare_params.json`, `params.json`), when they can be read.
+fn stored_params(path: &Path) -> Option<StepParams> {
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok())
+}
+
+/// The keys that a stamp of the key `hash` of the parameters `p` may hold from before: the earlier keys (`earlier`) of `p` (a
+/// stamp written on this machine), and those of the parameters `stored` with the stamp when their key (`key`) is `hash` (a stamp
+/// written on a machine whose floating-point sums differ in the last digit).
+fn earlier_keys(
+    p: &StepParams,
+    stored: Option<StepParams>,
+    hash: &str,
+    key: impl Fn(&StepParams) -> String,
+    earlier: impl Fn(&StepParams) -> [String; 2],
+) -> Vec<String> {
+    let mut keys = earlier(p).to_vec();
+    if let Some(s) = stored.filter(|s| key(s) == hash) {
+        keys.extend(earlier(&s));
+    }
+    keys
+}
+
+/// Cache key of the prepare mode: the file bytes, the prepare parameters and the script. The numbers enter rounded to
+/// [`crate::case::HASH_DIGITS`] significant digits ([`crate::case::hash_json`]) and the zero entries of the transform as zero
+/// ([`AFFINE_ZERO`]), so that a machine whose floating-point sums differ in the last digit has the same key.
+pub fn prepare_hash(p: &StepParams, file_bytes: &[u8]) -> String {
+    prepare_hash_of(&keyed(p), file_bytes, |k| crate::case::hash_json(k))
+}
+
+/// The earlier forms of [`prepare_hash`]: the numbers rounded with the transform as computed, and the numbers as they are.
+fn earlier_prepare_hashes(p: &StepParams, file_bytes: &[u8]) -> [String; 2] {
+    [prepare_hash_of(p, file_bytes, |k| crate::case::hash_json(k)), prepare_hash_of(p, file_bytes, |k| serde_json::to_string(k).unwrap_or_default())]
+}
+
+/// The keys that the prepare stamps in `dir` may hold from before for the parameters `p` ([`earlier_keys`]; the parameters stored
+/// with them are `prepare_params.json`).
+fn earlier_prepare_keys(p: &StepParams, file_bytes: &[u8], dir: &Path) -> Vec<String> {
+    let stored = stored_params(&dir.join("prepare_params.json"));
+    earlier_keys(p, stored, &prepare_hash(p, file_bytes), |q| prepare_hash(q, file_bytes), |q| earlier_prepare_hashes(q, file_bytes))
 }
 
 fn prepare_hash_of(p: &StepParams, file_bytes: &[u8], json_of: impl Fn(&PrepareKey<'_>) -> String) -> String {
@@ -739,14 +777,21 @@ fn prepare_hash_of(p: &StepParams, file_bytes: &[u8], json_of: impl Fn(&PrepareK
 /// refinement (`tip_refine`) the script is the extended `mesh_step.py`, and `tip_edges.py` and the quality rule with the
 /// attempts ([`tip_edges::rule_key`]) enter as well; without it the hash is that of the unrefined mesh. With the near-wake
 /// box (`wake`) `bl_layer.py` is the extended one and `wake_box.py` enters last; without it the hash is that of the mesh
-/// without the box. The numbers enter rounded, as in [`prepare_hash`].
+/// without the box. The numbers enter rounded and the zero entries of the transform as zero, as in [`prepare_hash`].
 pub fn step_mesh_hash(p: &StepParams, file_bytes: &[u8]) -> String {
-    step_mesh_hash_of(p, file_bytes, crate::case::hash_json)
+    step_mesh_hash_of(&keyed(p), file_bytes, crate::case::hash_json)
 }
 
-/// [`step_mesh_hash`] with the numbers as they are: the stamp of a mesh made before the numbers were rounded.
-fn unrounded_step_mesh_hash(p: &StepParams, file_bytes: &[u8]) -> String {
-    step_mesh_hash_of(p, file_bytes, |q| serde_json::to_string(q).unwrap_or_default())
+/// The earlier forms of [`step_mesh_hash`]: the numbers rounded with the transform as computed, and the numbers as they are.
+fn earlier_step_mesh_hashes(p: &StepParams, file_bytes: &[u8]) -> [String; 2] {
+    [step_mesh_hash_of(p, file_bytes, crate::case::hash_json), step_mesh_hash_of(p, file_bytes, |q| serde_json::to_string(q).unwrap_or_default())]
+}
+
+/// The hashes that the mesh stamp in `dir` may hold from before for the parameters `p` ([`earlier_keys`]; the parameters stored
+/// with it are `params.json`).
+fn earlier_mesh_keys(p: &StepParams, file_bytes: &[u8], dir: &Path) -> Vec<String> {
+    let stored = stored_params(&dir.join("params.json"));
+    earlier_keys(p, stored, &step_mesh_hash(p, file_bytes), |q| step_mesh_hash(q, file_bytes), |q| earlier_step_mesh_hashes(q, file_bytes))
 }
 
 fn step_mesh_hash_of(p: &StepParams, file_bytes: &[u8], json_of: impl Fn(&StepParams) -> String) -> String {
@@ -888,11 +933,11 @@ impl StepMeshInfo {
     }
 }
 
-/// Whether the stamp file `stamp` holds the key `hash`, or the unrounded key `unrounded` of the same parameters (a stamp written on
-/// this machine before the numbers of the key were rounded, which is written again with `hash`).
-fn under_key(stamp: &Path, hash: &str, unrounded: &str) -> bool {
+/// Whether the stamp file `stamp` holds the key `hash`, or one of the keys `earlier` of the same parameters written before
+/// ([`earlier_prepare_keys`]), which is written again with `hash`.
+fn under_key(stamp: &Path, hash: &str, earlier: &[String]) -> bool {
     let stamped = std::fs::read_to_string(stamp).map(|t| t.trim().to_string()).unwrap_or_default();
-    if stamped != hash && stamped == unrounded {
+    if stamped != hash && earlier.contains(&stamped) {
         let _ = std::fs::write(stamp, hash);
         return true;
     }
@@ -900,13 +945,13 @@ fn under_key(stamp: &Path, hash: &str, unrounded: &str) -> bool {
 }
 
 /// A mesh of [`run_mesh`] or [`run_tip_mesh`]: its statistics, the hash of the mesh in the directory, whether it was there
-/// before, and the unrounded hash it was stamped with before ([`mesh::Stamp::previous`]).
+/// before, and the hash it was stamped with before ([`mesh::Stamp::previous`]).
 type Meshed = (MeshStats, String, bool, Option<String>);
 
-/// The statistics and the unrounded hash of the mesh stamped in `stamp_path`, whose file `su2` is there, when `fits` takes its
-/// statistics and the stamp is of the hash `hash`, or of the unrounded hash `unrounded` of the same parameters (a mesh made on
-/// this machine before the numbers of the hash were rounded: it is stamped again with `hash`, the unrounded hash kept).
-fn stored_mesh(stamp_path: &Path, su2: &Path, hash: &str, unrounded: &str, fits: impl Fn(&MeshStats) -> bool) -> Option<(MeshStats, Option<String>)> {
+/// The statistics and the earlier hash of the mesh stamped in `stamp_path`, whose file `su2` is there, when `fits` takes its
+/// statistics and the stamp is of the hash `hash`, or of one of the hashes `earlier` of the same parameters
+/// ([`earlier_mesh_keys`]: it is stamped again with `hash`, the earlier hash kept).
+fn stored_mesh(stamp_path: &Path, su2: &Path, hash: &str, earlier: &[String], fits: impl Fn(&MeshStats) -> bool) -> Option<(MeshStats, Option<String>)> {
     let st = std::fs::read_to_string(stamp_path).ok().and_then(|t| serde_json::from_str::<mesh::Stamp>(&t).ok())?;
     if !su2.exists() || !fits(&st.stats) {
         return None;
@@ -914,10 +959,10 @@ fn stored_mesh(stamp_path: &Path, su2: &Path, hash: &str, unrounded: &str, fits:
     if st.hash == hash {
         return Some((st.stats, st.previous));
     }
-    if st.hash != unrounded {
+    if !earlier.contains(&st.hash) {
         return None;
     }
-    let _ = mesh::write_stamp(stamp_path, hash, &st.stats, Some(unrounded));
+    let _ = mesh::write_stamp(stamp_path, hash, &st.stats, Some(&st.hash));
     Some((st.stats, Some(st.hash)))
 }
 
@@ -1006,7 +1051,7 @@ fn ensure_prepared(opt: &CfdOptions, dir: &Path, params: &StepParams, bytes: &[u
     let hash = prepare_hash(params, bytes);
     let stamp = dir.join("step_prepare.json");
     let have = [&params.prepared_brep, &params.tess_stl, &params.report_json].iter().all(|f| Path::new(f.as_str()).exists());
-    if !(have && under_key(&stamp, &hash, &unrounded_prepare_hash(params, bytes))) {
+    if !(have && under_key(&stamp, &hash, &earlier_prepare_keys(params, bytes, dir))) {
         let _ = std::fs::remove_file(&stamp);
         let (py, prefix) = python(opt)?;
         std::fs::write(dir.join("mesh_step.py"), SCRIPT)?;
@@ -1123,14 +1168,14 @@ pub fn ensure_mesh_step(
     // half mesh is not exactly z-symmetric, so -alpha is solved). The failure is remembered per prepared shape.
     let quarter_stamp = dir.join("step_quarter_failed.json");
     let prep_hash = prepare_hash(&params, &bytes);
-    let unrounded_prep = unrounded_prepare_hash(&params, &bytes);
-    if decision.meshed == "quarter" && under_key(&quarter_stamp, &prep_hash, &unrounded_prep) {
+    let earlier_prep = earlier_prepare_keys(&params, &bytes, &dir);
+    if decision.meshed == "quarter" && under_key(&quarter_stamp, &prep_hash, &earlier_prep) {
         half_instead_of_quarter(&mut decision);
     }
     // The same for the half (y >= 0): when its boolean fails on the imported shape, the full domain is meshed (the mesh needs no
     // cut). The case matrix is that of the shape symmetry in effect; only the SU2 domain and the cost change.
     let half_stamp = dir.join("step_half_failed.json");
-    if decision.meshed == "half" && under_key(&half_stamp, &prep_hash, &unrounded_prep) {
+    if decision.meshed == "half" && under_key(&half_stamp, &prep_hash, &earlier_prep) {
         full_instead_of_half(&mut decision);
     }
     if report.solids > 1 {
@@ -1289,7 +1334,7 @@ fn run_mesh(opt: &CfdOptions, dir: &Path, params: &StepParams, bytes: &[u8]) -> 
     let hash = step_mesh_hash(params, bytes);
     let su2 = dir.join("mesh.su2");
     let stamp_path = dir.join("mesh.json");
-    if let Some((mut stats, previous)) = stored_mesh(&stamp_path, &su2, &hash, &unrounded_step_mesh_hash(params, bytes), |_| true) {
+    if let Some((mut stats, previous)) = stored_mesh(&stamp_path, &su2, &hash, &earlier_mesh_keys(params, bytes, dir), |_| true) {
         if mesh::record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length) {
             mesh::write_stamp(&stamp_path, &hash, &stats, previous.as_deref())?;
         }
@@ -1337,10 +1382,10 @@ struct TipFallback {
 }
 
 impl TipFallback {
-    /// Whether this record decides the request of the hash `hashes[0]` (or of its unrounded hash `hashes[1]`, a record made before
-    /// the numbers of the hash were rounded) meshed with the gmsh of `gmsh`.
-    fn decides(&self, hashes: [&str; 2], gmsh: Option<&str>) -> bool {
-        hashes.contains(&self.hash.as_str()) && self.gmsh.as_deref() == gmsh && self.classifier == tip_edges::CLASSIFIER_VERSION
+    /// Whether this record decides the request of the hash `hash` (or of one of its hashes `earlier`, a record made by an earlier
+    /// version) meshed with the gmsh of `gmsh`.
+    fn decides(&self, hash: &str, earlier: &[String], gmsh: Option<&str>) -> bool {
+        (self.hash == hash || earlier.contains(&self.hash)) && self.gmsh.as_deref() == gmsh && self.classifier == tip_edges::CLASSIFIER_VERSION
     }
 }
 
@@ -1361,11 +1406,11 @@ struct TipFound {
 /// otherwise, so that cases solved on the unrefined mesh are shared) and whether it was cached.
 fn run_tip_mesh(opt: &CfdOptions, dir: &Path, base: &StepParams, req: &tip_edges::TipRefine, bytes: &[u8]) -> Result<Meshed> {
     let requested = StepParams { tip_refine: Some(req.clone()), ..base.clone() };
-    let (hash, unrounded) = (step_mesh_hash(&requested, bytes), unrounded_step_mesh_hash(&requested, bytes));
+    let (hash, earlier) = (step_mesh_hash(&requested, bytes), earlier_mesh_keys(&requested, bytes, dir));
     let su2 = dir.join("mesh.su2");
     let stamp_path = dir.join("mesh.json");
     let refined = |s: &MeshStats| s.tip_refinement.as_ref().is_some_and(|t| t.applied());
-    if let Some((mut stats, previous)) = stored_mesh(&stamp_path, &su2, &hash, &unrounded, refined) {
+    if let Some((mut stats, previous)) = stored_mesh(&stamp_path, &su2, &hash, &earlier, refined) {
         if mesh::record_level(&mut stats, &su2, Path::new(&base.stats_json), opt.size_factor, base.length) {
             mesh::write_stamp(&stamp_path, &hash, &stats, previous.as_deref())?;
         }
@@ -1376,7 +1421,7 @@ fn run_tip_mesh(opt: &CfdOptions, dir: &Path, base: &StepParams, req: &tip_edges
     let fallback_path = dir.join(TIP_FALLBACK);
     if let Some(fb) = std::fs::read_to_string(&fallback_path).ok().and_then(|t| serde_json::from_str::<TipFallback>(&t).ok()) {
         let gmsh = tools::probe_gmsh(tools::resolve_prefix(opt).as_deref(), &[]);
-        if gmsh.ok() && fb.decides([&hash, &unrounded], gmsh.version.as_deref()) {
+        if gmsh.ok() && fb.decides(&hash, &earlier, gmsh.version.as_deref()) {
             let (mut stats, h0, cached, previous) = run_mesh(opt, dir, base, bytes)?;
             stats.tip_refinement = Some(fb.record);
             return Ok((stats, h0, cached, previous));
@@ -1716,16 +1761,16 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
     }
 
     /// Parameters of the default options and of a RANS run at the sample rocket, as the scripts read them: the digest of the
-    /// serialised parameters of both modes, with the numbers rounded as the hashes read them, and the mesh and prepare
+    /// serialised parameters of both modes, as the hashes read them ([`keyed`], the numbers rounded), and the mesh and prepare
     /// hashes. Update the values only when a change of the CAD mesh of an existing configuration is intended. The unrounded
     /// numbers differ in the last digits between machines (the math library, fused multiply-adds), so neither they nor the
-    /// unrounded hashes are pinned, and the zero entries of the rotation are taken as zero.
+    /// earlier forms of the hashes are pinned.
     #[test]
     fn step_inputs_of_the_default_options_are_pinned() {
         let g = sample_geom();
         let atm = aero::atmosphere::AtmosphereModel::default().at(0.0);
         // The path of the CAD file is made absolute against the working directory, so it is left out of the digest.
-        let digest = |p: &StepParams| hash_parts(&[crate::case::hash_json(&StepParams { step_file: String::new(), ..p.clone() }).as_bytes()]);
+        let digest = |p: &StepParams| hash_parts(&[crate::case::hash_json(&StepParams { step_file: String::new(), ..keyed(p) }).as_bytes()]);
         let euler = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), base_treatment: Some(BaseTreatment::Fairing), ..Default::default() };
         let rans = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), ..CfdOptions::rans() };
         let mut cases = Vec::new();
@@ -1736,11 +1781,6 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
             ("rans_wall3", CfdOptions { wall_size: 0.003, ..rans }),
         ] {
             let mut p = base_params(&o, &g, Path::new("/w"), 4, 1.0, "fairing");
-            // The entries of the rotation that are zero come out as rounding residues (1e-18) that differ between machines and
-            // that rounding to significant digits keeps; they are set to zero, so the pins hold on every machine.
-            for v in p.affine.iter_mut().filter(|v| v.abs() < 1e-12) {
-                *v = 0.0;
-            }
             let prepare = digest(&p);
             // The mesh mode as `ensure_mesh_step` fills it in.
             p.mode = "mesh".into();
@@ -1852,43 +1892,110 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
         assert_ne!(step_mesh_hash(&p, b"a"), step_mesh_hash(&r, b"a"));
     }
 
-    #[test]
-    fn a_stamp_written_with_the_unrounded_key_on_this_machine_is_taken_and_written_again() {
-        let dir = TempDir::new("step_unrounded_key");
-        let p = params();
-        let (hash, unrounded) = (prepare_hash(&p, b"a"), unrounded_prepare_hash(&p, b"a"));
-        assert_ne!(hash, unrounded);
-        let stamp = dir.join("step_prepare.json");
-        std::fs::write(&stamp, &unrounded).unwrap();
-        assert!(under_key(&stamp, &hash, &unrounded));
-        assert_eq!(std::fs::read_to_string(&stamp).unwrap(), hash);
-        assert!(under_key(&stamp, &hash, &unrounded));
-        std::fs::write(&stamp, "0123456789abcdef").unwrap();
-        assert!(!under_key(&stamp, &hash, &unrounded) && !under_key(&dir.join("missing.json"), &hash, &unrounded));
+    /// `params()` with a zero entry of the transform as one machine computes it (a residue of 1.93e-18), and the index of that entry.
+    fn params_with_residue() -> (StepParams, usize) {
+        let mut p = params();
+        let zero = p.affine.iter().position(|v| v.abs() < AFFINE_ZERO).expect("a zero entry of the rotation");
+        p.affine[zero] = 1.93e-18;
+        (p, zero)
     }
 
     #[test]
-    fn a_mesh_stamped_with_the_unrounded_hash_on_this_machine_is_taken_and_stamped_again() {
-        let dir = TempDir::new("step_unrounded_stamp");
-        let p = params();
-        let (hash, unrounded) = (step_mesh_hash(&p, b"x"), unrounded_step_mesh_hash(&p, b"x"));
-        assert_ne!(hash, unrounded);
+    fn the_zero_entries_of_the_transform_enter_the_hashes_as_zero() {
+        // A zero entry of the rotation comes out as a residue whose size and sign depend on the machine, or as a negative zero.
+        let (p, zero) = params_with_residue();
+        let with = |v: f64| StepParams {
+            affine: {
+                let mut a = p.affine;
+                a[zero] = v;
+                a
+            },
+            ..p.clone()
+        };
+        let want = (prepare_hash(&with(0.0), b"a"), step_mesh_hash(&with(0.0), b"a"));
+        for v in [-0.0, 1.93e-18, -3.06e-18, 9e-13] {
+            assert_eq!((prepare_hash(&with(v), b"a"), step_mesh_hash(&with(v), b"a")), want, "{v}");
+        }
+        // An entry of 1e-6 is a rotation, not a residue.
+        assert_ne!(step_mesh_hash(&with(1e-6), b"a"), want.1);
+    }
+
+    #[test]
+    fn a_stamp_written_with_an_earlier_key_on_this_machine_is_taken_and_written_again() {
+        let dir = TempDir::new("step_earlier_key");
+        let (p, _) = params_with_residue();
+        let (hash, earlier) = (prepare_hash(&p, b"a"), earlier_prepare_keys(&p, b"a", &dir));
+        // The key with the residue of the transform (rounded) and the unrounded key.
+        assert_eq!(earlier.len(), 2);
+        let stamp = dir.join("step_prepare.json");
+        for old in &earlier {
+            assert_ne!(old, &hash);
+            std::fs::write(&stamp, old).unwrap();
+            assert!(under_key(&stamp, &hash, &earlier));
+            assert_eq!(std::fs::read_to_string(&stamp).unwrap(), hash);
+            assert!(under_key(&stamp, &hash, &earlier));
+        }
+        std::fs::write(&stamp, "0123456789abcdef").unwrap();
+        assert!(!under_key(&stamp, &hash, &earlier) && !under_key(&dir.join("missing.json"), &hash, &earlier));
+    }
+
+    #[test]
+    fn a_mesh_stamped_with_an_earlier_hash_on_this_machine_is_taken_and_stamped_again() {
+        let dir = TempDir::new("step_earlier_stamp");
+        let (p, _) = params_with_residue();
+        let (hash, earlier) = (step_mesh_hash(&p, b"x"), earlier_mesh_keys(&p, b"x", &dir));
+        assert_eq!(earlier.len(), 2);
         let (stamp, su2) = (dir.join("mesh.json"), dir.join("mesh.su2"));
         let stats = MeshStats { nodes: 7, ..Default::default() };
-        mesh::write_stamp(&stamp, &unrounded, &stats, None).unwrap();
-        // No mesh file: nothing to take.
-        assert!(stored_mesh(&stamp, &su2, &hash, &unrounded, |_| true).is_none());
-        std::fs::write(&su2, "fake").unwrap();
-        let (s, previous) = stored_mesh(&stamp, &su2, &hash, &unrounded, |_| true).expect("taken");
-        assert_eq!((s.nodes, previous.as_deref()), (7, Some(unrounded.as_str())));
-        let st: mesh::Stamp = serde_json::from_str(&std::fs::read_to_string(&stamp).unwrap()).unwrap();
-        assert_eq!((st.hash.as_str(), st.previous.as_deref()), (hash.as_str(), Some(unrounded.as_str())));
-        // Taken again from the new stamp, the unrounded hash still known; a mesh the caller does not take, or a stamp of another
-        // hash, is not.
-        assert_eq!(stored_mesh(&stamp, &su2, &hash, &unrounded, |_| true).unwrap().1.as_deref(), Some(unrounded.as_str()));
-        assert!(stored_mesh(&stamp, &su2, &hash, &unrounded, |_| false).is_none());
+        for old in &earlier {
+            assert_ne!(old, &hash);
+            let _ = std::fs::remove_file(&su2);
+            mesh::write_stamp(&stamp, old, &stats, None).unwrap();
+            // No mesh file: nothing to take.
+            assert!(stored_mesh(&stamp, &su2, &hash, &earlier, |_| true).is_none());
+            std::fs::write(&su2, "fake").unwrap();
+            let (s, previous) = stored_mesh(&stamp, &su2, &hash, &earlier, |_| true).expect("taken");
+            assert_eq!((s.nodes, previous.as_deref()), (7, Some(old.as_str())));
+            let st: mesh::Stamp = serde_json::from_str(&std::fs::read_to_string(&stamp).unwrap()).unwrap();
+            assert_eq!((st.hash.as_str(), st.previous.as_deref()), (hash.as_str(), Some(old.as_str())));
+            // Taken again from the new stamp, the earlier hash still known; a mesh the caller does not take is not.
+            assert_eq!(stored_mesh(&stamp, &su2, &hash, &earlier, |_| true).unwrap().1.as_deref(), Some(old.as_str()));
+            assert!(stored_mesh(&stamp, &su2, &hash, &earlier, |_| false).is_none());
+        }
+        // A stamp of another hash is not taken.
         mesh::write_stamp(&stamp, "0123456789abcdef", &stats, None).unwrap();
-        assert!(stored_mesh(&stamp, &su2, &hash, &unrounded, |_| true).is_none());
+        assert!(stored_mesh(&stamp, &su2, &hash, &earlier, |_| true).is_none());
+    }
+
+    #[test]
+    fn a_mesh_made_by_an_earlier_version_on_another_machine_is_taken_by_the_parameters_stored_with_it() {
+        // The other machine computed the zero entry of the transform as 1.93e-18 and the length one bit apart; this one computes
+        // -3.06e-18. Its earlier hash is not one of the parameters of this machine, but one of the parameters stored with the mesh.
+        let dir = TempDir::new("step_other_machine");
+        let (theirs, zero) = params_with_residue();
+        let mut ours = StepParams { length: f64::from_bits(theirs.length.to_bits() + 1), ..theirs.clone() };
+        ours.affine[zero] = -3.06e-18;
+        let hash = step_mesh_hash(&ours, b"x");
+        assert_eq!(step_mesh_hash(&theirs, b"x"), hash);
+        let old = earlier_step_mesh_hashes(&theirs, b"x")[0].clone();
+        assert!(!earlier_step_mesh_hashes(&ours, b"x").contains(&old));
+        let (stamp, su2) = (dir.join("mesh.json"), dir.join("mesh.su2"));
+        std::fs::write(&su2, "fake").unwrap();
+        mesh::write_stamp(&stamp, &old, &MeshStats::default(), None).unwrap();
+        assert!(stored_mesh(&stamp, &su2, &hash, &earlier_mesh_keys(&ours, b"x", &dir), |_| true).is_none());
+        // Stored parameters of other settings do not stand for the mesh.
+        let other = StepParams { wall_size: theirs.wall_size * 2.0, ..theirs.clone() };
+        std::fs::write(dir.join("params.json"), serde_json::to_string(&other).unwrap()).unwrap();
+        assert!(stored_mesh(&stamp, &su2, &hash, &earlier_mesh_keys(&ours, b"x", &dir), |_| true).is_none());
+        std::fs::write(dir.join("params.json"), serde_json::to_string(&theirs).unwrap()).unwrap();
+        let (_, previous) = stored_mesh(&stamp, &su2, &hash, &earlier_mesh_keys(&ours, b"x", &dir), |_| true).expect("taken");
+        assert_eq!(previous.as_deref(), Some(old.as_str()));
+        // The prepare stamps the same, by `prepare_params.json`.
+        let (prep, prep_stamp) = (prepare_hash(&ours, b"x"), dir.join("step_prepare.json"));
+        std::fs::write(&prep_stamp, &earlier_prepare_hashes(&theirs, b"x")[0]).unwrap();
+        assert!(!under_key(&prep_stamp, &prep, &earlier_prepare_keys(&ours, b"x", &dir)));
+        std::fs::write(dir.join("prepare_params.json"), serde_json::to_string(&theirs).unwrap()).unwrap();
+        assert!(under_key(&prep_stamp, &prep, &earlier_prepare_keys(&ours, b"x", &dir)));
     }
 
     #[test]
@@ -1957,7 +2064,8 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
             s.clear();
         }
         q.threads = 0;
-        let unrefined = hash_parts(&[b"x", crate::case::hash_json(&q).as_bytes(), SCRIPT.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes()]);
+        let unrefined =
+            hash_parts(&[b"x", crate::case::hash_json(&keyed(&q)).as_bytes(), SCRIPT.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes()]);
         assert_eq!(step_mesh_hash(&p, b"x"), unrefined);
         // A request: its own hash, which follows the edge size and the faces; the prepared shape does not depend on it.
         let face = tip_edges::TipFace {
@@ -2011,7 +2119,7 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
             s.clear();
         }
         q.threads = 0;
-        let today = hash_parts(&[b"x", crate::case::hash_json(&q).as_bytes(), SCRIPT.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes()]);
+        let today = hash_parts(&[b"x", crate::case::hash_json(&keyed(&q)).as_bytes(), SCRIPT.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes()]);
         assert_eq!(step_mesh_hash(&plain, b"x"), today);
         // With the box: the box of the layer of the Mach number, its own hash; the rest of the parameters is the same.
         let w = boxed.wake.as_ref().unwrap();

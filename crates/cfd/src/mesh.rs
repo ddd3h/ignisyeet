@@ -750,7 +750,7 @@ pub struct MeshResult {
     pub stl: Option<crate::stl_mesh::StlMeshInfo>,
     /// `surface = "step"`: import, registration against the STL, symmetry and domain.
     pub step: Option<crate::step_mesh::StepMeshInfo>,
-    /// The unrounded hash the mesh was stamped with before ([`Stamp::previous`]): cases recorded under it are its cases.
+    /// The earlier hash the mesh was stamped with before ([`Stamp::previous`]): cases recorded under it are its cases.
     pub previous: Option<String>,
 }
 
@@ -833,9 +833,9 @@ pub(crate) fn run_python(py: &Path, prefix: Option<&Path>, dir: &Path, script: &
 pub(crate) struct Stamp {
     pub(crate) hash: String,
     pub(crate) stats: MeshStats,
-    /// The unrounded hash of a mesh stamped before the numbers of its hash were rounded, kept when it is stamped again under the
-    /// rounded hash: its cases are recorded under it until a run records them again, and a run cut short in between still finds
-    /// them.
+    /// The earlier hash of a mesh stamped again under the hash of its parameters (the unrounded hash of a mesh stamped before the
+    /// numbers of its hash were rounded, or an earlier form of a STEP mesh hash): its cases are recorded under it until a run
+    /// records them again, and a run cut short in between still finds them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) previous: Option<String>,
 }

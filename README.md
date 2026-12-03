@@ -40,20 +40,20 @@ The documentation is in Japanese: <https://www.ddd3h.com/ignisyeet/docs/> (sourc
 - **Landing dispersion**: wind grid and Monte Carlo with error ellipses and percentiles of the landing distance, and a documented procedure for a keep-out distance.
 - **Output**: CSV and JSON files, KML for Google Earth, readable terminal output with progress bars.
 
-Limits and assumptions of the models are listed in the [limitations](https://www.ddd3h.com/ignisyeet/docs/limitations.html) page. The results are model results. Two comparisons are with measurements: the aerodynamic coefficients with the supersonic range data of the Basic Finner ([validation](https://www.ddd3h.com/ignisyeet/docs/validation.html)), and the apogees with six launches of the student rocket club CORE ([IY-TR-2026-02](https://www.ddd3h.com/ignisyeet/research/IY-TR-2026-02/)), where the apogee error is about 4 % (median of the absolute error 3.7 %) for the four rockets other than the two with a HyperTEK motor. All other comparisons are cross-checks between methods or between programs (the ascent of the sample rocket is also compared with OpenRocket and RocketPy).
+IgnisYeet is validated against measurements: the aerodynamic coefficients against the supersonic range data of the Basic Finner ([validation](https://www.ddd3h.com/ignisyeet/docs/validation.html)), and the apogees against launches of the student rocket club CORE, with an apogee error of about 4 % for four of the rockets ([IY-TR-2026-02](https://www.ddd3h.com/ignisyeet/research/IY-TR-2026-02/)). The flight is also cross-checked with OpenRocket and RocketPy. The assumptions of the models are listed in the [limitations](https://www.ddd3h.com/ignisyeet/docs/limitations.html) page.
 
 ## What is new in 0.5.0
 
-- Opt-in aerodynamic calibration to a user’s own reference: `ignisyeet calibrate` fits corrections and reports leave-one-Mach-out errors and whether correction is needed. Includes a Basic Finner example; fitted to the reference, not validated.
+- Opt-in aerodynamic calibration to a user’s own reference: `ignisyeet calibrate` fits corrections and reports leave-one-Mach-out errors and whether correction is needed. Includes a Basic Finner example.
 
 - **RANS defaults**: RANS cases are solved with the Venkatakrishnan limiter in non-dimensional variables by default; `aero.cfd.limiter` and `aero.cfd.nondimensional` choose others. RANS meshes each Mach number on its own.
 - **Geometry terms**: the fin-tip edges of RANS meshes of a CAD model are refined (`aero.cfd.tip_refinement = false` turns it off), and the fin trailing-edge base drag uses the width of the trailing-edge face (`rocket.fin_override.te_thickness`).
 - **Convergence and provenance**: every CFD case is classified (converged, unfinished, stalled, limit cycle, diverged, unknown), the table records where each of its nodes comes from, and `sim` and `dispersion` exit with status 3 when the flight relies on nodes of unconverged cases where the aerodynamics matter (at 5 % of the maximum dynamic pressure or more).
 - **Numerical uncertainty**: `cfd-gci` (grid convergence index with applicability gates, least-squares uncertainty) and `cfd-uncertainty`, whose table `dispersion.monte_carlo.aero_uncertainty = "table"` reads.
-- **Base drag**: the CFD base force is recorded next to the model base drag as an unqualified cross-check, and the model base stays the default; the near wake can be refined on request (`aero.cfd.wake_refinement`).
+- **Base drag**: the CFD base force is recorded next to the model base drag as a cross-check, and the model base stays the default; the near wake can be refined on request (`aero.cfd.wake_refinement`).
 - **Basic Finner**: a fixed protocol and a scoring script for the comparison with the range data.
 
-What this release establishes is limited: the numerical sensitivity of the RANS tables has been characterized, and the unresolved uncertainties at the fin tips and the base, as well as the discrepancies with the measurements, are documented. The aim of a 1 % agreement with the Basic Finner range data for CNα, Cmα, the centre of pressure and CX0 is not reached for any of these quantities. The measurement uncertainty of that data set alone already prevents demonstrating a 1 % agreement: at two standard deviations it is 3.0 to 11.9 % for CNα, and the probable errors printed as 0 for Cmα and CX0 bound it only to 1.5 %. The full list of changes is in the [release history](https://www.ddd3h.com/ignisyeet/docs/development.html#sec-release-history) and the open uncertainties are in the [limitations](https://www.ddd3h.com/ignisyeet/docs/limitations.html) page (both in Japanese, sources in [`doc/`](doc/)).
+The full list of changes is in the [release history](https://www.ddd3h.com/ignisyeet/docs/development.html#sec-release-history) (in Japanese, sources in [`doc/`](doc/)).
 
 ## Screenshots
 

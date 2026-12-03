@@ -1,6 +1,6 @@
 [project]
 name = "ignisyeet-doc"
-version = "0.4.0"
+version = "0.5.0"
 description = "IgnisYeet documentation (Sphinx)"
 requires-python = ">=3.10"
 license = "GPL-3.0-or-later"
@@ -15,7 +15,6 @@ dependencies = [
     "pyte>=0.8",
     "pillow>=10",
     "sphinxext-opengraph>=0.9",
-    "sphinx-reredirects>=0.1.6",
 ]
 
 [tool.uv]

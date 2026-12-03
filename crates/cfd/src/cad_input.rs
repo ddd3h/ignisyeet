@@ -32,6 +32,8 @@ pub const DIVISIONS: f64 = 400.0;
 pub const CURVATURE_ELEMENTS: usize = 48;
 /// Tolerance of the sewing and the shape healing \[m\].
 pub const HEAL_TOL: f64 = 1e-6;
+/// The transform of the frame of the file: the extraction keeps that frame, and the script does not run the transform for it.
+const IDENTITY: [f64; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
 /// The CAD file as triangles.
 #[derive(Debug, Clone)]
@@ -112,7 +114,7 @@ pub fn tessellate_cad(opt: &CfdOptions, roots: &[PathBuf], file: &Path, unit: St
             step_file: file.display().to_string(),
             unit_scale: scale,
             heal_tol: HEAL_TOL,
-            affine: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            affine: IDENTITY,
             tess_size: 0.0,
             divisions: DIVISIONS,
             curvature: CURVATURE_ELEMENTS,
@@ -156,6 +158,20 @@ mod tests {
         let a = SCRIPT.find("def extract():").unwrap();
         let body = &SCRIPT[a..a + SCRIPT[a..].find("\ndef prepare()").unwrap()];
         assert!(!body.contains("p[\"length\"]") && !body.contains("p[\"affine\"]"), "extract() must not need the rocket frame");
+    }
+
+    #[test]
+    fn the_script_moves_a_rigid_frame_map_as_a_rigid_body_and_does_the_extraction_without_a_transform() {
+        // OpenCASCADE rebuilds the curves of a shape with the general affine map and fails on the trimmed curves that CAD
+        // systems write into IGES files; the identity (the extraction keeps the frame of the file) is not applied at all, a
+        // rotation with a translation is applied with `rotate` and `translate`, and only another map takes `affineTransform`.
+        let a = SCRIPT.find("def move_to_frame(").unwrap();
+        let body = &SCRIPT[a..a + SCRIPT[a..].find("\ndef load(").unwrap()];
+        let rigid = body.find("occ.rotate(").unwrap();
+        assert!(body.find("np.allclose(r, np.eye(3)").unwrap() < rigid && body.contains("occ.translate("), "{body}");
+        assert!(body.rfind("occ.affineTransform(").unwrap() > rigid, "{body}");
+        assert_eq!(SCRIPT.matches("occ.affineTransform(").count(), 1);
+        assert!(SCRIPT.contains("move_to_frame(vols, p[\"affine\"])"));
     }
 
     #[test]

@@ -64,7 +64,7 @@ extrapolation = "linear"   # "linear" | "clamp"
 # solved points are interpolated onto the regular table grid above. This reduced default matrix
 # (4 Mach x 3 alpha, Euler, 2 mm surface mesh, 1.4 M cells) took about 1.9 hours solved one case at a time on 4 ranks
 # of a 20-thread desktop (measured while other jobs shared the machine; 3.3 to 4.6 GB per case). Cases are cached in
-# out_cfd/cfd/ and re-used when nothing changed (delete the directory to start over).
+# out_cfd/cfd/ and re-used when nothing changed (delete the directory and run `aero --force` to start over).
 [aero.cfd]
 prefix = "~/.local/share/micromamba/envs/ignisyeet-cfd"  # <prefix>/bin/SU2_CFD, mpirun, python (with gmsh)
 model = "euler"            # "euler" | "rans" (Spalart-Allmaras). For RANS start from examples/sample_rans.toml: the explicit
@@ -96,16 +96,19 @@ farfield = 20.0            # farfield radius [body lengths]
 wall_size = 0.002          # surface element size [m]: about 1.4 M cells (fins at 1 mm, see fin_size), sample CN within 0.1 % of a 1.8 mm mesh (0.005: 0.86 M cells as the fins stay at 1 mm, CN about 1 % lower at M 2)
 # fin_size = "auto"       # fin surface element size [m]: "auto" = min(wall_size, fin thickness / 4) for euler (removes the spurious
                            # subsonic fin lift at alpha = 0 of fins meshed coarser than their thickness), wall_size for rans
+# size_factor = 1.0       # refinement of the whole mesh: every mesh length (wall_size, fin_size, growth away from the wall, ...) times this, so
+                           # 0.5 is twice as fine in every direction; the far field and the geometry stay. For a grid study (0.2 .. 5, rans 0.2 .. 3).
 yplus = 1.0                # rans: target y+ of the first prism layer
 iterations = 3000
-# min_iterations = 100     # early stop: no case is stopped before this iteration; the Euler slope limiter is frozen here (LIMITER_ITER)
+# min_iterations = 100     # early stop: no case is stopped (by the stop rule or on a stall) before this iteration
 # stable_window = 60       # early stop: the force coefficients must be flat over this many last iterations (<= min_iterations)
 # multigrid = 0            # SU2 agglomeration multigrid levels (MGLEVEL, 0..4). SU2 builds no coarse grids on the wall-dominated tetrahedral
                            # meshes of this mode, so it has no effect there (see the CFD chapter)
 # multigrid_cycle = "w"    # "w" | "v"
 cfl = 5.0
 convergence = 1e-6         # target RMS density residual
-scheme = "roe"             # "roe" | "jst"
+scheme = "roe"             # "roe" | "hllc" | "jst"
+# limiter = "venkatakrishnan"  # slope limiter of roe and hllc: "venkatakrishnan" (rans default) | "van_albada_edge" (rans only); euler always uses venkatakrishnan
 ranks_per_case = 4         # MPI ranks per case, 0 = automatic
 parallel_cases = 4         # concurrent cases (ranks_per_case x parallel_cases <= cores), 0 = automatic
 timeout_minutes = 0        # per-case limit, 0 = none

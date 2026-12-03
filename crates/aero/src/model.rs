@@ -593,21 +593,22 @@ impl AeroModel {
         }
         let base = base_cd(m) * base_area / aref;
 
+        // Fin edges. The rounded leading edge scales with the thickness of the section; the square trailing edge is the
+        // base drag of its aft-facing face, so it scales with the width of that face (`te_thickness`), which for a wedge
+        // is about twice the mean thickness.
         let mut fins = 0.0;
         if let Some(f) = &g.fins {
-            let frontal = f.count as f64 * f.span * f.thickness / aref;
             if self.opt.fin_le_rounded {
+                let frontal = f.count as f64 * f.span * f.thickness / aref;
                 fins += le_cd(m) * f.le_sweep().cos().powi(2) * frontal;
             }
-            if self.opt.fin_te_square {
-                fins += base_cd(m) * frontal;
-            }
+            fins += self.fin_te_cd(m, f.trailing_edge_thickness());
         }
 
         let mut boattail = 0.0;
         if let Some(b) = &g.boattail {
-            let gamma = b.length / (2.0 * (b.r_fore - b.r_aft)).max(1e-9);
-            let k = if gamma < 1.0 {
+            let gamma = b.gamma();
+            let k = if b.is_step() {
                 1.0
             } else if gamma > 3.0 {
                 0.0
@@ -618,6 +619,15 @@ impl AeroModel {
         }
 
         DragBreakdown { friction, nose, base, fins, boattail, extra: self.opt.extra_cd, reynolds: re }
+    }
+
+    /// Base drag of the square fin trailing edges at Mach `m` for a trailing-edge face of width `te` \[m\]:
+    /// `base_cd(M) n b te / S`. 0 without fins or with `fin_te_square = false` (a tapered edge).
+    pub fn fin_te_cd(&self, m: f64, te: f64) -> f64 {
+        match &self.geom.fins {
+            Some(f) if self.opt.fin_te_square => base_cd(m) * f.count as f64 * f.span * te / self.geom.ref_area,
+            _ => 0.0,
+        }
     }
 
     fn nose_pressure_cd(&self, m: f64) -> f64 {
@@ -1187,7 +1197,7 @@ mod tests {
     /// r = s = c = 1 cal: 8.71 /rad at Mach 2 and 6.38 at Mach 3. The measured values (Table IX of
     /// DREV-TM-9703) are about 11.4 and 8.8: the model leaves out the supersonic lift of the
     /// cylindrical afterbody, the body carry-over of the fins and the thickness term of the wedge
-    /// section (doc/data/validation/basic_finner/cna_decomposition.csv), and the remaining 11-13 %
+    /// section (doc/data/validation/basic_finner/cna_decomposition.csv), and the remaining 6-13 %
     /// is beyond linear theory; it is not meant to reach the measurement.
     #[test]
     fn basic_finner_supersonic_cna_is_the_linear_theory_build_up() {

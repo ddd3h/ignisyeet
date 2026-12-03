@@ -232,6 +232,13 @@ impl BodyCoeffs6 {
     }
 }
 
+/// The body ends in an abrupt aft step whose face the CFD wall keeps (every surface: only the faces at the body end
+/// form the base marker), so the Euler pressure on that face is the step's drag. A tapered boattail is resolved as
+/// attached inviscid flow and keeps the empirical term of its separation.
+fn aft_step_in_wall(model: &AeroModel) -> bool {
+    model.geom.boattail.as_ref().is_some_and(|b| b.is_step())
+}
+
 /// Axial force coefficients (power-on, power-off) at `mach` / `alpha_rad` from the CFD axial
 /// coefficient `ca_cfd` plus the terms CFD does not supply.
 ///
@@ -239,6 +246,8 @@ impl BodyCoeffs6 {
 ///   extra drag of the Barrowman build-up. The nose pressure term is **excluded** (CFD gives the
 ///   pressure / wave drag). The CFD base cap is not monitored (see `su2cfg`), so the base term is
 ///   fully taken from the model; power-on uses the base area reduced by the nozzle exit area.
+///   The boattail term is left out for an abrupt step ([`geom::extract::Boattail::is_step`]): only the faces at the body end
+///   leave the wall, so the step face is in the CFD wall and its pressure is already in `ca_cfd`.
 /// * RANS: friction, pressure, fin and boattail drag come from CFD (`ca_cfd` is the wall marker). The base term
 ///   is the CFD base marker when `base_from_cfd` (it is then part of `ca_cfd`; for power-on the
 ///   base-pressure contribution over the nozzle exit area is removed, `base_cd(M) (A_base - A_base,on) / S`),
@@ -254,6 +263,14 @@ impl BodyCoeffs6 {
 /// The additions are multiplied by the model's `axial_alpha_factor`, like the Barrowman path.
 #[allow(clippy::too_many_arguments)]
 pub fn hybrid_axial(flow: FlowModel, fin_edges_in_cfd: bool, base_from_cfd: bool, model: &AeroModel, mach: f64, alpha_rad: f64, ca_cfd: f64) -> (f64, f64) {
+    let (add_on, add_off) = axial_addition(flow, fin_edges_in_cfd, base_from_cfd, model, mach, alpha_rad);
+    ((ca_cfd + add_on).max(0.0), (ca_cfd + add_off).max(0.0))
+}
+
+/// The axial coefficients (power-on, power-off) that [`hybrid_axial`] adds to the CFD axial coefficient at `mach` / `alpha_rad`:
+/// the terms CFD does not supply, times the model's `axial_alpha_factor`. The table holds the CFD axial coefficient plus these
+/// (never below 0).
+pub fn axial_addition(flow: FlowModel, fin_edges_in_cfd: bool, base_from_cfd: bool, model: &AeroModel, mach: f64, alpha_rad: f64) -> (f64, f64) {
     let k = axial_alpha_factor(alpha_rad);
     let (on, off) = (model.cd0(mach, true), model.cd0(mach, false));
     let rough = roughness_increment(model, mach);
@@ -261,7 +278,8 @@ pub fn hybrid_axial(flow: FlowModel, fin_edges_in_cfd: bool, base_from_cfd: bool
         FlowModel::Euler => {
             let fins = |b: &aero::model::DragBreakdown| if fin_edges_in_cfd { 0.0 } else { b.fins };
             let te = fin_te_base_increment(model, mach, fin_edges_in_cfd);
-            let t = |b: &aero::model::DragBreakdown| b.friction + b.base + fins(b) + te + b.boattail + b.extra;
+            let boattail = |b: &aero::model::DragBreakdown| if aft_step_in_wall(model) { 0.0 } else { b.boattail };
+            let t = |b: &aero::model::DragBreakdown| b.friction + b.base + fins(b) + te + boattail(b) + b.extra;
             (t(&on), t(&off))
         }
         FlowModel::Rans if base_from_cfd => {
@@ -275,7 +293,124 @@ pub fn hybrid_axial(flow: FlowModel, fin_edges_in_cfd: bool, base_from_cfd: bool
             (on.base + on.extra + rough, off.base + off.extra + rough)
         }
     };
-    ((ca_cfd + add_on * k).max(0.0), (ca_cfd + add_off * k).max(0.0))
+    (add_on * k, add_off * k)
+}
+
+/// The axial force coefficient of one table node split into its CFD part and every empirical increment.
+///
+/// All parts are in the units of the table (positive aft) and already multiplied by the model's `axial_alpha_factor`,
+/// so that
+///
+/// ```text
+/// ca_off = ca_cfd + friction + base + fin_edges + fin_te_base + boattail + extra + roughness + floor_off
+/// ca_on  = ca_cfd + friction + base + fin_edges + fin_te_base + boattail + extra + roughness - nozzle_removed + floor_on
+/// ```
+///
+/// where `floor_*` is 0 unless a negative sum was set to zero (the table never holds a negative axial force). `ca_on` / `ca_off` are exactly what [`hybrid_axial`]
+/// returns for the same arguments (this type is computed from it).
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AxialTerms {
+    /// The axial coefficient of the CFD case(s), interpolated to the node (before any addition).
+    pub ca_cfd: f64,
+    /// Skin friction of the Barrowman build-up (Euler only: the RANS wall carries it).
+    pub friction: f64,
+    /// Base drag of the model (power off); not present when the base comes from CFD.
+    pub base: f64,
+    /// Fin leading and trailing edge drag of the model (not present when the CFD wall holds the real fin edges).
+    pub fin_edges: f64,
+    /// Base drag of the trailing-edge faces of fins that end flush with the base.
+    pub fin_te_base: f64,
+    pub boattail: f64,
+    /// `rocket.extra_cd`.
+    pub extra: f64,
+    /// Skin friction of the configured surface roughness over the smooth RANS wall.
+    pub roughness: f64,
+    /// Drag of the base area that the motor nozzle occupies: removed from the power-off value to give power on.
+    pub nozzle_removed: f64,
+    pub floor_off: f64,
+    pub floor_on: f64,
+    pub ca_on: f64,
+    pub ca_off: f64,
+}
+
+/// The parts of the axial force at one (Mach, angle of attack) of a table.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AxialRow {
+    pub mach: f64,
+    /// Axisymmetric table: the total angle of attack. General table: alpha at zero sideslip.
+    pub alpha_deg: f64,
+    pub terms: AxialTerms,
+}
+
+impl AxialRow {
+    /// Header of `aero_drag_cfd.csv`.
+    pub const CSV_HEADER: &'static str =
+        "mach,alpha_deg,ca_cfd,friction,base,fin_edges,fin_te_base,boattail,extra,roughness,nozzle_removed,floor_off,floor_on,ca_off,ca_on";
+
+    /// One line of `aero_drag_cfd.csv`; the numbers are written in the shortest form that reads back to the same value, so
+    /// the parts add up to `ca_off` and `ca_on` as the table does.
+    pub fn csv_line(&self) -> String {
+        let t = &self.terms;
+        let v = [
+            t.ca_cfd,
+            t.friction,
+            t.base,
+            t.fin_edges,
+            t.fin_te_base,
+            t.boattail,
+            t.extra,
+            t.roughness,
+            t.nozzle_removed,
+            t.floor_off,
+            t.floor_on,
+            t.ca_off,
+            t.ca_on,
+        ];
+        let mut line = format!("{},{}", self.mach, self.alpha_deg);
+        for x in v {
+            line += &format!(",{x:e}");
+        }
+        line
+    }
+}
+
+/// [`hybrid_axial`] with the parts of its result (see [`AxialTerms`]).
+#[allow(clippy::too_many_arguments)]
+pub fn axial_terms(flow: FlowModel, fin_edges_in_cfd: bool, base_from_cfd: bool, model: &AeroModel, mach: f64, alpha_rad: f64, ca_cfd: f64) -> AxialTerms {
+    let k = axial_alpha_factor(alpha_rad);
+    let (on, off) = (model.cd0(mach, true), model.cd0(mach, false));
+    let rough = roughness_increment(model, mach);
+    let (ca_on, ca_off) = hybrid_axial(flow, fin_edges_in_cfd, base_from_cfd, model, mach, alpha_rad, ca_cfd);
+    let mut s = AxialTerms { ca_cfd, ca_on, ca_off, ..Default::default() };
+    match flow {
+        FlowModel::Euler => {
+            s.friction = off.friction * k;
+            s.base = off.base * k;
+            s.fin_edges = if fin_edges_in_cfd { 0.0 } else { off.fins * k };
+            s.fin_te_base = fin_te_base_increment(model, mach, fin_edges_in_cfd) * k;
+            s.boattail = if aft_step_in_wall(model) { 0.0 } else { off.boattail * k };
+            s.extra = off.extra * k;
+        }
+        FlowModel::Rans if base_from_cfd => {
+            s.fin_edges = fin_edge_increment(model, mach, fin_edges_in_cfd) * k;
+            s.roughness = rough * k;
+            s.extra = off.extra * k;
+        }
+        FlowModel::Rans => {
+            s.base = off.base * k;
+            s.extra = off.extra * k;
+            s.roughness = rough * k;
+            s.fin_edges = fin_edge_increment(model, mach, fin_edges_in_cfd) * k;
+            s.fin_te_base = fin_te_base_increment(model, mach, fin_edges_in_cfd) * k;
+        }
+    }
+    let parts = s.friction + s.base + s.fin_edges + s.fin_te_base + s.boattail + s.extra + s.roughness;
+    s.floor_off = ca_off - (ca_cfd + parts);
+    // Power on differs from power off by the nozzle-occupied part of the base term only.
+    s.nozzle_removed = (off.base - on.base).max(0.0) * k;
+    s.floor_on = ca_on - (ca_cfd + parts - s.nozzle_removed);
+    s
 }
 
 /// Skin-friction increment of the configured equivalent sand roughness over a smooth wall at `mach`: the Barrowman
@@ -314,7 +449,13 @@ pub fn fin_edge_increment(model: &AeroModel, mach: f64, fin_edges_in_cfd: bool) 
     if fin_edges_in_cfd {
         return 0.0;
     }
-    model.cd0(mach, false).fins * (1.0 - rebuilt_lens_edge_fraction())
+    let fins = model.cd0(mach, false).fins;
+    let Some(f) = &model.geom.fins else { return fins };
+    // The lens carries its fraction of the edge terms at the mean thickness (its trailing-edge face is a fraction of the
+    // lens thickness); the model's trailing-edge term is that of the real face width. For a fin of constant thickness
+    // the two agree and this is `fins (1 - fraction)`.
+    let lens = rebuilt_lens_edge_fraction() * (fins - model.fin_te_cd(mach, f.trailing_edge_thickness()) + model.fin_te_cd(mach, f.thickness));
+    (fins - lens).max(0.0)
 }
 
 /// The fin trailing edges lie flush with the base plane: both the root and the tip trailing edge are within
@@ -328,7 +469,8 @@ pub fn fin_te_flush(model: &AeroModel) -> bool {
     f.count > 0 && (root - g.length).abs() <= tol && (tip - g.length).abs() <= tol
 }
 
-/// Trailing-edge base drag of fins flush with the base (the Barrowman square trailing edge, `base_cd(M) n b t / S`).
+/// Trailing-edge base drag of fins flush with the base (the Barrowman square trailing edge, `base_cd(M) n b t_te / S`
+/// with `t_te` the width of the aft-facing trailing-edge face, [`geom::FinSet::trailing_edge_thickness`]).
 /// On an STL / STEP surface (`fin_edges_in_cfd`) the leading edges are in the CFD wall, but flush trailing-edge faces
 /// are in the `base` marker, whose force is replaced by the model (Euler, RANS `rans_base = "model"`), so this term
 /// stands in for them; it is added together with the body base term. 0 for inset trailing edges (their faces are in
@@ -338,7 +480,7 @@ pub fn fin_te_base_increment(model: &AeroModel, mach: f64, fin_edges_in_cfd: boo
         return 0.0;
     }
     let (g, f) = (&model.geom, model.geom.fins.as_ref().expect("flush implies fins"));
-    aero::model::base_cd(mach) * f.count as f64 * f.span * f.thickness / g.ref_area
+    aero::model::base_cd(mach) * f.count as f64 * f.span * f.trailing_edge_thickness() / g.ref_area
 }
 
 /// Axial breakdown of one RANS case for `cfd_report.json` (all coefficients positive aft).
@@ -403,6 +545,64 @@ mod tests {
     fn model(nozzle: f64) -> AeroModel {
         let g = extract(&SampleRocket::default().mesh(), &ExtractOptions::default()).unwrap();
         AeroModel::new(g, AeroOptions { nozzle_exit_area: nozzle, extra_cd: 0.02, ..Default::default() })
+    }
+
+    #[test]
+    fn the_axial_addition_is_what_hybrid_axial_adds_to_the_cfd_axial_force() {
+        for nozzle in [0.0, 0.002] {
+            let m = model(nozzle);
+            for flow in [FlowModel::Euler, FlowModel::Rans] {
+                for (fin_edges_in_cfd, base_from_cfd) in [(false, false), (true, false), (false, true), (true, true)] {
+                    for mach in [0.05, 0.3, 0.9, 2.0] {
+                        for alpha_deg in [0.0, 4.0, 20.0] {
+                            let a = f64::to_radians(alpha_deg);
+                            let (add_on, add_off) = axial_addition(flow, fin_edges_in_cfd, base_from_cfd, &m, mach, a);
+                            for ca in [-0.5, -0.01, 0.0, 0.21] {
+                                let total = hybrid_axial(flow, fin_edges_in_cfd, base_from_cfd, &m, mach, a, ca);
+                                assert_eq!(total, ((ca + add_on).max(0.0), (ca + add_off).max(0.0)), "{flow:?} M {mach} a {alpha_deg} ca {ca}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn axial_terms_parts_add_up_to_the_hybrid_axial_totals() {
+        for nozzle in [0.0, 0.002] {
+            let m = model(nozzle);
+            for flow in [FlowModel::Euler, FlowModel::Rans] {
+                for (fin_edges_in_cfd, base_from_cfd) in [(false, false), (true, false), (false, true), (true, true)] {
+                    for mach in [0.05, 0.3, 0.9, 1.1, 2.0, 3.0] {
+                        for alpha_deg in [0.0, 4.0, 20.0, 60.0] {
+                            let a = f64::to_radians(alpha_deg);
+                            let s = axial_terms(flow, fin_edges_in_cfd, base_from_cfd, &m, mach, a, 0.21);
+                            let (on, off) = hybrid_axial(flow, fin_edges_in_cfd, base_from_cfd, &m, mach, a, 0.21);
+                            // The totals are exactly those of hybrid_axial.
+                            assert_eq!((s.ca_on, s.ca_off), (on, off));
+                            let parts = s.ca_cfd + s.friction + s.base + s.fin_edges + s.fin_te_base + s.boattail + s.extra + s.roughness;
+                            let ctx = format!("{flow:?} edges {fin_edges_in_cfd} base {base_from_cfd} M {mach} a {alpha_deg} nozzle {nozzle}");
+                            assert!((parts - off).abs() < 1e-12 && s.floor_off.abs() < 1e-12, "{ctx}: {s:?}");
+                            assert!((parts - s.nozzle_removed - on).abs() < 1e-12 && s.floor_on.abs() < 1e-12, "{ctx}: {s:?}");
+                            assert!(s.nozzle_removed >= 0.0 && (nozzle > 0.0 || s.nozzle_removed == 0.0), "{ctx}");
+                            // Euler adds the friction, RANS never does; RANS with the base from CFD adds no model base.
+                            assert_eq!(s.friction > 0.0, flow == FlowModel::Euler, "{ctx}");
+                            assert!(!(flow == FlowModel::Rans && base_from_cfd) || s.base == 0.0, "{ctx}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn axial_terms_records_the_zero_floor() {
+        // A strongly negative CFD axial force is brought to zero by the table; the floor carries the difference.
+        let m = model(0.0);
+        let s = axial_terms(FlowModel::Euler, false, false, &m, 0.3, 0.0, -5.0);
+        assert_eq!((s.ca_on, s.ca_off), (0.0, 0.0));
+        assert!(s.floor_off > 0.0 && (s.ca_cfd + s.friction + s.base + s.fin_edges + s.boattail + s.extra + s.floor_off).abs() < 1e-12, "{s:?}");
     }
 
     /// SU2's moment about the origin: M = r x F, y component (Fx z - Fz x), normalised by q S L.
@@ -482,6 +682,36 @@ mod tests {
         let r = roughness_increment(&m, 0.5);
         assert!((roff - (0.42 + r)).abs() < 1e-12);
         assert!(ron < roff && ron > 0.0);
+    }
+
+    #[test]
+    fn euler_keeps_the_pressure_of_an_aft_step_face_once() {
+        use geom::extract::Boattail;
+        let with = |b: Option<Boattail>| {
+            let mut m = model(0.0);
+            m.geom.boattail = b;
+            m
+        };
+        // An abrupt step (gamma 0.25): its face is in the CFD wall, so the Euler sum leaves the model term out.
+        let step = with(Some(Boattail { length: 0.01, r_fore: 0.05, r_aft: 0.03 }));
+        let b = step.cd0(0.5, false);
+        assert!(b.boattail > 0.0, "the model itself keeps the step drag");
+        let (_, off) = hybrid_axial(FlowModel::Euler, false, false, &step, 0.5, 0.0, 0.1);
+        assert!((off - (0.1 + b.friction + b.base + b.fins + b.extra)).abs() < 1e-12);
+        let s = axial_terms(FlowModel::Euler, false, false, &step, 0.5, 0.0, 0.1);
+        assert_eq!(s.boattail, 0.0);
+        // A tapered boattail (gamma 2): attached inviscid flow, the separation term of the model is added.
+        let taper = with(Some(Boattail { length: 0.08, r_fore: 0.05, r_aft: 0.03 }));
+        let b = taper.cd0(0.5, false);
+        assert!(b.boattail > 0.0);
+        let (_, off) = hybrid_axial(FlowModel::Euler, false, false, &taper, 0.5, 0.0, 0.1);
+        assert!((off - (0.1 + b.friction + b.base + b.fins + b.boattail + b.extra)).abs() < 1e-12);
+        let k = axial_alpha_factor(8f64.to_radians());
+        assert!((axial_terms(FlowModel::Euler, false, false, &taper, 0.5, 8f64.to_radians(), 0.1).boattail - b.boattail * k).abs() < 1e-12);
+        // RANS never adds the term, step or not.
+        for m in [&step, &taper] {
+            assert_eq!(axial_terms(FlowModel::Rans, true, false, m, 0.5, 0.0, 0.4).boattail, 0.0);
+        }
     }
 
     #[test]
@@ -589,7 +819,9 @@ mod tests {
             let b = m.cd0(mach, false);
             assert!(b.fins > 0.0);
             let inc = fin_edge_increment(&m, mach, false);
-            assert!((inc - b.fins * (1.0 - f)).abs() < 1e-15 && inc > 0.0 && inc < b.fins);
+            // The plate fin of the sample has the same width at the trailing edge as everywhere, to the 5e-6 (relative) that
+            // the extractor's two measurements of it differ by: 5e-6 of the trailing-edge term (< 0.06) in the lens fraction.
+            assert!((inc - b.fins * (1.0 - f)).abs() < 1e-7 && inc > 0.0 && inc < b.fins);
             assert_eq!(fin_edge_increment(&m, mach, true), 0.0, "STL / STEP: the edges are in the wall");
             let cad = hybrid_axial(FlowModel::Rans, false, true, &m, mach, 0.0, 0.3).1;
             let real = hybrid_axial(FlowModel::Rans, true, true, &m, mach, 0.0, 0.3).1;
@@ -623,7 +855,7 @@ mod tests {
         assert!(!fin_te_flush(&finned(2e-4 * flush.geom.length, true)), "outside the mesh base_tol");
         for mach in [0.5, 1.2, 2.4] {
             let f = flush.geom.fins.as_ref().unwrap();
-            let want = aero::model::base_cd(mach) * f.count as f64 * f.span * f.thickness / flush.geom.ref_area;
+            let want = aero::model::base_cd(mach) * f.count as f64 * f.span * f.trailing_edge_thickness() / flush.geom.ref_area;
             assert!(want > 0.0);
             let inc = fin_te_base_increment(&flush, mach, true);
             assert!((inc - want).abs() < 1e-15);
@@ -659,6 +891,91 @@ mod tests {
         assert_eq!(AxialReportEntry::new(&flush, 2.4, 0.0, &both, true, true).fin_te_base_increment, 0.0);
         assert_eq!(AxialReportEntry::new(&flush, 2.4, 0.0, &none, false, true).fin_te_base_increment, 0.0);
         assert_eq!(AxialReportEntry::new(&flush, 2.4, 0.0, &both, false, false).fin_te_base_increment, 0.0);
+    }
+
+    /// The Basic Finner of examples/basic_finner as the model sees it: STL extraction, fins flush with the base at 300 mm,
+    /// `fin_te = "square"`, the geometry the RANS and Euler tables of the validation are built for.
+    fn basic_finner() -> AeroModel {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/basic_finner/basic_finner.stl");
+        let tris: Vec<_> = geom::stl::read_stl(&path).unwrap().iter().map(|t| t.map(|v| v * 0.001)).collect();
+        let opt = ExtractOptions { nose_direction: Some(geom::math::Vec3::new(-1.0, 0.0, 0.0)), ..Default::default() };
+        let g = extract(&tris, &opt).unwrap();
+        AeroModel::new(g, AeroOptions { fin_te_square: true, extra_cd: 0.0, ..Default::default() })
+    }
+
+    /// The fin trailing-edge term of the CX0 of the Basic Finner uses the area of the aft-facing trailing-edge faces
+    /// (`n b t_te`, the width of the face, 2.4 mm), not the mean section thickness (1.35 mm).
+    ///
+    /// The faces of the SU2 base marker of the baseline mesh have 292.04 mm^2 in the full model; the extracted fin set
+    /// gives 4 x 30.02 mm x 2.40 mm = 288.3 mm^2 (1.3 % less: the junction slivers of the mesh have no part in the
+    /// extracted fin). The term with the mean thickness was 161.9 mm^2, 44.6 % short of the faces.
+    #[test]
+    fn rans_fin_trailing_edge_term_of_the_basic_finner_uses_the_trailing_edge_face_area() {
+        let m = basic_finner();
+        let f = m.geom.fins.clone().unwrap();
+        assert!(fin_te_flush(&m));
+        let (te, mean) = (f.trailing_edge_thickness(), f.thickness);
+        assert!((te - 2.4e-3).abs() < 5e-5 && (mean - 1.35e-3).abs() < 5e-5, "te {te} mean {mean}");
+        let area = f.count as f64 * f.span * te;
+        assert!((area / 292.04e-6 - 1.0).abs() < 0.02, "area {} mm2 against the 292.04 mm2 of the base marker", area * 1e6);
+        let mean_area = f.count as f64 * f.span * mean;
+        assert!((mean_area * 1e6 - 161.9).abs() < 1.0 && area > 1.75 * mean_area, "mean area {} mm2", mean_area * 1e6);
+        for mach in [1.077, 1.832, 2.375, 4.3] {
+            let want = aero::model::base_cd(mach) * area / m.geom.ref_area;
+            assert!((fin_te_base_increment(&m, mach, true) - want).abs() < 1e-12);
+            // RANS with the model base: the CFD wall value plus the model base, the roughness and this term.
+            let rans = hybrid_axial(FlowModel::Rans, true, false, &m, mach, 0.0, 0.3).1;
+            let b = m.cd0(mach, false);
+            assert!((rans - (0.3 + b.base + b.extra + want + roughness_increment(&m, mach))).abs() < 1e-12);
+            // Euler: the same term on top of the CFD value, the model base and friction.
+            let euler = hybrid_axial(FlowModel::Euler, true, false, &m, mach, 0.0, 0.2).1;
+            assert!((euler - (0.2 + b.friction + b.base + want + b.boattail + b.extra)).abs() < 1e-12);
+            assert!((axial_terms(FlowModel::Rans, true, false, &m, mach, 0.0, 0.3).fin_te_base - want).abs() < 1e-12);
+            // The term at the mean thickness is the one the face width replaces.
+            assert!((want / (aero::model::base_cd(mach) * mean_area / m.geom.ref_area) - te / mean).abs() < 1e-9);
+        }
+        // M 2.375: 0.0429 against 0.0241 with the mean thickness.
+        let at = fin_te_base_increment(&m, 2.375, true);
+        assert!((at - 0.0429).abs() < 5e-4, "{at}");
+    }
+
+    /// The width of the trailing-edge face enters the square-trailing-edge terms of the rebuilt (CAD) surface, the
+    /// Barrowman fin term and the panel table, and nothing else: the leading-edge term and `thickness` stay.
+    #[test]
+    fn trailing_edge_width_scales_the_square_edge_terms_only() {
+        let mut m = finned(0.0, true);
+        let f = m.geom.fins.clone().unwrap();
+        let (mach, aref) = (2.0, m.geom.ref_area);
+        let base = m.cd0(mach, false);
+        let le = |m: &AeroModel| m.cd0(mach, false).fins - m.fin_te_cd(mach, m.geom.fins.as_ref().unwrap().trailing_edge_thickness());
+        // A fin of constant thickness: the term is base_cd n b t_te / S (the extractor measures the thickness and the
+        // trailing-edge width on different slices, so they differ by its centring noise, 5e-6 of the width).
+        let te = f.trailing_edge_thickness();
+        assert!((te - f.thickness).abs() < 1e-5 * f.thickness);
+        let want = aero::model::base_cd(mach) * f.count as f64 * f.span * te / aref;
+        assert!((m.fin_te_cd(mach, te) - want).abs() < 1e-15);
+        // Twice the width at the trailing edge: only that term doubles (wedge-like fin), friction does not move.
+        m.geom.fins.as_mut().unwrap().te_thickness = Some(2.0 * te);
+        let wide = m.cd0(mach, false);
+        assert!((wide.fins - base.fins - want).abs() < 1e-12, "{} {}", wide.fins, base.fins);
+        assert!((le(&m) - le(&finned(0.0, true))).abs() < 1e-15);
+        assert_eq!((wide.friction, wide.base, wide.nose), (base.friction, base.base, base.nose));
+        // A tapered edge has no face: the term is 0 whatever the width.
+        let tapered = AeroModel::new(m.geom.clone(), AeroOptions { fin_te_square: false, extra_cd: 0.0, ..Default::default() });
+        assert_eq!(tapered.fin_te_cd(mach, 1.0), 0.0);
+        // Rebuilt (CAD) surface, RANS: the lens carries its fraction of the edge terms at the mean thickness, so a trailing
+        // edge twice as wide adds the extra face to the increment and a pointed one (width 0) takes its term away; the
+        // increment never goes below 0.
+        let lens = rebuilt_lens_edge_fraction();
+        let plate = fin_edge_increment(&finned(0.0, true), mach, false);
+        assert!((plate - base.fins * (1.0 - lens)).abs() < 1e-7);
+        assert!((fin_edge_increment(&m, mach, false) - (plate + want)).abs() < 1e-7);
+        // Pointed: the increment loses the trailing-edge term of the real edge (the lens still carries its fraction of the
+        // mean-thickness terms, which does not depend on the width).
+        m.geom.fins.as_mut().unwrap().te_thickness = Some(0.0);
+        let pointed = fin_edge_increment(&m, mach, false);
+        assert!((pointed - (plate - want)).abs() < 1e-7, "{pointed}");
+        assert!(pointed >= 0.0);
     }
 
     #[test]

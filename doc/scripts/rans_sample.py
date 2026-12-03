@@ -3,7 +3,8 @@
 """RANS verification runs through the ignisyeet CLI (`ignisyeet aero` with [aero] method = "cfd").
 
   setup DIR [options]   write DIR/case.toml: examples/sample_cfd.toml with the given [aero.cfd] overrides, the output
-                        directory DIR/out and a [resources] section (threads, memory)
+                        directory DIR/out and a [resources] section (threads, memory); with --model rans also
+                        limiter = "van_albada_edge" and nondimensional = false (the settings of the documented data)
   run DIR               run `ignisyeet --no-progress aero --force DIR/case.toml` while sampling the resident set size
                         of every SU2_CFD process below DIR once per second (DIR/rss.json: per case directory the peak
                         of the largest rank and of the sum of its ranks) and record wall time, versions and the git
@@ -58,6 +59,15 @@ def setup(a):
         ("aero.cfd", "ranks_per_case"): a.ranks,
         ("aero.cfd", "parallel_cases"): a.parallel,
     }
+    if a.model == "rans":
+        # The documented RANS verification data made with this script (doc/data/cfd/rans_flatplate*, rans_cone*, rans_body*,
+        # rans_memory*, rans_mesh_sweep*, rans_mesh_study.*, rans_vs_euler.*) were produced with the Van Albada edge limiter in SI
+        # units, which differs from the RANS defaults (the non-dimensional Venkatakrishnan setting). They are written out so that a
+        # rerun reproduces those data; `--set aero.cfd.limiter=...` or `--set aero.cfd.nondimensional=...` change them. The
+        # sample-rocket table (rans_table*.csv, rans_table_run.json) is an `ignisyeet aero` run of examples/sample_rans.toml under
+        # the defaults.
+        sets[("aero.cfd", "limiter")] = "van_albada_edge"
+        sets[("aero.cfd", "nondimensional")] = False
     if a.cg is not None:
         sets[("rocket", "cg_dry")] = a.cg
     if a.nose:
@@ -73,7 +83,8 @@ def setup(a):
             # keys of the previous section that the file does not contain (e.g. commented out)
             lines += [f"{k} = {toml_value(v)}" for (s, k), v in sets.items() if s == section and (s, k) not in seen]
             section = m.group(1)
-        m = re.match(r"^\s*#?\s*([A-Za-z_]+)\s*=", line)
+        # a key at the start of the line, or a commented-out one ("# key = ..."); not the indented lines that continue a comment
+        m = re.match(r"^#?\s*([A-Za-z_]+)\s*=", line)
         if section == "aero.cfd" and re.match(r"^iterations\s*=", line) and ("aero.cfd", "iterations") not in sets:
             lines.append("# " + line + "  (left to the model default)")
             continue
@@ -226,11 +237,11 @@ def collect(a):
                 rr = ref.get("rho", max(x[hs.index("rms[Rho]")] for x in ds))
                 rn = ref.get("nu", max(x[hs.index("rms[nu]")] for x in ds))
                 h, data = history(os.path.join(cdir, "history.csv"))
-                old, new = rans_replay.stops(h, data, rr, rn, a.length_ratio, window=a.window, min_iter=a.min_iter)
+                new, _ = rans_replay.stops(h, data, rr, rn, a.length_ratio, window=a.window, min_iter=a.min_iter)
                 last = data[-1]
                 cz, cw, my = h.index("CFz"), h.index("CFx(wall)"), h.index("CMy")
                 xcp = lambda row: -row[my] / row[cz] * a.ref_length if abs(row[cz]) > 1e-3 else float("nan")
-                for tag, it in (("old", old), ("new", new)):
+                for tag, it in (("new", new),):
                     stop[f"{tag}_rule_stop_iter"] = it
                     if it:
                         row = data[it - 1]

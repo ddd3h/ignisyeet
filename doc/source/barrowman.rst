@@ -646,7 +646,8 @@ Reynolds 数を全長 :math:`L` 基準で :math:`Re=VL/\nu` とする。
 
 で、前縁の後退角 :math:`\Gamma_{LE}=\arctan(m/s)` について :math:`\cos^2\Gamma_{LE}` を掛ける。
 3 つの式は :math:`M=0.9` と :math:`M=1` で連続につながる。前縁の項は設定 ``rocket.fin_le`` が ``"rounded"`` のときだけ加える。
-後縁を切り落とした（square）フィン（``rocket.fin_te = "square"``）には、後縁の面積 :math:`Nst` に\ :eq:`eq-base` の底面抗力を加える。
+後縁を切り落とした（square）フィン（``rocket.fin_te = "square"``）には、後縁の面の面積 :math:`N s\,t_{te}` に\ :eq:`eq-base` の底面抗力を加える。
+:math:`t_{te}` は後縁の面の幅（抽出した後縁の厚さ。:ref:`sec-geometry-fin-detect`）で、くさび断面のフィンでは厚さ :math:`t` の約 2 倍、後縁がとがったフィンでは 0 に近い。前縁の項の正面面積と摩擦の濡れ面積には、断面全体の厚さ :math:`t` を使う。
 
 **ボートテール**
 
@@ -706,7 +707,7 @@ Reynolds 数を全長 :math:`L` 基準で :math:`Re=VL/\nu` とする。
 
 式の実装は解析解と手計算で確かめてあり（:ref:`sec-vaero-barrowman`）、ロール減衰は CFD の回転座標系の計算と同じ桁になる（:ref:`sec-vaero-barrowman-su2`）。
 サンプル機体の :math:`C_{N\alpha}` は、Euler の CFD より亜音速で 26〜29 %、Mach 2 で 15 % 小さい（:ref:`sec-aero-accuracy-cross`）。
-実測との比較は Basic Finner の Mach 1.08 から 4.30 だけで、:math:`C_{N\alpha}` は 20〜35 %、:math:`C_{X0}` は 23〜38 % 小さく、圧力中心は 2.4 % 以内で合う（:ref:`sec-validation-results`）。
+実測との比較は Basic Finner の Mach 1.08 から 4.30 だけで、:math:`C_{N\alpha}` は 20〜35 %、:math:`C_{X0}` は 19〜33 % 小さく、圧力中心は 2.4 % 以内で合う。:math:`C_{X0}` の差は、後縁の面の幅 2.4 mm で後縁の項を求めた値による（:ref:`sec-validation-results`）。
 亜音速の実測との比較はなく、差の大きさを形の違う機体にそのまま当てはめることはできない（:ref:`sec-validation-limits`）。
 
 選び方

@@ -45,7 +45,7 @@
 use crate::case::hash_parts;
 use crate::config::{BaseTreatment, CfdOptions, FlowModel};
 use crate::fidelity::{self, Fidelity, FidelityInput};
-use crate::mesh::{mesh_hash, run_python, MeshParams, MeshResult, MeshStats};
+use crate::mesh::{self, mesh_hash, run_python, MeshParams, MeshResult, MeshStats};
 use crate::surface;
 use crate::symmetry;
 use crate::tools;
@@ -71,12 +71,6 @@ pub struct StlMeshInfo {
     pub warnings: Vec<String>,
     /// Mirror-symmetry check of the union and the domain chosen from it.
     pub symmetry: symmetry::SymmetryDecision,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Stamp {
-    hash: String,
-    stats: MeshStats,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -225,7 +219,9 @@ pub fn ensure_mesh_stl(opt: &CfdOptions, geom: &Geometry, raw: &[Triangle], work
             .context("the united STL surface cannot be clipped at the symmetry plane; use shape_symmetry = \"none\"")?;
     }
     let surface_file = if clip_y { "union_clip.stl" } else { "union.stl" };
-    let mut params = MeshParams::new(&ropt, geom, &dir, threads);
+    // Curvature-driven sizes below the wall size make the remeshed discrete surface contain inverted facets that HXT rejects
+    // on some STLs: the STL surface uses fewer elements per circle and a larger smallest size than the CAD mesh.
+    let mut params = MeshParams::with_base(&ropt, geom, &dir, threads, mesh::STL_CURVATURE_ELEMENTS, mesh::STL_MIN_SIZE_DIVISOR);
     params.kind = "stl".into();
     params.domain = domain.into();
     params.union_hash = prep.union_hash.clone();
@@ -234,11 +230,6 @@ pub fn ensure_mesh_stl(opt: &CfdOptions, geom: &Geometry, raw: &[Triangle], work
     params.symmetry = ropt.symmetry;
     params.y_mirror = y_mirror;
     params.z_mirror = clip_z;
-    // Curvature-driven sizes below the wall size make the remeshed discrete surface contain inverted facets
-    // that HXT rejects on some STLs (the 24 elements per circle and wall_size / 8 of the CAD mesh failed on the
-    // sample STL with a few 1e-7 m of coordinate noise): 12 elements per circle and wall_size / 5 are robust.
-    params.curvature_elements = 12;
-    params.min_size_divisor = 5.0;
     params.tail_length = 0.0;
     // The extracted profile and fins only serve to find the fin surfaces of the refinement (fin_size < wall_size, the
     // classified surface; `stl_remesh = "none"` keeps the STL triangles).
@@ -250,10 +241,16 @@ pub fn ensure_mesh_stl(opt: &CfdOptions, geom: &Geometry, raw: &[Triangle], work
     let hash = mesh_hash(&params);
     let su2 = dir.join("mesh.su2");
     let stamp_path = dir.join("mesh.json");
-    let cached = std::fs::read_to_string(&stamp_path).ok().and_then(|t| serde_json::from_str::<Stamp>(&t).ok()).filter(|st| st.hash == hash && su2.exists());
+    let cached = mesh::stored_mesh(&dir, &params, &hash);
     let was_cached = cached.is_some();
+    let previous = cached.as_ref().and_then(|(_, p)| p.clone());
     let stats = match cached {
-        Some(st) => st.stats,
+        Some((mut stats, previous)) => {
+            if mesh::record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length) {
+                mesh::write_stamp(&stamp_path, &hash, &stats, previous.as_deref())?;
+            }
+            stats
+        }
         None => {
             let _ = std::fs::remove_file(&stamp_path);
             let tools = tools::check_tools(opt, &[]);
@@ -287,14 +284,15 @@ pub fn ensure_mesh_stl(opt: &CfdOptions, geom: &Geometry, raw: &[Triangle], work
                     },
                 )?;
             }
-            let stats: MeshStats = serde_json::from_str(&std::fs::read_to_string(&params.stats_json)?).context("bad mesh_stats.json")?;
-            std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
+            let mut stats: MeshStats = serde_json::from_str(&std::fs::read_to_string(&params.stats_json)?).context("bad mesh_stats.json")?;
+            mesh::record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length);
+            mesh::write_stamp(&stamp_path, &hash, &stats, None)?;
             stats
         }
     };
     // Half domain kept: the wall is compared with the clipped union (y >= 0), otherwise with the full union.
     let compare_union = if ropt.symmetry { surface::clip_plane(&union_tris, 1, tol) } else { union_tris.clone() };
-    let fidelity = fidelity_for(opt, &dir, &su2, &hash, &prep.input, &compare_union, ropt.symmetry, &decision)?;
+    let fidelity = fidelity_for(opt, &dir, &su2, &hash, previous.as_deref(), &prep.input, &compare_union, ropt.symmetry, &decision)?;
     let union_report: serde_json::Value =
         std::fs::read_to_string(dir.join("union_report.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let mut notes = warnings;
@@ -312,18 +310,20 @@ pub fn ensure_mesh_stl(opt: &CfdOptions, geom: &Geometry, raw: &[Triangle], work
         warnings: notes,
         symmetry: decision,
     };
-    let res = MeshResult { su2, hash, stats, cached: was_cached, stl: Some(info), step: None };
+    let res = MeshResult { mach: None, su2, hash, stats, cached: was_cached, stl: Some(info), step: None, previous };
     fidelity.check()?;
     Ok((res, ropt))
 }
 
-/// Fidelity of the CFD wall (cached in `stl_fidelity.json` per mesh hash; the thresholds are applied on every call).
+/// Fidelity of the CFD wall (cached in `stl_fidelity.json` per mesh hash, the hash `mesh_hash` or the unrounded hash `previous`
+/// the mesh had before; the thresholds are applied on every call).
 #[allow(clippy::too_many_arguments)]
 fn fidelity_for(
     opt: &CfdOptions,
     dir: &Path,
     su2: &Path,
     mesh_hash: &str,
+    previous: Option<&str>,
     input: &[Triangle],
     union_tris: &[Triangle],
     partial: bool,
@@ -342,7 +342,11 @@ fn fidelity_for(
         }
         f
     };
-    if let Some(c) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<FidelityFile>(&t).ok()).filter(|c| c.mesh_hash == mesh_hash) {
+    if let Some(c) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<FidelityFile>(&t).ok())
+        .filter(|c| c.mesh_hash == mesh_hash || previous == Some(c.mesh_hash.as_str()))
+    {
         return Ok(apply(c.fidelity));
     }
     let report: serde_json::Value = std::fs::read_to_string(dir.join("union_report.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();

@@ -133,6 +133,14 @@ fn is_default_roll_rate(v: &f64) -> bool {
     *v == 0.01
 }
 
+fn default_size_factor() -> f64 {
+    1.0
+}
+
+fn is_default_size_factor(v: &f64) -> bool {
+    *v == 1.0
+}
+
 fn default_general_mach_step() -> f64 {
     0.1
 }
@@ -183,9 +191,44 @@ pub const FIN_SIZE_THICKNESS_DIVISOR: f64 = 4.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Scheme {
+    /// Roe's approximate Riemann solver with MUSCL reconstruction and a slope limiter ([`Limiter`]).
     #[default]
     Roe,
+    /// The HLLC approximate Riemann solver with the same reconstruction and limiter as Roe. The first-order startup
+    /// stage of a RANS case is solved with Roe.
+    Hllc,
+    /// Jameson-Schmidt-Turkel central scheme with artificial dissipation, no reconstruction and no limiter.
     Jst,
+}
+
+/// Slope limiter of the second-order (MUSCL) reconstruction of the Roe and HLLC schemes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Limiter {
+    /// The node-based Venkatakrishnan limiter with `VENKAT_LIMITER_COEFF = 0.05`: the gradient at a node is limited so that
+    /// the reconstructed value stays essentially within the range of the values at all neighbours of the node (the function
+    /// is smooth, so a small excursion remains possible). The only limiter of the Euler model and the RANS default.
+    Venkatakrishnan,
+    /// The edge-based Van Albada limiter: each edge is limited by the difference between its own two nodes only, so the
+    /// reconstructed value is not bound by the other neighbours. RANS only.
+    VanAlbadaEdge,
+}
+
+impl Limiter {
+    /// The limiter of the RANS second-order stage when `limiter` is not set.
+    pub const RANS_DEFAULT: Limiter = Limiter::Venkatakrishnan;
+    /// The limiter a RANS table carries no cache stamp for: the Van Albada edge limiter of the first RANS cache keys. A table
+    /// whose second-order stage uses another limiter has the limiter in its key ([`CfdOptions::table_limiter_stamp`]). It is
+    /// fixed, whatever [`Limiter::RANS_DEFAULT`] is, so that the keys of tables of the same numerics do not move.
+    pub const TABLE_STAMP_BASE: Limiter = Limiter::VanAlbadaEdge;
+
+    /// The name in the configuration file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Limiter::Venkatakrishnan => "venkatakrishnan",
+            Limiter::VanAlbadaEdge => "van_albada_edge",
+        }
+    }
 }
 
 /// How the angle-of-attack matrix is solved and the zero-angle asymmetry of the steady solution is handled.
@@ -226,7 +269,38 @@ pub enum RansBase {
     Cfd,
 }
 
-/// Default early-stop minimum iteration count (also the iteration at which the Euler slope limiter is frozen).
+/// RANS: which stalled cases are solved again from their converged neighbour at the end of a run (see `runner`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RecheckStalls {
+    /// The stalls of the cases started from the freestream whose density residual stayed short of the drop below the peak of their
+    /// own startup: the peak lies only 2-3 orders above the floor of the second-order stage, so such a case cannot converge by the
+    /// rule although its coefficients are those a warm start reaches.
+    #[default]
+    Cold,
+    /// Every stall of a case at sideslip 0 without roll, the warm starts as well.
+    Any,
+}
+
+/// RANS: which coefficients of the re-solve of a stall have to agree with the stalled result (see `runner`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RecheckMatch {
+    /// The coefficients the table takes from the case: the axial force alone at alpha 0 of an axisymmetric `mirror` table whose
+    /// angles of that Mach number all have a result at both signs ([`crate::table::zero_angle_normal_read`]); otherwise the axial
+    /// and normal force and the moment.
+    #[default]
+    Table,
+    /// The axial and normal force and the moment of every case.
+    Full,
+}
+
+/// `REF_DIMENSIONALIZATION` of the SI formulation: SU2 solves in the units of the input.
+pub const REF_DIMENSIONAL: &str = "DIMENSIONAL";
+/// `REF_DIMENSIONALIZATION` of the non-dimensional formulation: the freestream pressure, density and temperature are 1.
+pub const REF_NONDIMENSIONAL: &str = "FREESTREAM_PRESS_EQ_ONE";
+
+/// Default early-stop minimum iteration count.
 pub const DEFAULT_MIN_ITERATIONS: usize = 100;
 /// Default length of the coefficient-stability window of the early stop.
 pub const DEFAULT_STABLE_WINDOW: usize = 60;
@@ -243,6 +317,12 @@ pub const RANS_DEFAULT_STABLE_WINDOW: usize = 200;
 pub const RANS_DEFAULT_WALL_SIZE: f64 = 0.005;
 /// RANS `wall_size` below which [`CfdOptions::warnings`] warns about the memory of a case.
 pub const RANS_FINE_WALL_SIZE: f64 = 0.004;
+/// Smallest `size_factor`: five times finer in every direction, about 100 times the cells.
+pub const SIZE_FACTOR_MIN: f64 = 0.2;
+/// Largest `size_factor` of Euler (five times coarser) and of RANS, where the growth ratio `1.2^size_factor` of the prism
+/// layer must stay well below 2.
+pub const SIZE_FACTOR_MAX_EULER: f64 = 5.0;
+pub const SIZE_FACTOR_MAX_RANS: f64 = 3.0;
 /// RANS `yplus` ranges: resolved wall (no wall function) up to this value ...
 pub const RANS_YPLUS_RESOLVED_MAX: f64 = 5.0;
 /// ... or the log layer of the standard wall function.
@@ -357,6 +437,13 @@ pub struct CfdOptions {
     /// thickness remove it (see [`crate::asymmetry`]).
     #[serde(skip_serializing_if = "is_default")]
     pub fin_size: FinSize,
+    /// Refinement level of the whole mesh: every target length of the mesh (`wall_size`, `fin_size`, the growth of the
+    /// size away from the wall, the largest size, the size of the curvature refinement and, for RANS, the first
+    /// layer height and the size at the layer top) is multiplied by it, so `0.5` is twice as fine in every direction.
+    /// The far field (`farfield`), the geometry and the total thickness of the prism layer are unchanged, and so are
+    /// the gates on the geometry (they use `wall_size` as given). 1 is the mesh of `wall_size` and `fin_size` alone.
+    #[serde(default = "default_size_factor", skip_serializing_if = "is_default_size_factor")]
+    pub size_factor: f64,
     /// RANS: target y+ of the first layer. At most 5: the boundary layer is resolved down to the wall (no wall
     /// function); 30..150: the standard wall function bridges the inner layer.
     pub yplus: f64,
@@ -370,9 +457,8 @@ pub struct CfdOptions {
     /// Multigrid cycle (`MGCYCLE`).
     #[serde(skip_serializing_if = "is_default")]
     pub multigrid_cycle: MultigridCycle,
-    /// Early stop: no case is stopped before this iteration, and the Euler slope limiter is frozen at it
-    /// (`LIMITER_ITER`), so that the residual can drop below the limiter-chatter level (RANS: never frozen).
-    /// RANS default: 400.
+    /// No case is stopped before this iteration (the stop rule or the stall stop). A floor only: the decisions themselves come
+    /// from the state of the solution. RANS default: 400.
     #[serde(default = "unset_count", skip_serializing_if = "is_default_min_iterations")]
     pub min_iterations: usize,
     /// Early stop: the force coefficients must be flat over this many last iterations.
@@ -386,8 +472,49 @@ pub struct CfdOptions {
     /// RANS: source of the base drag, see [`RansBase`].
     #[serde(skip_serializing_if = "is_default")]
     pub rans_base: RansBase,
+    /// RANS: which stalls are solved again from their converged neighbour, see [`RecheckStalls`]. Not part of the input of a case
+    /// (the verdict decides which stored result the table takes); written, and with it part of the cache key of the table, only
+    /// when it is not the default.
+    #[serde(skip_serializing_if = "is_default")]
+    pub recheck_stalls: RecheckStalls,
+    /// RANS: what the re-solve of a stall has to agree on with the stalled result, see [`RecheckMatch`]. Written as `recheck_stalls`.
+    #[serde(skip_serializing_if = "is_default")]
+    pub recheck_match: RecheckMatch,
     /// Convective scheme.
     pub scheme: Scheme,
+    /// Slope limiter of the second-order reconstruction of `scheme = "roe"` and `"hllc"`, see [`Limiter`]. RANS: unset means
+    /// `"venkatakrishnan"`; the limiter is never frozen, `"van_albada_edge"` selects the edge-based limiter. Euler: the limiter is
+    /// Venkatakrishnan, active in every iteration, and `"van_albada_edge"` is an error. Not allowed with `scheme = "jst"`
+    /// (no reconstruction). It acts on the second-order stage only. See [`CfdOptions::effective_limiter`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limiter: Option<Limiter>,
+    /// RANS: solve in the non-dimensional formulation of SU2 (`REF_DIMENSIONALIZATION= FREESTREAM_PRESS_EQ_ONE`, pressure,
+    /// density and temperature of the freestream are 1) instead of SI units, in every stage of every case. Unset means `true`
+    /// for RANS with `scheme = "roe"` or `"hllc"`, and the SI formulation for Euler and `scheme = "jst"`; `false` writes the file of
+    /// the SI formulation. The equations and the boundary conditions are the same; what changes is the reference of the
+    /// thresholds of the solver that carry a unit. The Venkatakrishnan threshold then refers to the freestream values, so with
+    /// that limiter the converged solution differs slightly from the SI one; the edge-based Van Albada limiter has no such
+    /// threshold of consequence, and with it the units change only. The force coefficients, `Cp`, `Cf` and `y+` are the same
+    /// quantities in both formulations; the residuals and the raw flow variables of the output files are in the units of the
+    /// formulation. Restart files of the two formulations are never mixed. An explicit `true` with Euler or `scheme = "jst"`
+    /// is an error. `None` (unset) and `Some(false)` are different settings for RANS, so the key is written when it is set;
+    /// the key itself is not part of the cache key, the formulation in effect is (see [`CfdOptions::is_nondimensional`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nondimensional: Option<bool>,
+    /// RANS on the CAD B-rep (`surface = "step"`): the boundary edges of the fin tip faces get a refined edge size, the finished
+    /// mesh is checked against a quality rule, and the mesh without the refinement replaces it when the mesher fails or the
+    /// rule does (see [`crate::tip_edges`]). Unset: on for RANS, off for Euler. `false`: the mesh of the wall size alone, as
+    /// without the key; `true` with Euler or another surface: an error. Part of the cache key of a RANS table of the CAD
+    /// B-rep through [`CfdOptions::refines_tip_edges`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tip_refinement: Option<bool>,
+    /// RANS: refine the near wake behind the base plane (a box 2.5 reference diameters long and 1.5 in radius, with the target
+    /// size of the cells capped there, see [`crate::wake_box`]). The CFD base force depends on the cells of the near wake; the
+    /// option refines them, it does not make the CFD base force the base drag of the table (`rans_base` decides that).
+    /// `false` (the default, not written): the meshes without the key. `true` with Euler: an error. Part of the cache key of a
+    /// RANS table when it is on ([`CfdOptions::refines_wake`]).
+    #[serde(skip_serializing_if = "is_default")]
+    pub wake_refinement: bool,
     /// Installation prefix of the CFD tools (`<prefix>/bin/SU2_CFD`, `mpirun`, `python` with gmsh).
     /// Empty: use the `IGNISYEET_CFD_PREFIX` environment variable, else look in `PATH`.
     /// A leading `~` is expanded.
@@ -434,6 +561,7 @@ impl Default for CfdOptions {
             farfield: 20.0,
             wall_size: 0.002,
             fin_size: FinSize::Auto,
+            size_factor: 1.0,
             yplus: 1.0,
             iterations: 3000,
             multigrid: None,
@@ -443,7 +571,13 @@ impl Default for CfdOptions {
             cfl: 5.0,
             convergence: 1e-6,
             rans_base: RansBase::Model,
+            recheck_stalls: RecheckStalls::Cold,
+            recheck_match: RecheckMatch::Table,
             scheme: Scheme::Roe,
+            limiter: None,
+            nondimensional: None,
+            tip_refinement: None,
+            wake_refinement: false,
             prefix: String::new(),
             su2: crate::tools::DEFAULT_SU2.into(),
             mpi: "mpirun".into(),
@@ -531,6 +665,32 @@ impl CfdOptions {
         }
     }
 
+    /// The range of `size_factor` for this model: the same lower bound, and an upper bound that depends on the model.
+    pub fn size_factor_range(&self) -> (f64, f64) {
+        (SIZE_FACTOR_MIN, if self.model == FlowModel::Rans { SIZE_FACTOR_MAX_RANS } else { SIZE_FACTOR_MAX_EULER })
+    }
+
+    /// `length` of the mesh of the unscaled options on the level of `size_factor`: the one place where a mesh length is
+    /// multiplied by the factor (see `mesh::LevelSizes`, which resolves all lengths of a mesh with it).
+    pub fn level_length(&self, length: f64) -> f64 {
+        length * self.size_factor
+    }
+
+    /// `wall_size` on the level of `size_factor`. The gates on the geometry use `wall_size` itself.
+    pub fn level_wall_size(&self) -> f64 {
+        self.level_length(self.wall_size)
+    }
+
+    /// `fin_size_for(thickness)` on the level of `size_factor`.
+    pub fn level_fin_size(&self, thickness: Option<f64>) -> f64 {
+        self.level_length(self.fin_size_for(thickness))
+    }
+
+    /// Target y+ of the first prism layer on the level of `size_factor`: the first layer height follows the level.
+    pub fn level_yplus(&self) -> f64 {
+        self.level_length(self.yplus)
+    }
+
     /// Surface element size on the fin faces for fins of `thickness` \[m\] (`None`: no fins): an explicit `fin_size`;
     /// `auto` is `min(wall_size, thickness / 4)` for Euler and `wall_size` for RANS (the prism layer on fins meshed at a
     /// quarter of their thickness is too large a mesh, and the zero-angle force of RANS is a base-wake effect). Never
@@ -543,6 +703,63 @@ impl CfdOptions {
                 _ => self.wall_size,
             },
         }
+    }
+
+    /// The slope limiter of the second-order reconstruction that the configuration selects: `None` for `scheme = "jst"` (no
+    /// reconstruction); Venkatakrishnan for Euler; for RANS the value of `limiter`, [`Limiter::RANS_DEFAULT`] when it is unset. The
+    /// first-order startup stage of a RANS case has no limiter whatever this returns.
+    pub fn effective_limiter(&self) -> Option<Limiter> {
+        match (self.scheme, self.model) {
+            (Scheme::Jst, _) => None,
+            (_, FlowModel::Euler) => Some(Limiter::Venkatakrishnan),
+            (_, FlowModel::Rans) => Some(self.limiter.unwrap_or(Limiter::RANS_DEFAULT)),
+        }
+    }
+
+    /// The limiter stamp of the table cache key of a CFD run: the name of the limiter of a RANS table whose second-order stage
+    /// uses a limiter other than [`Limiter::TABLE_STAMP_BASE`], `None` otherwise. The key itself is not hashed, so a spelled-out
+    /// default and an unset key give one table; Euler tables and RANS tables of `scheme = "jst"` carry no stamp.
+    pub fn table_limiter_stamp(&self) -> Option<&'static str> {
+        if self.model != FlowModel::Rans {
+            return None;
+        }
+        self.effective_limiter().filter(|&l| l != Limiter::TABLE_STAMP_BASE).map(Limiter::name)
+    }
+
+    /// Whether the cases are solved in the non-dimensional formulation. It is the one place that decides it: the SU2 text, the
+    /// restart records, the cache stamp and the provenance read it here. Euler is never; for RANS the key `nondimensional` decides
+    /// and, unset, the formulation follows the scheme: non-dimensional with Roe and HLLC, SI units with `scheme = "jst"` (which
+    /// has no limiter threshold to refer to the freestream).
+    pub fn is_nondimensional(&self) -> bool {
+        self.model == FlowModel::Rans && self.nondimensional.unwrap_or(self.scheme != Scheme::Jst)
+    }
+
+    /// The `REF_DIMENSIONALIZATION` of the SU2 file of every stage of every case.
+    pub fn ref_dimensionalization(&self) -> &'static str {
+        if self.is_nondimensional() {
+            REF_NONDIMENSIONAL
+        } else {
+            REF_DIMENSIONAL
+        }
+    }
+
+    /// Whether the fin-tip edge refinement is asked for: RANS and `tip_refinement` not `false` (whether a mesh gets it depends
+    /// on the surface and on the shape, see [`crate::tip_edges`]).
+    pub fn tip_refinement_enabled(&self) -> bool {
+        self.model == FlowModel::Rans && self.tip_refinement != Some(false)
+    }
+
+    /// Whether the RANS meshes of the CAD B-rep are made with the fin-tip edge refinement (`surface = "step"` and
+    /// [`CfdOptions::tip_refinement_enabled`]): the one place that decides the stamp of the table cache key. An unset key
+    /// and `true` are the same setting; `false`, Euler and the other surfaces are meshed as without the key.
+    pub fn refines_tip_edges(&self) -> bool {
+        self.surface == SurfaceKind::Step && self.tip_refinement_enabled()
+    }
+
+    /// Whether the RANS meshes are asked to have the near-wake box (`wake_refinement = true` with RANS): the one place that
+    /// decides the stamp of the table cache key. Whether a mesh gets it depends on the shape ([`crate::wake_box::applicability`]).
+    pub fn refines_wake(&self) -> bool {
+        self.model == FlowModel::Rans && self.wake_refinement
     }
 
     /// RANS with `rans_base = "cfd"`: the base drag is the force integrated on the base cap.
@@ -662,8 +879,90 @@ impl CfdOptions {
                 self.yplus
             );
         }
+        let (lowest, highest) = self.size_factor_range();
+        if !(lowest..=highest).contains(&self.size_factor) {
+            bail!(
+                "[IY-C138] aero.cfd.size_factor = {} is outside {lowest} to {highest} for model = \"{}\": it multiplies every mesh length, so 0.5 is twice as fine in every direction",
+                self.size_factor,
+                if self.model == FlowModel::Rans { "rans" } else { "euler" }
+            );
+        }
+        if self.model == FlowModel::Rans && self.size_factor != 1.0 {
+            // The first layer height follows the level, so the target y+ of the first layer is yplus x size_factor: it must stay
+            // in the regime that yplus selected (a resolved wall, or the log layer of the wall function).
+            let eff = self.level_yplus();
+            let ok = if self.yplus <= RANS_YPLUS_RESOLVED_MAX { eff <= RANS_YPLUS_RESOLVED_MAX } else { RANS_YPLUS_WALL_FUNCTION.contains(&eff) };
+            if !ok {
+                bail!(
+                    "[IY-C139] aero.cfd.size_factor = {} moves the first layer to y+ = {eff} (yplus = {} x size_factor), outside the range of the regime yplus selects: \
+                     use y+ <= 5 for a resolved wall or 30..150 for the wall function",
+                    self.size_factor,
+                    self.yplus
+                );
+            }
+        }
+        if let Some(l) = self.limiter {
+            if self.scheme == Scheme::Jst {
+                bail!(
+                    "[IY-C141] aero.cfd.limiter = \"{}\" has no effect with scheme = \"jst\" (a central scheme without reconstruction): leave the key out",
+                    l.name()
+                );
+            }
+            if self.model == FlowModel::Euler && l == Limiter::VanAlbadaEdge {
+                bail!(
+                    "[IY-C140] aero.cfd.limiter = \"van_albada_edge\" needs model = \"rans\": the Euler model uses the Venkatakrishnan limiter, active in \
+                     every iteration (leave the key out or write \"venkatakrishnan\")"
+                );
+            }
+        }
+        if self.nondimensional == Some(true) {
+            if self.model == FlowModel::Euler {
+                bail!(
+                    "[IY-C142] aero.cfd.nondimensional = true needs model = \"rans\": the Euler model is solved in SI units (leave the key out or \
+                     write false)"
+                );
+            }
+            if self.scheme == Scheme::Jst {
+                bail!(
+                    "[IY-C143] aero.cfd.nondimensional = true is not available with scheme = \"jst\" (a central scheme without reconstruction \
+                     and limiter; the option puts the limiter threshold on the freestream values): leave the key out"
+                );
+            }
+        }
+        if self.tip_refinement == Some(true) {
+            if self.model == FlowModel::Euler {
+                bail!(
+                    "[IY-C144] aero.cfd.tip_refinement = true needs model = \"rans\": the Euler mesh has no prism layer and refines the fins with \
+                     fin_size (leave the key out or write false)"
+                );
+            }
+            if self.surface != SurfaceKind::Step {
+                bail!(
+                    "[IY-C145] aero.cfd.tip_refinement = true needs surface = \"step\": the fin tip faces are found among the faces of a CAD \
+                     B-rep (leave the key out or write false)"
+                );
+            }
+        }
+        if self.wake_refinement && self.model == FlowModel::Euler {
+            bail!(
+                "[IY-C146] aero.cfd.wake_refinement = true needs model = \"rans\": the Euler cases do not integrate the base, whose wake the option \
+                 refines (leave the key out or write false)"
+            );
+        }
         if self.rans_base == RansBase::Cfd && self.model != FlowModel::Rans {
             bail!("[IY-C124] aero.cfd.rans_base = \"cfd\" needs model = \"rans\" (the inviscid base pressure is not used)");
+        }
+        if self.recheck_stalls != RecheckStalls::Cold && self.model != FlowModel::Rans {
+            bail!(
+                "[IY-C150] aero.cfd.recheck_stalls = \"any\" needs model = \"rans\": the Euler cases are classified at the end of a run and \
+                 no stall is solved again (leave the key out or write \"cold\")"
+            );
+        }
+        if self.recheck_match != RecheckMatch::Table && self.model != FlowModel::Rans {
+            bail!(
+                "[IY-C151] aero.cfd.recheck_match = \"full\" needs model = \"rans\": the Euler cases are classified at the end of a run and \
+                 no stall is solved again (leave the key out or write \"table\")"
+            );
         }
         if self.roll_damping && self.model == FlowModel::Rans {
             bail!("[IY-C125] aero.cfd.roll_damping is only implemented for model = \"euler\"");
@@ -712,12 +1011,16 @@ impl CfdOptions {
         if self.ranks_per_case > 0 && self.parallel_cases > 0 && need > available {
             w.push(format!("[IY-C510] aero.cfd: ranks_per_case x parallel_cases = {need} exceeds the {available} available cores; cases will be slowed down"));
         }
-        if self.model == FlowModel::Rans && self.wall_size < RANS_FINE_WALL_SIZE {
+        if self.model == FlowModel::Rans && self.level_wall_size() < RANS_FINE_WALL_SIZE {
+            let size = if self.size_factor == 1.0 {
+                format!("{}", self.wall_size)
+            } else {
+                format!("{} x size_factor {} = {}", self.wall_size, self.size_factor, self.level_wall_size())
+            };
             w.push(format!(
-                "[IY-C511] aero.cfd: model = \"rans\" with wall_size = {} m, finer than the RANS default {RANS_DEFAULT_WALL_SIZE} m: a half-model case of the \
+                "[IY-C511] aero.cfd: model = \"rans\" with wall_size = {size} m, finer than the RANS default {RANS_DEFAULT_WALL_SIZE} m: a half-model case of the \
                  sample rocket needs about 7.5 GB at 5 mm and 19 GB at 3 mm, and more on a finer mesh; check the estimate with \
-                 `ignisyeet cfd-check <config> --mesh` (an explicit wall_size overrides the RANS default)",
-                self.wall_size
+                 `ignisyeet cfd-check <config> --mesh` (an explicit wall_size overrides the RANS default)"
             ));
         }
         if self.wall_function() {
@@ -725,6 +1028,13 @@ impl CfdOptions {
                 "[IY-C512] aero.cfd: yplus = {} selects the standard wall function (30..150), which is not verified (the RANS verification uses \
                  a resolved wall, yplus = 1); use yplus <= 5 unless you check the results yourself",
                 self.yplus
+            ));
+        }
+        if self.min_iterations >= self.iterations {
+            w.push(format!(
+                "[IY-C513] aero.cfd: min_iterations = {} is not below iterations = {}: no case is stopped early or on a stall before the \
+                 iteration limit, so every case runs to it; leave min_iterations out to use the default",
+                self.min_iterations, self.iterations
             ));
         }
         w
@@ -897,6 +1207,66 @@ mod tests {
     }
 
     #[test]
+    fn size_factor_is_not_serialised_at_one_and_is_validated() {
+        let o = CfdOptions::default();
+        assert_eq!(o.size_factor, 1.0);
+        assert!(!serde_json::to_string(&o).unwrap().contains("size_factor"));
+        // An explicit 1 is the default: the same serialised options (so the same configuration hash and cache keys).
+        let one: CfdOptions = serde_json::from_str(r#"{"size_factor":1.0}"#).unwrap();
+        assert_eq!(serde_json::to_string(&one).unwrap(), serde_json::to_string(&o).unwrap());
+        let p: CfdOptions = serde_json::from_str(r#"{"size_factor":0.794}"#).unwrap();
+        p.validate().unwrap();
+        let j = serde_json::to_string(&p).unwrap();
+        assert!(j.contains("\"size_factor\":0.794"), "{j}");
+        assert_eq!(serde_json::from_str::<CfdOptions>(&j).unwrap().size_factor, 0.794);
+        // Euler up to 5, RANS up to 3 (the growth ratio 1.2^size_factor of the prism layer stays well below 2).
+        for (v, euler, rans) in [
+            (0.2, true, true),
+            (3.0, true, true),
+            (3.1, true, false),
+            (5.0, true, false),
+            (0.19, false, false),
+            (5.1, false, false),
+            (0.0, false, false),
+            (-1.0, false, false),
+            (f64::NAN, false, false),
+            (f64::INFINITY, false, false),
+        ] {
+            for (opt, ok) in [(CfdOptions::default(), euler), (CfdOptions::rans(), rans)] {
+                let r = CfdOptions { size_factor: v, ..opt }.validate();
+                assert_eq!(r.is_ok(), ok, "{v}");
+                if let Err(e) = r {
+                    assert!(e.to_string().starts_with("[IY-C138]") && e.to_string().contains("size_factor"), "{e}");
+                }
+            }
+        }
+        let o = CfdOptions { size_factor: 0.5, wall_size: 0.004, yplus: 2.0, ..Default::default() };
+        assert_eq!((o.level_wall_size(), o.level_yplus(), o.level_length(0.01)), (0.002, 1.0, 0.005));
+    }
+
+    #[test]
+    fn size_factor_keeps_the_first_layer_in_its_yplus_regime() {
+        let rans = |yplus: f64, f: f64| CfdOptions { yplus, size_factor: f, ..CfdOptions::rans() }.validate();
+        // A resolved wall stays resolved: y+ 1 at 5 times coarser is 5, 2 at 3 times coarser is 6.
+        assert!(rans(1.0, 0.63).is_ok() && rans(1.0, 3.0).is_ok() && rans(1.0, 0.2).is_ok());
+        let e = rans(2.0, 3.0).unwrap_err().to_string();
+        assert!(e.starts_with("[IY-C139]") && e.contains("y+ = 6"), "{e}");
+        // A wall function stays in the log layer: 30 at 0.63 is 18.9, 100 at 3 is 300.
+        assert!(rans(50.0, 1.0).is_ok() && rans(50.0, 0.7).is_ok() && rans(100.0, 1.4).is_ok());
+        assert!(rans(30.0, 0.63).unwrap_err().to_string().starts_with("[IY-C139]"));
+        assert!(rans(100.0, 3.0).unwrap_err().to_string().starts_with("[IY-C139]"));
+        // Euler has no layer.
+        assert!(CfdOptions { yplus: 2.0, size_factor: 3.0, ..Default::default() }.validate().is_ok());
+    }
+
+    #[test]
+    fn rans_memory_warning_uses_the_scaled_wall_size() {
+        let w = CfdOptions { size_factor: 0.5, ..CfdOptions::rans() }.warnings_for(64);
+        assert!(w.len() == 1 && w[0].contains("wall_size = 0.005 x size_factor 0.5 = 0.0025 m"), "{w:?}");
+        assert!(CfdOptions { wall_size: 0.003, size_factor: 2.0, ..CfdOptions::rans() }.warnings_for(64).is_empty());
+    }
+
+    #[test]
     fn oversubscription_is_a_warning() {
         let o = CfdOptions::default();
         assert!(o.warnings_for(20).is_empty());
@@ -908,6 +1278,17 @@ mod tests {
         assert!(CfdOptions { wall_size: 0.004, ..CfdOptions::rans() }.warnings_for(64).is_empty());
         assert!(CfdOptions { wall_size: 0.002, ..Default::default() }.warnings_for(64).is_empty());
         o.validate().unwrap();
+    }
+
+    #[test]
+    fn a_minimum_at_or_above_the_iteration_limit_is_a_warning() {
+        // No decision can come before min_iterations: with min_iterations not below iterations every case runs to the limit.
+        let w = CfdOptions { iterations: 2000, min_iterations: 3000, ..Default::default() }.warnings_for(64);
+        assert!(w.len() == 1 && w[0].starts_with("[IY-C513] aero.cfd: min_iterations = 3000 is not below iterations = 2000"), "{w:?}");
+        assert_eq!(CfdOptions { iterations: 2000, min_iterations: 2000, ..Default::default() }.warnings_for(64).len(), 1);
+        assert!(CfdOptions { iterations: 2000, min_iterations: 1999, ..Default::default() }.warnings_for(64).is_empty());
+        // The RANS defaults (4000, 400) do not warn.
+        assert!(CfdOptions::rans().warnings_for(64).is_empty());
     }
 
     #[test]
@@ -1038,6 +1419,211 @@ mod tests {
         let e = CfdOptions { rans_base: RansBase::Cfd, ..Default::default() }.validate().unwrap_err().to_string();
         assert!(e.contains("rans_base"), "{e}");
         assert!(serde_json::from_str::<CfdOptions>(r#"{"rans_base":"wake"}"#).is_err());
+    }
+
+    #[test]
+    fn scheme_and_limiter_keys_parse_validate_and_resolve() {
+        // Parsing: the names of the file; an unset key is not written back.
+        for (text, scheme) in [("roe", Scheme::Roe), ("hllc", Scheme::Hllc), ("jst", Scheme::Jst)] {
+            assert_eq!(serde_json::from_str::<CfdOptions>(&format!(r#"{{"scheme":"{text}"}}"#)).unwrap().scheme, scheme);
+        }
+        let l: CfdOptions = serde_json::from_str(r#"{"model":"rans","limiter":"van_albada_edge"}"#).unwrap();
+        assert_eq!(l.limiter, Some(Limiter::VanAlbadaEdge));
+        assert!(serde_json::to_string(&l).unwrap().contains("\"limiter\":\"van_albada_edge\""));
+        assert_eq!(serde_json::from_str::<CfdOptions>(r#"{"limiter":"venkatakrishnan"}"#).unwrap().limiter, Some(Limiter::Venkatakrishnan));
+        assert!(!serde_json::to_string(&CfdOptions::rans()).unwrap().contains("limiter"));
+        assert!(!serde_json::to_string(&CfdOptions::default()).unwrap().contains("limiter"));
+        // An unknown value is refused by name (like an unknown scheme).
+        let e = serde_json::from_str::<CfdOptions>(r#"{"limiter":"minmod"}"#).unwrap_err().to_string();
+        assert!(e.contains("unknown variant `minmod`") && e.contains("venkatakrishnan") && e.contains("van_albada_edge"), "{e}");
+        assert!(serde_json::from_str::<CfdOptions>(r#"{"scheme":"ausm"}"#).is_err());
+        // Euler: the edge-based limiter is an error; Venkatakrishnan written out is fine.
+        let e = CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), ..Default::default() }.validate().unwrap_err().to_string();
+        assert!(e.starts_with("[IY-C140] ") && e.contains("model = \"rans\"") && e.contains("Venkatakrishnan"), "{e}");
+        let e = CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), scheme: Scheme::Hllc, ..Default::default() }.validate().unwrap_err().to_string();
+        assert!(e.starts_with("[IY-C140] "), "{e}");
+        CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..Default::default() }.validate().unwrap();
+        // RANS accepts both limiters with Roe and with HLLC.
+        for scheme in [Scheme::Roe, Scheme::Hllc] {
+            for limiter in [None, Some(Limiter::Venkatakrishnan), Some(Limiter::VanAlbadaEdge)] {
+                CfdOptions { scheme, limiter, ..CfdOptions::rans() }.validate().unwrap();
+            }
+        }
+        // JST has no reconstruction: any limiter key is an error, whatever the model and the value.
+        for model_opts in [CfdOptions::default(), CfdOptions::rans()] {
+            for limiter in [Limiter::Venkatakrishnan, Limiter::VanAlbadaEdge] {
+                let e = CfdOptions { scheme: Scheme::Jst, limiter: Some(limiter), ..model_opts.clone() }.validate().unwrap_err().to_string();
+                assert!(e.starts_with("[IY-C141] ") && e.contains("scheme = \"jst\"") && e.contains(limiter.name()), "{e}");
+            }
+            CfdOptions { scheme: Scheme::Jst, ..model_opts }.validate().unwrap();
+        }
+        // The limiter the solver gets: none for JST, Venkatakrishnan for Euler, the key (default Venkatakrishnan) for RANS.
+        let eff = |o: CfdOptions| o.effective_limiter();
+        assert_eq!(Limiter::RANS_DEFAULT, Limiter::Venkatakrishnan);
+        assert_eq!(eff(CfdOptions::default()), Some(Limiter::Venkatakrishnan));
+        assert_eq!(eff(CfdOptions { scheme: Scheme::Hllc, ..Default::default() }), Some(Limiter::Venkatakrishnan));
+        assert_eq!(eff(CfdOptions { scheme: Scheme::Jst, ..Default::default() }), None);
+        assert_eq!(eff(CfdOptions::rans()), Some(Limiter::Venkatakrishnan));
+        assert_eq!(eff(CfdOptions { scheme: Scheme::Hllc, ..CfdOptions::rans() }), Some(Limiter::Venkatakrishnan));
+        assert_eq!(eff(CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), ..CfdOptions::rans() }), Some(Limiter::VanAlbadaEdge));
+        assert_eq!(eff(CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..CfdOptions::rans() }), Some(Limiter::Venkatakrishnan));
+        assert_eq!(eff(CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() }), None);
+        // The cache stamp: only a RANS table whose limiter is not the Van Albada edge limiter of the first RANS keys carries it,
+        // whatever the default is; the unset key and a spelled-out "venkatakrishnan" are one table.
+        let stamp = |o: CfdOptions| o.table_limiter_stamp();
+        assert_eq!(Limiter::TABLE_STAMP_BASE, Limiter::VanAlbadaEdge);
+        assert_eq!(stamp(CfdOptions::rans()), Some("venkatakrishnan"));
+        assert_eq!(stamp(CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..CfdOptions::rans() }), Some("venkatakrishnan"));
+        assert_eq!(stamp(CfdOptions { limiter: Some(Limiter::VanAlbadaEdge), ..CfdOptions::rans() }), None);
+        assert_eq!(stamp(CfdOptions { scheme: Scheme::Hllc, limiter: Some(Limiter::VanAlbadaEdge), ..CfdOptions::rans() }), None);
+        assert_eq!(stamp(CfdOptions { scheme: Scheme::Hllc, ..CfdOptions::rans() }), Some("venkatakrishnan"));
+        assert_eq!(stamp(CfdOptions { scheme: Scheme::Jst, ..CfdOptions::rans() }), None);
+        assert_eq!(stamp(CfdOptions::default()), None);
+        assert_eq!(stamp(CfdOptions { limiter: Some(Limiter::Venkatakrishnan), ..Default::default() }), None);
+        assert_eq!(stamp(CfdOptions { scheme: Scheme::Hllc, ..Default::default() }), None);
+    }
+
+    #[test]
+    fn nondimensional_key_parses_validates_and_names_the_units() {
+        // Parsing: a bool, unset when absent; written when set (an unset key and `false` are different settings of RANS).
+        let parse = |t: &str| serde_json::from_str::<CfdOptions>(t).unwrap();
+        assert_eq!(parse(r#"{"model":"rans"}"#).nondimensional, None);
+        assert_eq!((CfdOptions::default().nondimensional, CfdOptions::rans().nondimensional), (None, None));
+        let on = parse(r#"{"model":"rans","nondimensional":true}"#);
+        assert_eq!(on.nondimensional, Some(true));
+        assert!(serde_json::to_string(&on).unwrap().contains("\"nondimensional\":true"));
+        let off = parse(r#"{"model":"rans","nondimensional":false}"#);
+        assert_eq!(off.nondimensional, Some(false));
+        assert!(serde_json::to_string(&off).unwrap().contains("\"nondimensional\":false"));
+        for o in [parse(r#"{"model":"rans"}"#), CfdOptions::rans(), CfdOptions::default()] {
+            assert!(!serde_json::to_string(&o).unwrap().contains("nondimensional"));
+        }
+        assert!(serde_json::from_str::<CfdOptions>(r#"{"nondimensional":"yes"}"#).is_err());
+        // RANS: allowed with either limiter and either flux; the units line follows the key, unset means non-dimensional.
+        for scheme in [Scheme::Roe, Scheme::Hllc] {
+            for limiter in [None, Some(Limiter::Venkatakrishnan), Some(Limiter::VanAlbadaEdge)] {
+                let base = CfdOptions { scheme, limiter, ..CfdOptions::rans() };
+                for (key, nd) in [(None, true), (Some(true), true), (Some(false), false)] {
+                    let o = CfdOptions { nondimensional: key, ..base.clone() };
+                    o.validate().unwrap();
+                    assert_eq!(o.is_nondimensional(), nd, "{scheme:?} {limiter:?} {key:?}");
+                    assert_eq!(o.ref_dimensionalization(), if nd { "FREESTREAM_PRESS_EQ_ONE" } else { "DIMENSIONAL" });
+                }
+            }
+        }
+        assert_eq!(CfdOptions::rans().ref_dimensionalization(), "FREESTREAM_PRESS_EQ_ONE");
+        // Euler: an explicit `true` is an error, the key unset or false is fine, and the Euler units are SI whatever reached
+        // the accessor.
+        let e = CfdOptions { nondimensional: Some(true), ..Default::default() }.validate().unwrap_err().to_string();
+        assert!(e.starts_with("[IY-C142] ") && e.contains("model = \"rans\""), "{e}");
+        CfdOptions { nondimensional: Some(false), ..Default::default() }.validate().unwrap();
+        CfdOptions::default().validate().unwrap();
+        for key in [None, Some(false), Some(true)] {
+            assert!(!CfdOptions { nondimensional: key, ..Default::default() }.is_nondimensional());
+            assert_eq!(CfdOptions { nondimensional: key, ..Default::default() }.ref_dimensionalization(), "DIMENSIONAL");
+        }
+        // JST: an explicit `true` is an error as the limiter key is (IY-C141); Euler is named first. The key unset (and false)
+        // is a valid configuration in SI units.
+        let j = CfdOptions { scheme: Scheme::Jst, nondimensional: Some(true), ..CfdOptions::rans() }.validate().unwrap_err().to_string();
+        assert!(j.starts_with("[IY-C143] ") && j.contains("scheme = \"jst\""), "{j}");
+        let ej = CfdOptions { scheme: Scheme::Jst, nondimensional: Some(true), ..Default::default() }.validate().unwrap_err().to_string();
+        assert!(ej.starts_with("[IY-C142] "), "{ej}");
+        for key in [None, Some(false)] {
+            let o = CfdOptions { scheme: Scheme::Jst, nondimensional: key, ..CfdOptions::rans() };
+            o.validate().unwrap();
+            assert!(!o.is_nondimensional());
+            assert_eq!(o.ref_dimensionalization(), "DIMENSIONAL");
+        }
+    }
+
+    #[test]
+    fn tip_refinement_key_parses_validates_and_is_written_only_when_set() {
+        let parse = |t: &str| serde_json::from_str::<CfdOptions>(t).unwrap();
+        let step = |o: CfdOptions| CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), ..o };
+        // Unset: on for RANS, off for Euler; not written.
+        let unset = parse(r#"{"model":"rans","surface":"step","step_file":"r.step"}"#);
+        assert_eq!(unset.tip_refinement, None);
+        assert!(unset.tip_refinement_enabled() && unset.refines_tip_edges());
+        assert!(!CfdOptions::default().tip_refinement_enabled() && !CfdOptions::default().refines_tip_edges());
+        assert!(!serde_json::to_string(&unset).unwrap().contains("tip_refinement"));
+        // `true` and `false` are written as set; `false` switches it off.
+        let on = parse(r#"{"model":"rans","surface":"step","step_file":"r.step","tip_refinement":true}"#);
+        let off = parse(r#"{"model":"rans","surface":"step","step_file":"r.step","tip_refinement":false}"#);
+        assert!(on.refines_tip_edges() && !off.refines_tip_edges() && !off.tip_refinement_enabled());
+        assert!(serde_json::to_string(&on).unwrap().contains("\"tip_refinement\":true"));
+        assert!(serde_json::to_string(&off).unwrap().contains("\"tip_refinement\":false"));
+        assert!(serde_json::from_str::<CfdOptions>(r#"{"tip_refinement":"yes"}"#).is_err());
+        for o in [unset, on, off] {
+            o.validate().unwrap();
+        }
+        // RANS on the rebuilt geometry: enabled (recorded as not applicable) but no mesh of the CAD B-rep to refine.
+        let cad = CfdOptions::rans();
+        assert!(cad.tip_refinement_enabled() && !cad.refines_tip_edges());
+        CfdOptions { tip_refinement: Some(false), ..CfdOptions::rans() }.validate().unwrap();
+        // Explicit `true`: an error with Euler (any surface) and with RANS off the CAD B-rep.
+        let e = step(CfdOptions { tip_refinement: Some(true), base_treatment: Some(BaseTreatment::Flat), ..Default::default() })
+            .validate()
+            .unwrap_err()
+            .to_string();
+        assert!(e.starts_with("[IY-C144] ") && e.contains("model = \"rans\""), "{e}");
+        let e = CfdOptions { tip_refinement: Some(true), ..Default::default() }.validate().unwrap_err().to_string();
+        assert!(e.starts_with("[IY-C144] "), "{e}");
+        let e = CfdOptions { tip_refinement: Some(true), ..CfdOptions::rans() }.validate().unwrap_err().to_string();
+        assert!(e.starts_with("[IY-C145] ") && e.contains("surface = \"step\""), "{e}");
+        // `false` is accepted everywhere.
+        CfdOptions { tip_refinement: Some(false), ..Default::default() }.validate().unwrap();
+        step(CfdOptions { tip_refinement: Some(false), base_treatment: Some(BaseTreatment::Flat), ..Default::default() }).validate().unwrap();
+    }
+
+    #[test]
+    fn wake_refinement_key_parses_validates_and_is_written_only_when_true() {
+        let parse = |t: &str| serde_json::from_str::<CfdOptions>(t).unwrap();
+        // Unset and `false` are one setting: off, not written (the serialised options, and with them the cache keys, of the
+        // configurations without the key are unchanged).
+        let unset = parse(r#"{"model":"rans"}"#);
+        let off = parse(r#"{"model":"rans","wake_refinement":false}"#);
+        assert!(!unset.wake_refinement && !unset.refines_wake() && !off.refines_wake());
+        assert_eq!(serde_json::to_string(&unset).unwrap(), serde_json::to_string(&off).unwrap());
+        assert!(!serde_json::to_string(&off).unwrap().contains("wake_refinement"));
+        // `true` with RANS: on and written, on both RANS surfaces.
+        let on = parse(r#"{"model":"rans","wake_refinement":true}"#);
+        assert!(on.refines_wake() && serde_json::to_string(&on).unwrap().contains("\"wake_refinement\":true"));
+        on.validate().unwrap();
+        let step = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), wake_refinement: true, ..CfdOptions::rans() };
+        step.validate().unwrap();
+        assert!(step.refines_wake());
+        assert!(serde_json::from_str::<CfdOptions>(r#"{"wake_refinement":"yes"}"#).is_err());
+        // `true` with Euler: an error; `false` is accepted.
+        let e = CfdOptions { wake_refinement: true, ..Default::default() }.validate().unwrap_err().to_string();
+        assert!(e.starts_with("[IY-C146] ") && e.contains("model = \"rans\""), "{e}");
+        CfdOptions { wake_refinement: false, ..Default::default() }.validate().unwrap();
+        assert!(!CfdOptions { wake_refinement: true, ..Default::default() }.refines_wake());
+    }
+
+    #[test]
+    fn the_recheck_keys_default_to_the_cold_stalls_and_the_table_coefficients_and_are_written_only_when_changed() {
+        let parse = |t: &str| serde_json::from_str::<CfdOptions>(t).unwrap();
+        // Unset and the spelled-out defaults are one setting, not written (the cache keys of the configurations without the keys
+        // are unchanged).
+        let unset = parse(r#"{"model":"rans"}"#);
+        let spelled = parse(r#"{"model":"rans","recheck_stalls":"cold","recheck_match":"table"}"#);
+        assert_eq!((unset.recheck_stalls, unset.recheck_match), (RecheckStalls::Cold, RecheckMatch::Table));
+        assert_eq!(serde_json::to_string(&unset).unwrap(), serde_json::to_string(&spelled).unwrap());
+        assert!(!serde_json::to_string(&spelled).unwrap().contains("recheck"));
+        // The other values are written, so that they enter the cache key of the table.
+        let other = parse(r#"{"model":"rans","recheck_stalls":"any","recheck_match":"full"}"#);
+        assert_eq!((other.recheck_stalls, other.recheck_match), (RecheckStalls::Any, RecheckMatch::Full));
+        let text = serde_json::to_string(&other).unwrap();
+        assert!(text.contains("\"recheck_stalls\":\"any\"") && text.contains("\"recheck_match\":\"full\""), "{text}");
+        other.validate().unwrap();
+        assert!(serde_json::from_str::<CfdOptions>(r#"{"recheck_stalls":"warm"}"#).is_err());
+        assert!(serde_json::from_str::<CfdOptions>(r#"{"recheck_match":"all"}"#).is_err());
+        // Euler solves no stall again: a value other than the default is an error, the defaults are accepted.
+        let e = CfdOptions { recheck_stalls: RecheckStalls::Any, ..Default::default() }.validate().unwrap_err().to_string();
+        assert!(e.starts_with("[IY-C150] aero.cfd.recheck_stalls") && e.contains("model = \"rans\""), "{e}");
+        let e = CfdOptions { recheck_match: RecheckMatch::Full, ..Default::default() }.validate().unwrap_err().to_string();
+        assert!(e.starts_with("[IY-C151] aero.cfd.recheck_match") && e.contains("model = \"rans\""), "{e}");
+        CfdOptions { recheck_stalls: RecheckStalls::Cold, recheck_match: RecheckMatch::Table, ..Default::default() }.validate().unwrap();
     }
 
     #[test]

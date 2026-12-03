@@ -151,6 +151,8 @@ fn base_sim<'a>(table: &'a AeroTable, motor: &'a Motor, b: &Body, wind: Wind, at
         aero_scale: AeroScale::default(),
         thrust_line: ThrustLine::default(),
         fin_cant_deg: 0.0,
+        aero_unc: None,
+        research: None,
     }
 }
 
@@ -160,7 +162,14 @@ fn calm() -> Wind {
 
 fn ctx(sim: &Simulation, gravity_off: bool) -> Ctx {
     let frame = Frame::new(&sim.earth, &sim.launch);
-    Ctx { frame, rail: Vec3::new(0.0, 0.0, 1.0), cd_s: Default::default(), segment: std::cell::Cell::new(sim.motor.segment_after(100.0)), gravity_off }
+    Ctx {
+        frame,
+        rail: Vec3::new(0.0, 0.0, 1.0),
+        cd_s: Default::default(),
+        segment: std::cell::Cell::new(sim.motor.segment_after(100.0)),
+        gravity_off,
+        research: Default::default(),
+    }
 }
 
 /// Integrates the free flight (RK4, step `h`) from an angle of attack `alpha0` [rad] in the x-z
@@ -431,6 +440,8 @@ fn sample_sim<'a>(table: &'a AeroTable, motor: &'a Motor, wind: f64) -> Simulati
         aero_scale: AeroScale::default(),
         thrust_line: ThrustLine::default(),
         fin_cant_deg: 0.0,
+        aero_unc: None,
+        research: None,
     }
 }
 
@@ -440,11 +451,15 @@ fn quasi_steady_switch_reproduces_the_quasi_steady_trajectory() {
     // this flight before they existed, bit patterns of apogee, landing east/north and max Mach, compared to
     // 1e-10 relative because fused multiply-add on aarch64 rounds the last bits differently), in a
     // crosswind with fin cant and a lateral CG offset, for the axisymmetric table and its general expansion.
+    // The sample fins are plates, so the table's trailing-edge term of the fin edges (base drag of the face of
+    // width `te_thickness`, measured on the last slice) differs from the one with the mean thickness only by the
+    // extractor's two measurements of the same 4 mm (5e-6 relative); the references are the flight with the
+    // trailing-edge width.
     let (table, motor) = sample_parts();
     let general = table.to_general(aero::table::angle_axis(180.0, 30.0, 2.0, 10.0), aero::table::angle_axis(90.0, 30.0, 2.0, 10.0));
     let reference = [
-        ("axisymmetric", &table, [0x4091c7aff71ab0ca_u64, 0xc07952c1ed3b6103, 0x40792466af48f2c6, 0x3fdf1a2db674188c]),
-        ("general", &general, [0x4091c73be16b2bbd, 0xc07947aea62fb0da, 0x4079207d7a2f72b9, 0x3fdf1992aafce404]),
+        ("axisymmetric", &table, [0x4091c7b00c66b635_u64, 0xc07952c234079584, 0x40792466dafcffa7, 0x3fdf1a2dbaf36e86]),
+        ("general", &general, [0x4091c73bf6b9acef, 0xc07947aeecf31233, 0x4079207da5e3e063, 0x3fdf1992af7eb0ce]),
     ];
     for (name, t, bits) in reference {
         let mut sim = sample_sim(t, &motor, 5.0);
@@ -652,3 +667,9 @@ fn damping_sums_clamped_to_zero_give_no_strip_force() {
     let (off, _) = deriv_at(&b, AeroScale { cnq: 0.0, ..AeroScale::default() }, calm(), &s);
     assert_eq!(on.vel, off.vel);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Research disturbances (they use the sample flight of this module).
+
+#[path = "flight_research_tests.rs"]
+mod research_tests;

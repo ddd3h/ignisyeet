@@ -857,6 +857,171 @@ IY-A050
 関連
     :ref:`page-reference-aero-table-format`
 
+.. _IY-A060:
+
+IY-A060
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A060]: cannot read the aero uncertainty file <path>
+
+意味
+    不確かさの表（``aero_uncertainty.csv``）を読み込めない。
+
+主な原因
+    ファイルがない、読む権限がない。``dispersion.monte_carlo.aero_uncertainty = "table"`` では、係数表と同じディレクトリか ``aero_uncertainty_file`` が指すファイルが必要である。
+
+対処
+    ファイルのパスを確かめる。表がなければ、手で書くか ``ignisyeet cfd-uncertainty`` で作る。
+
+関連
+    :ref:`sec-aero-uncertainty-file`
+
+.. _IY-A061:
+
+IY-A061
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A061]: <path>: the header `<header>` lacks the column(s) <names>; the columns are mach,cn_rel,ca_rel,xcp_abs,source
+
+意味
+    不確かさの表の見出し行に、必要な列（``mach``、``cn_rel``、``ca_rel``、``xcp_abs``、``source``）のどれかがない。列は名前で探すので、順序は問わない。
+
+主な原因
+    列名の綴りの誤り、列の書き忘れ。
+
+対処
+    見出し行に五つの列をそろえる。使わない値は ``source`` に説明を書き、数値の列には 0 を書く。
+
+関連
+    :ref:`sec-aero-uncertainty-file`
+
+.. _IY-A062:
+
+IY-A062
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A062]: <path> line <n>: <count> fields, the header has <count>: <line>
+
+    error[IY-A062]: <path> line <n>: <column> is not a number: `<text>`
+
+意味
+    不確かさの表の 1 行が、見出し行と同じ数の項目に分かれないか、数値の列が数として読めない。
+
+主な原因
+    項目の数が違う、数値の桁区切りや単位の書き込み、``source`` にカンマを含めるときの二重引用符の書き忘れ。
+
+対処
+    その行を直す。``source`` にカンマを入れるときは、全体を二重引用符で囲む（引用符は二つ重ねる）。
+
+関連
+    :ref:`sec-aero-uncertainty-file`
+
+.. _IY-A063:
+
+IY-A063
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A063]: <path> line <n>: <column> is not a finite number (<value>)
+
+意味
+    不確かさの表に、NaN または無限大の値がある。
+
+主な原因
+    計算結果の欠損をそのまま書き出した。
+
+対処
+    その値を有限の数にするか、そのマッハ数の行を削除する。値が分からないマッハ数の行を作らない。
+
+関連
+    :ref:`sec-aero-uncertainty-file`
+
+.. _IY-A064:
+
+IY-A064
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A064]: <path> line <n>: <column> = <value> is negative; a standard deviation cannot be
+
+意味
+    不確かさの表の ``cn_rel``、``ca_rel``、``xcp_abs`` のどれかが負である。標準偏差は 0 以上でなければならない。
+
+主な原因
+    符号の誤り。
+
+対処
+    絶対値を書く。不確かさを見込まないときは 0 を書く。
+
+関連
+    :ref:`sec-aero-uncertainty-file`
+
+.. _IY-A065:
+
+IY-A065
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A065]: <path> line <n>: mach = <value> does not exceed the Mach number <value> of the row before it; the rows must be sorted by Mach, each Mach number once
+
+    error[IY-A065]: <path> line <n>: mach = <value> is negative
+
+意味
+    不確かさの表のマッハ数が、前の行より大きくなっていない（同じ値の重複を含む）か、負である。
+
+主な原因
+    行の並べ違い、同じマッハ数の二重の行。
+
+対処
+    マッハ数の小さい順に並べ、各マッハ数を 1 行にする。
+
+関連
+    :ref:`sec-aero-uncertainty-file`
+
+.. _IY-A066:
+
+IY-A066
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A066]: <path> has no rows: it needs a header line and at least one Mach number
+
+意味
+    不確かさの表に、見出し行のほかにデータの行がない。
+
+主な原因
+    空のファイル、見出し行だけのファイル。
+
+対処
+    少なくとも 1 つのマッハ数の行を書く。一つの行は全マッハ数で同じ値として使われる。
+
+関連
+    :ref:`sec-aero-uncertainty-file`
+
 .. _IY-A501:
 
 IY-A501
@@ -880,3 +1045,185 @@ IY-A501
 関連
     :ref:`page-reference-aero-table-format`
 
+.. _IY-A502:
+
+IY-A502
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-A502]: <path>: the quality map of the sidecar is ignored, <reason>; the table is used without it (its quality is unknown)
+
+意味
+    空力表のサイドカー JSON にある ``quality`` が、表の格子と合わないか、読めない形式だったので無視した。係数は ``quality`` に依存しないので、表は使える。ただし品質は不明の扱いになり、収束していないノードの使用などの報告は出ない。
+
+主な原因
+    表の格子を作り直したのに ``quality`` を更新していない。手で編集した。
+
+対処
+    ``quality`` を削除するか、表を ``ignisyeet aero`` で作り直す。
+
+関連
+    :ref:`sec-aero-quality`
+
+.. _IY-A067:
+
+IY-A067
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A067]: cannot read the aero calibration file <path>
+
+意味
+    校正ファイルを読み書きできない。
+
+対処
+    ファイルのパスと権限を確認する。
+
+関連
+    :ref:`sec-aero-calibration`
+
+.. _IY-A068:
+
+IY-A068
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A068]: <path>: the header lacks required columns
+
+意味
+    校正 CSV の必須列がない。
+
+対処
+    mach, cn_factor, ca_factor, xcp_shift, source の列名を確認する。
+
+関連
+    :ref:`sec-aero-calibration`
+
+.. _IY-A069:
+
+IY-A069
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A069]: <path> line <n>: malformed calibration row
+
+意味
+    校正 CSV の行の形、または数値が不正である。
+
+対処
+    示された行の列数、引用符、数値を確認する。
+
+関連
+    :ref:`sec-aero-calibration`
+
+.. _IY-A070:
+
+IY-A070
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A070]: <path> line <n>: <column> is not a finite number
+
+意味
+    校正の値が有限でない。
+
+対処
+    示された行と列の NaN や無限大を有限の値に直す。
+
+関連
+    :ref:`sec-aero-calibration`
+
+.. _IY-A071:
+
+IY-A071
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A071]: <path> line <n>: <factor> must be in <lo>..=<hi>
+
+意味
+    校正の倍率が妥当な範囲にない。
+
+対処
+    cn_factor は 0.5〜2、ca_factor は 0.5〜3 の範囲とする。
+
+関連
+    :ref:`sec-aero-calibration`
+
+.. _IY-A072:
+
+IY-A072
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A072]: <path> line <n>: mach must increase strictly and be nonnegative
+
+意味
+    校正の Mach 数が負、重複、または降順である。
+
+対処
+    Mach 数を 0 以上で狭義単調増加にする。
+
+関連
+    :ref:`sec-aero-calibration`
+
+.. _IY-A073:
+
+IY-A073
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A073]: <path> has no rows
+
+意味
+    校正のデータ行がない。
+
+対処
+    ヘッダーと少なくとも 1 行のデータを用意する。
+
+関連
+    :ref:`sec-aero-calibration`
+
+.. _IY-A074:
+
+IY-A074
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-A074]: calibration row <n>: |xcp_shift| must be less than 0.1 * body length
+
+意味
+    圧力中心の校正の移動量が機体に対して大きすぎる。
+
+対処
+    示された行の xcp_shift の絶対値を全長の 0.1 倍未満とする。全長が不明ならゼロ以外の移動は使えない。
+
+関連
+    :ref:`sec-aero-calibration`

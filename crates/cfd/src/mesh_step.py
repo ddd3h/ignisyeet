@@ -65,6 +65,11 @@ def die(code, msg):
     raise SystemExit("[%s] mesh error: %s" % (code, msg))
 
 
+# The marker the caller reads when the half domain cannot be cut from the shape (OpenCASCADE boolean): it then meshes the full
+# domain. Set only for failures of the cut itself, not for a shape without a base.
+HALF_FAILED = "HALF_FAILED"
+
+
 def face_plane(f):
     """(planar, unit normal at the middle of the parameter range) of face `f`. A face is planar when its normals at a
     5 x 5 grid of parameters agree within 1e-6 (a plane exported as a B-spline surface counts; the type alone does not)."""
@@ -109,6 +114,35 @@ def prime_iges_reader():
     gmsh.option.setString("Geometry.OCCTargetUnit", "M")
 
 
+def rotation_axis_angle(r):
+    """Axis (unit vector) and angle [rad] of the rotation matrix `r`."""
+    ev, vec = np.linalg.eig(r)
+    ax = np.real(vec[:, np.argmin(abs(ev - 1.0))])
+    ax = ax / np.linalg.norm(ax)
+    u = np.cross(ax, [1.0, 0.0, 0.0] if abs(ax[0]) < 0.9 else [0.0, 1.0, 0.0])
+    u = u / np.linalg.norm(u)
+    return ax, math.atan2(float(np.dot(ax, np.cross(u, r @ u))), float(np.dot(u, r @ u)))
+
+
+def move_to_frame(vols, affine):
+    """Moves the volumes by the affine map `affine` (3 x 4, row by row). The extraction keeps the frame of the file (identity):
+    nothing is done then. A rotation with a translation moves the shape as a rigid body, which keeps its curves. The general
+    map (`affineTransform`) rebuilds every curve of the shape and fails on the trimmed curves that CAD systems write into IGES
+    files, so it is used only for a map that is not a rigid motion."""
+    m = np.array(affine, dtype=float).reshape(3, 4)
+    r, t = m[:, :3], m[:, 3]
+    if np.allclose(r, np.eye(3), atol=1e-12):
+        if np.any(t != 0.0):
+            occ.translate(vols, float(t[0]), float(t[1]), float(t[2]))
+        return
+    if np.allclose(r.T @ r, np.eye(3), atol=1e-9) and np.linalg.det(r) > 0.0:
+        ax, ang = rotation_axis_angle(r)
+        occ.rotate(vols, 0.0, 0.0, 0.0, float(ax[0]), float(ax[1]), float(ax[2]), ang)
+        occ.translate(vols, float(t[0]), float(t[1]), float(t[2]))
+        return
+    occ.affineTransform(vols, affine)
+
+
 def load(heal):
     """Imports the file into a fresh model; returns (volumes, notes)."""
     prime_iges_reader()
@@ -135,7 +169,7 @@ def load(heal):
     if p["unit_scale"] != 1.0:
         s = p["unit_scale"]
         occ.dilate(vols, 0, 0, 0, s, s, s)
-    occ.affineTransform(vols, p["affine"])
+    move_to_frame(vols, p["affine"])
     occ.synchronize()
     if len(vols) > 1:
         out, _ = occ.fuse(vols[:1], vols[1:])
@@ -535,26 +569,27 @@ def boundary_layer_mesh(parts):
 
     if quarter:
         die("IY-F045", "the prismatic boundary layer is not built on the quarter domain")
-    tol = 1e-4 * L
+    # The cut is the plane y = 0 itself; a thin face of the shape (the edge of a thin fin) must not come under this tolerance.
+    cut_tol = max(1e-6 * L, 1e-6)
     if half:
         box = occ.addBox(-L, 0.0, -2.0 * L, 3.0 * L, 2.0 * L, 4.0 * L)
         occ.intersect(parts, [(3, box)])
         occ.synchronize()
     vols = gmsh.model.getEntities(3)
     if half and len(vols) != 1:
-        die("IY-F021", "boolean operations produced %d volumes (expected 1); the geometry may be invalid" % len(vols))
+        die("IY-F021", "boolean operations produced %d volumes (expected 1); the geometry may be invalid; %s" % (len(vols), HALF_FAILED))
     body, cut = [], []
     for _, t in gmsh.model.getBoundary(vols, oriented=False, combined=True):
         b = gmsh.model.getBoundingBox(2, t)
-        if half and b[4] - b[1] < tol and abs(b[1]) < tol:
+        if half and b[4] - b[1] < cut_tol and abs(b[1]) < cut_tol:
             cut.append(t)
         else:
             body.append(t)
     wall, cap = classify_body_faces(body)
     print("faces: wall %d, base %d, cut %d" % (len(wall), len(cap), len(cut)))
     if not wall or not cap or (half and not cut):
-        die("IY-F022", "could not classify the boundary faces (wall %d, base %d, cut %d): the shape needs aft-facing faces at its base x = %.4f m"
-            % (len(wall), len(cap), len(cut), L))
+        die("IY-F022", "could not classify the boundary faces (wall %d, base %d, cut %d): the shape needs aft-facing faces at its base x = %.4f m%s"
+            % (len(wall), len(cap), len(cut), L, "; " + HALF_FAILED if half and (not wall or not cut) else ""))
     occ.remove(vols)
     if cut:
         occ.remove([(2, t) for t in cut])
@@ -593,7 +628,8 @@ occ.cut(domain, parts)
 occ.synchronize()
 vols = [t for d, t in gmsh.model.getEntities(3)]
 if len(vols) != 1:
-    die("IY-F021", "boolean operations produced %d volumes (expected 1); the geometry may be invalid" % len(vols))
+    die("IY-F021", "boolean operations produced %d volumes (expected 1); the geometry may be invalid%s"
+        % (len(vols), "; " + HALF_FAILED if half and not quarter else ""))
 vol = vols[0]
 tol = 1e-4 * L
 symm, symz, far, body = [], [], [], []
@@ -613,7 +649,8 @@ if quarter and not wall:
     # The cut with the edge y = z = 0 through the nose tip failed (the caller meshes the half domain instead).
     die("IY-F046", "the quarter domain cannot be cut from the shape (no wall faces left); QUARTER_FAILED")
 if not wall or not far or (half and not symm) or (quarter and not symz):
-    die("IY-F022", "could not classify the boundary faces")
+    # The cut of the half ball has left no wall or no symmetry face: the boolean failed (the full domain has no such cut).
+    die("IY-F022", "could not classify the boundary faces%s" % ("; " + HALF_FAILED if half and not quarter and (not wall or not symm) else ""))
 if not cap:
     die("IY-F047", "no base faces (aft-facing faces at the base x = %.4f m) found; the shape must end in a flat base or use base_treatment = \"fairing\"" % L)
 size_field(wall + cap)

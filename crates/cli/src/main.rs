@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke)
+mod aero_quality;
+mod aero_uncertainty;
+mod calibrate;
+mod calibration;
 mod config;
+mod gci;
 mod kml;
 mod outfile;
+#[cfg(test)]
+mod rans_defaults_tests;
 mod report;
 mod report_svg;
 #[cfg(test)]
@@ -24,10 +31,13 @@ use std::path::{Path, PathBuf};
 use ui::ui;
 use view::Sub;
 
-/// `--version` output; doubles as the Appropriate Legal Notice (GPLv3 section 7(b)).
+/// `--version` output; doubles as the Appropriate Legal Notice (GPLv3 section 7(b)). `IGNISYEET_COMMIT` is set by
+/// `build.rs`: the commit of the sources, `-dirty` when they are modified, `unknown` when it cannot be established.
 const LONG_VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION"),
-    " \u{2014} Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke).\n",
+    " (commit ",
+    env!("IGNISYEET_COMMIT"),
+    ") \u{2014} Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke).\n",
     "License GPL-3.0-or-later: <https://www.gnu.org/licenses/>.\n",
     "This is free software; there is NO WARRANTY."
 );
@@ -38,9 +48,9 @@ const LONG_VERSION: &str = concat!(
     display_name = "IgnisYeet",
     version,
     long_version = LONG_VERSION,
-    about = "IgnisYeet by 西濱大将 (NISHIHAMA Daisuke): STL-based rocket aerodynamics, 6-DoF trajectory and landing dispersion",
-    after_help = "Exit status: 0 success; 1 error (invalid configuration, missing input, failed step); 2 usage error; \
-3 the run finished and wrote its outputs but the results are incomplete or not usable (a flight did not land within sim.max_time, dispersion cases/samples failed or did not land, or the rocket is statically UNSTABLE: smallest static margin below 0 cal, or its static stability could not be evaluated; see `stable` (null when unknown), `static_margin_min_cal` and `stability_unknown` in summary.json).\n\n\
+    about = "IgnisYeet by 西濱大将 (NISHIHAMA Daisuke): a rocket simulator that estimates aerodynamics from the rocket's CAD data, flies the rocket in 6 degrees of freedom, and computes the landing dispersion",
+    after_help = "Opt-in calibration: --set aero.calibration=FILE for sim and dispersion. Fitted to a reference, not a validation; the table file stays raw.\n\nExit status: 0 success; 1 error (invalid configuration, missing input, failed step); 2 usage error; \
+3 the run finished and wrote its outputs but the results are incomplete or not usable (a flight did not land within sim.max_time, dispersion cases/samples failed or did not land, or the rocket is statically UNSTABLE: smallest static margin below 0 cal, or its static stability could not be evaluated, see `stable` (null when unknown), `static_margin_min_cal` and `stability_unknown` in summary.json; a flight looked up the aero table beyond its Mach range (above or below) or its angle-of-attack range; a flight used, at 5 % of the maximum dynamic pressure or more, table nodes that depend on CFD cases that did not converge, see `aero_quality` in summary.json; for `cfd-gci`: a quantity has neither a GCI nor, with four or more levels, a least-squares uncertainty, because a gate failed; for `cfd-uncertainty`: a Mach number has no row). The last line on stderr names the reason with its code (IY-O0nn).\n\n\
 Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke). License GPL-3.0-or-later: <https://www.gnu.org/licenses/>. This is free software; there is NO WARRANTY."
 )]
 struct Cli {
@@ -56,6 +66,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Fit Mach-dependent corrections to a reference; reports leave-one-Mach-out error, not validation.
+    Calibrate(calibrate::Args),
     /// Extract body profile and fins from the STL (writes geometry.json, profile.csv).
     Geom {
         config: PathBuf,
@@ -73,7 +85,7 @@ enum Cmd {
         #[command(flatten)]
         table: TableArg,
     },
-    /// Run one 6-DoF flight with the configured wind (writes trajectory.csv, summary.json). Exits with status 3 when the rocket did not land within sim.max_time, is statically unstable (negative static margin) or its static stability could not be evaluated.
+    /// Run one 6-DoF flight with the configured wind (writes trajectory.csv, summary.json). Exits with status 3 when the rocket did not land within sim.max_time, is statically unstable (negative static margin) or its static stability could not be evaluated, the flight looked up the aero table beyond its Mach or angle-of-attack range, or it used table nodes of CFD cases that did not converge where the aerodynamics matter.
     Sim {
         config: PathBuf,
         /// Override the descent mode.
@@ -84,7 +96,7 @@ enum Cmd {
         #[command(flatten)]
         table: TableArg,
     },
-    /// Landing dispersion: wind speed x direction grid (dispersion.csv) or Monte Carlo (dispersion_mc.csv, dispersion_summary.json). Exits with status 3 when any case or sample failed or did not land, or the nominal flight is statically unstable or its static stability could not be evaluated.
+    /// Landing dispersion: wind speed x direction grid (dispersion.csv) or Monte Carlo (dispersion_mc.csv, dispersion_summary.json). Exits with status 3 when any case or sample failed or did not land, the nominal flight or any case or sample is statically unstable or its static stability could not be evaluated, any run looked up the aero table beyond its Mach or angle-of-attack range, or any run used table nodes of CFD cases that did not converge where the aerodynamics matter.
     Dispersion {
         config: PathBuf,
         #[command(flatten)]
@@ -98,6 +110,30 @@ enum Cmd {
         /// Also export the wall surface and build the volume mesh (reports node/cell counts and quality).
         #[arg(long)]
         mesh: bool,
+    },
+    /// Grid convergence index of finished CFD runs that differ only in aero.cfd.size_factor.
+    ///
+    /// Each DIR is the output directory of one `ignisyeet aero` run (three or more levels; build them with `--set aero.cfd.size_factor=...` and `--out`). The levels are ordered by size_factor, finest first. For every quantity and every three consecutive levels the observed order, the extrapolated value and the GCI are computed with the nominal refinement ratio (size_factor) and the measured one (cell counts), but only where the gates on the levels, the problem, the similarity of the meshes, the iterative error, monotone convergence, the order and the asymptotic range hold; otherwise the quantity is reported as `not computed` with the gate that failed. The reported GCI follows the conservative rule of Oberkampf and Roy (safety factor 1.25 where the observed order is within 10 % of 2, else 3 with the order limited to 0.5 to 2); the GCI of Celik et al. (2008, safety factor 1.25) is beside it for an observed order of 0.5 to 3. A reported GCI above 100 % of the value is flagged. With four or more levels the least-squares uncertainty of Eça and Hoekstra (2014) is computed beside it over all levels, gated by the levels, the problem, the similarity and the iterative error (it takes scattered, non-monotone data into account by itself); where both are computed, take the larger. The GCI is a conditional estimate of the discretisation error, not a bound. Prints a table; --out writes it as CSV and --json as JSON. Exits with status 3 when a quantity has neither estimate.
+    CfdGci {
+        #[arg(required = true, num_args = 3.., value_name = "DIR")]
+        dirs: Vec<PathBuf>,
+        /// Write one CSV row per quantity and triplet of levels, with every gate result and number.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+        /// Write the same results as JSON, with the gates of the levels.
+        #[arg(long, value_name = "FILE")]
+        json: Option<PathBuf>,
+    },
+    /// Write the aerodynamic uncertainty table (aero_uncertainty.csv) from the --json output of `cfd-gci`.
+    ///
+    /// For every Mach number at which an uncertainty of the normal-force slope (cna), of the axial force (ca_cfd) and of the centre of pressure (xcp_alpha0, xcp) is available, one row. The uncertainty U is the one cfd-gci prefers (`preferred_uncertainty`: the larger of the GCI of the three finest levels and, with four or more levels, the least-squares uncertainty); U is read as an expanded uncertainty of about 95 % (k = 2), whichever factor of safety produced it, so the standard deviation is U / 2, with the iterative uncertainty of the finest level added in quadrature, relative for cn_rel and ca_rel and in metres for xcp_abs; where several quantities of a family are available at a Mach number, the largest. A Mach number where a family has no uncertainty (a gate failed) gets no row and nothing is made up for it: they are listed and the command exits with status 3. Rows that rest on an unresolved relative uncertainty or a poor least-squares fit get a warning. The table is used by `dispersion.monte_carlo.aero_uncertainty = "table"`; put the file beside the aero table or name it with `aero_uncertainty_file`.
+    CfdUncertainty {
+        /// The file written by `ignisyeet cfd-gci DIR DIR DIR --json FILE`.
+        #[arg(value_name = "GCI_JSON")]
+        gci: PathBuf,
+        /// Write the table to FILE (aero_uncertainty.csv).
+        #[arg(long, value_name = "FILE", required = true)]
+        out: PathBuf,
     },
     /// Write one self-contained HTML report (report.html) from the result files of an output directory. Reads files only; sections whose files are missing are left out.
     Report {
@@ -119,7 +155,7 @@ enum Cmd {
 /// Command-line changes of the configuration file.
 #[derive(clap::Args, Clone, Default)]
 struct ConfigArgs {
-    /// Change a configuration key for this run, e.g. --set wind.profile_mean_speed=15.6 or --set dispersion.mode=monte_carlo.
+    /// Change a configuration key for this run, e.g. --set aero.calibration=FILE, --set wind.profile_mean_speed=15.6 or --set dispersion.mode=monte_carlo.
     /// KEY is the dotted TOML key path, VALUE a TOML value; a bare word that is not a TOML value is taken as a string (quote it, '"..."', when it would read as a number or boolean).
     /// Repeatable; applied before the configuration is checked (unknown keys and bad values are errors as in the file) and part of the config hash.
     /// Relative paths in values are resolved from the config file's directory.
@@ -266,8 +302,9 @@ fn run() -> Result<()> {
             let cfg = load_config(&config, &ov, &table)?;
             outfile::lock_dir(&cfg.out_dir())?;
             begin(&cfg, &config, Sub::Aero);
-            aero_table_for(&cfg, force, Sub::Aero)?;
+            let t = aero_table_for(&cfg, force, Sub::Aero)?;
             print_warnings(&grid_warnings(&cfg));
+            print_warnings(&quality_map_warning(&t).into_iter().collect::<Vec<_>>());
             auto_report = Some((cfg, config));
         }
         Cmd::Sim { config, descent, ov, table } => {
@@ -296,6 +333,13 @@ fn run() -> Result<()> {
             let cfg = load_config(&config, &ConfigArgs::default(), &TableArg::default())?;
             outfile::lock_dir(&cfg.out_dir())?;
             return cfd_check(&cfg, &config, mesh);
+        }
+        Cmd::Calibrate(args) => calibrate::run(args)?,
+        Cmd::CfdGci { dirs, out, json } => {
+            incomplete = gci::run(&dirs, out.as_deref(), json.as_deref())?;
+        }
+        Cmd::CfdUncertainty { gci, out } => {
+            incomplete = aero_uncertainty::run(&gci, &out)?;
         }
         Cmd::Report { config, out, output, no_plots } => {
             let ov = ConfigArgs { set: Vec::new(), out };
@@ -459,26 +503,60 @@ fn stored_geometry_warnings(cfg: &Config) -> Vec<String> {
     json.and_then(|j| j.get("warnings").cloned()).and_then(|w| serde_json::from_value(w).ok()).unwrap_or_default()
 }
 
+/// One way the lookups left the table's range: the exit-status-3 code of the reason and the code of its companion
+/// entry in the `warnings` array.
+struct RangeFinding {
+    exit: &'static str,
+    warn: &'static str,
+    /// The text after the code.
+    body: String,
+}
+
+impl RangeFinding {
+    /// The exit-status-3 message.
+    fn reason(&self) -> String {
+        format!("{NOT_USABLE}: [{}] {}", self.exit, self.body)
+    }
+
+    /// The entry of the `warnings` array.
+    fn warning(&self) -> String {
+        format!("[{}] {} (exit status 3, {})", self.warn, self.body, self.exit)
+    }
+}
+
+fn mach_range_findings(s: &aero::table::OutOfRangeStats, mach_min: f64, mach_max: f64) -> Vec<RangeFinding> {
+    let mut parts = Vec::new();
+    if s.mach_above > 0 {
+        let need = (s.max_mach * 10.0).ceil() / 10.0;
+        parts.push(RangeFinding {
+            exit: "IY-O022",
+            warn: "IY-O547",
+            body: format!(
+                "{} of {} lookups beyond the aero table's Mach range (max Mach {} > mach_max {mach_max:.2}): coefficients are held at the edge; build the table up to at least Mach {need:.1}",
+                s.mach_above,
+                s.lookups,
+                fmt_vs(s.max_mach, mach_max, 2)
+            ),
+        });
+    }
+    if s.mach_below > 0 {
+        parts.push(RangeFinding {
+            exit: "IY-O023",
+            warn: "IY-O548",
+            body: format!(
+                "{} of {} lookups below the aero table's Mach range (first Mach {mach_min:.2}): coefficients are held at the edge; build the table down to Mach 0",
+                s.mach_below, s.lookups
+            ),
+        });
+    }
+    parts
+}
+
 /// The exit-status-3 message when aero lookups went beyond the table's Mach range (`mach_max` is the last
 /// Mach of the table, `mach_min` the first): the coefficients are held at the edge, which for a table that
 /// stops below the flight Mach number changes the drag and the stability of the whole ascent.
 fn mach_range_reason(s: &aero::table::OutOfRangeStats, mach_min: f64, mach_max: f64) -> Option<String> {
-    let mut parts = Vec::new();
-    if s.mach_above > 0 {
-        let need = (s.max_mach * 10.0).ceil() / 10.0;
-        parts.push(format!(
-            "{NOT_USABLE}: [IY-O022] {} of {} lookups beyond the aero table's Mach range (max Mach {} > mach_max {mach_max:.2}): coefficients are held at the edge; build the table up to at least Mach {need:.1}",
-            s.mach_above,
-            s.lookups,
-            fmt_vs(s.max_mach, mach_max, 2)
-        ));
-    }
-    if s.mach_below > 0 {
-        parts.push(format!(
-            "{NOT_USABLE}: [IY-O023] {} of {} lookups below the aero table's Mach range (first Mach {mach_min:.2}): coefficients are held at the edge; build the table down to Mach 0",
-            s.mach_below, s.lookups
-        ));
-    }
+    let parts: Vec<String> = mach_range_findings(s, mach_min, mach_max).iter().map(RangeFinding::reason).collect();
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
@@ -489,17 +567,32 @@ fn range_reason(s: &aero::table::OutOfRangeStats, t: &aero::AeroTable) -> Option
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
+/// The entries of the `warnings` array for the lookups that left the table's range (the companions of
+/// [`range_reason`]: `IY-O549` for the angle range, `IY-O547` / `IY-O548` for the Mach range).
+fn range_warnings(s: &aero::table::OutOfRangeStats, t: &aero::AeroTable) -> Vec<String> {
+    let (lo, hi) = (t.meta.machs.first().copied().unwrap_or(0.0), t.meta.machs.last().copied().unwrap_or(0.0));
+    angle_range_finding(s, table_alpha_max(t)).into_iter().chain(mach_range_findings(s, lo, hi)).map(|f| f.warning()).collect()
+}
+
+fn angle_range_finding(s: &aero::table::OutOfRangeStats, alpha_max: f64) -> Option<RangeFinding> {
+    (s.angle_beyond > 0).then(|| {
+        let fix = if alpha_max < 90.0 { "build the table up to 90 deg" } else { "build the table up to 180 deg (aero.alpha_max_deg)" };
+        RangeFinding {
+            exit: "IY-O024",
+            warn: "IY-O549",
+            body: format!(
+                "{} of {} lookups beyond the aero table's angle range (max |alpha| {:.1} deg > alpha_max {alpha_max:.1} deg): the descent uses extrapolated coefficients; {fix}",
+                s.angle_beyond, s.lookups, s.max_abs_alpha_deg
+            ),
+        }
+    })
+}
+
 /// The exit-status-3 message when aero lookups went beyond the table's angle range (`alpha_max` \[deg\], the
 /// last angle of the table): those coefficients are extrapolated, which can create an artificial trim at a
 /// large angle of attack and change a ballistic descent completely.
 fn angle_range_reason(s: &aero::table::OutOfRangeStats, alpha_max: f64) -> Option<String> {
-    (s.angle_beyond > 0).then(|| {
-        let fix = if alpha_max < 90.0 { "build the table up to 90 deg" } else { "build the table up to 180 deg (aero.alpha_max_deg)" };
-        format!(
-            "{NOT_USABLE}: [IY-O024] {} of {} lookups beyond the aero table's angle range (max |alpha| {:.1} deg > alpha_max {alpha_max:.1} deg): the descent uses extrapolated coefficients; {fix}",
-            s.angle_beyond, s.lookups, s.max_abs_alpha_deg
-        )
-    })
+    angle_range_finding(s, alpha_max).map(|f| f.reason())
 }
 
 /// Largest angle of attack \[deg\] of a table.
@@ -729,6 +822,85 @@ fn rail_exit_warnings_at(cfg: &Config, s: &Summary, wind_speed: Option<f64>) -> 
     w
 }
 
+/// The thrust-line check of a flight with the apogee `apogee` \[m\]: the smallest and the largest relative apogee change
+/// when the thrust line is tilted by `tilt_deg` (`sim.thrust_line_check.tilt_deg`) more, towards each of the four
+/// directions fixed on the rail (+y_b, +z_b, -y_b, -z_b at `launch.roll_deg = 0`, so pitch up, pitch down and both
+/// sides), on top of the configured misalignment. Each case is the configured flight flown ballistic to its landing
+/// without samples (the descent does not change the apogee). None when the apogee is not positive or a case fails.
+fn thrust_line_check(simu: &Simulation, apogee: f64, tilt_deg: f64) -> Option<[f64; 2]> {
+    if !(apogee.is_finite() && apogee > 0.0) {
+        return None;
+    }
+    let mut range = [f64::INFINITY, f64::NEG_INFINITY];
+    for k in 0..4 {
+        // A body azimuth phi measured from the rolled +y_b is phi + roll from the unrolled one.
+        let (sp, cp) = (90.0 * f64::from(k) - simu.launch.roll_deg).to_radians().sin_cos();
+        let mut s = simu.clone();
+        s.thrust_line = s.thrust_line.with_added_tilt(tilt_deg * cp, tilt_deg * sp);
+        let change = s.run(Descent::Ballistic, false).ok()?.summary.apogee / apogee - 1.0;
+        if !change.is_finite() {
+            return None;
+        }
+        range = [range[0].min(change), range[1].max(change)];
+    }
+    Some(range)
+}
+
+/// The thrust-line check of `sim` as configured: None when `sim.thrust_line_check.enabled = false`.
+fn configured_thrust_line_check(cfg: &Config, simu: &Simulation, apogee: f64) -> Option<[f64; 2]> {
+    let c = &cfg.sim.thrust_line_check;
+    if c.enabled {
+        thrust_line_check(simu, apogee, c.tilt_deg)
+    } else {
+        None
+    }
+}
+
+/// The warning of the thrust-line check when the largest apogee change exceeds `c.warn_percent`.
+fn thrust_line_warning(range: Option<[f64; 2]>, c: &config::ThrustLineCheckCfg) -> Option<String> {
+    let [lo, hi] = range?;
+    (100.0 * lo.abs().max(hi.abs()) > c.warn_percent).then(|| {
+        format!(
+            "[IY-O569] a thrust-line tilt of {} deg changes the apogee by {:+.1} to {:+.1} % (pitch up, pitch down and both sides), more than {} %: the flight is sensitive to the thrust line and to other disturbances near the rail exit, which the simulation does not fly; check the motor mount, raise the rail exit speed or the static margin, or spread dispersion.monte_carlo.thrust_misalignment_deg",
+            c.tilt_deg,
+            100.0 * lo,
+            100.0 * hi,
+            c.warn_percent
+        )
+    })
+}
+
+/// `thrust_line_check` of summary.json: the tilt \[deg\] and the smallest and largest relative apogee change, or null
+/// (the check is off, the apogee is not positive or a tilted flight failed).
+fn thrust_line_json(range: Option<[f64; 2]>, tilt_deg: f64) -> serde_json::Value {
+    range.map_or(serde_json::Value::Null, |[lo, hi]| serde_json::json!({ "tilt_deg": tilt_deg, "apogee_change_min": lo, "apogee_change_max": hi }))
+}
+
+/// The warning of a flight with research disturbances (`[research]`).
+fn research_warning(r: &sim::Research) -> String {
+    let (forces, moments, roll) = r.counts();
+    let n = |k: usize, one: &str, many: &str| format!("{k} {}", if k == 1 { one } else { many });
+    let mut parts = Vec::new();
+    if forces > 0 {
+        parts.push(n(forces, "force", "forces"));
+    }
+    if moments > 0 {
+        parts.push(n(moments, "moment", "moments"));
+    }
+    if roll {
+        parts.push("the roll-rate tracking".to_string());
+    }
+    let what = if parts.is_empty() { "no disturbance acts".to_string() } else { format!("{} act", parts.join(", ")) };
+    format!(
+        "[IY-O570] research mode ([research]): {what} on the flight; the results are a study of these disturbances, not a prediction of the configured rocket"
+    )
+}
+
+/// `research` of summary.json: what each research load and the roll tracking did.
+fn research_json(records: &[sim::ResearchRecord]) -> serde_json::Value {
+    serde_json::json!({ "entries": records })
+}
+
 /// Landing speed [m/s] above which a parachute descent is reported as too fast.
 const MAX_PARACHUTE_LANDING_SPEED: f64 = 15.0;
 
@@ -936,6 +1108,7 @@ fn geometry(cfg: &Config) -> Result<Geometry> {
             span: 0.0,
             sweep: 0.0,
             thickness: 0.0,
+            te_thickness: None,
             x_le_root: 0.0,
             body_radius: r_body,
             cant_deg: 0.0,
@@ -946,6 +1119,8 @@ fn geometry(cfg: &Config) -> Result<Geometry> {
         f.span = o.span.unwrap_or(f.span);
         f.sweep = o.sweep.unwrap_or(f.sweep);
         f.thickness = o.thickness.unwrap_or(f.thickness);
+        // Unset keeps the extracted trailing-edge width (an override of the other fields leaves the trailing edge alone).
+        f.te_thickness = o.te_thickness.or(f.te_thickness);
         f.x_le_root = o.x_le_root.unwrap_or(f.x_le_root);
         if f.count == 0 || f.span <= 0.0 {
             g.fins = None;
@@ -1004,10 +1179,14 @@ fn print_geometry(g: &Geometry) {
         println!("  boattail        length {:.4} m, r {:.4} -> {:.4} m", b.length, b.r_fore, b.r_aft);
     }
     match &g.fins {
-        Some(f) => println!(
-            "  fins            {} x root {:.4} tip {:.4} span {:.4} sweep {:.4} t {:.4} at x {:.4} m",
-            f.count, f.root_chord, f.tip_chord, f.span, f.sweep, f.thickness, f.x_le_root
-        ),
+        Some(f) => {
+            // The trailing-edge width is named only where it differs from the thickness (a wedge or a lens, not a plate).
+            let te = if (f.trailing_edge_thickness() - f.thickness).abs() > 5e-5 { format!(" t_te {:.4}", f.trailing_edge_thickness()) } else { String::new() };
+            println!(
+                "  fins            {} x root {:.4} tip {:.4} span {:.4} sweep {:.4} t {:.4}{te} at x {:.4} m",
+                f.count, f.root_chord, f.tip_chord, f.span, f.sweep, f.thickness, f.x_le_root
+            )
+        }
         None => println!("  fins            none detected"),
     }
 }
@@ -1048,7 +1227,7 @@ fn aero_options(cfg: &Config) -> Result<AeroOptions> {
 
 /// Version of the aerodynamic model and of the table layout. Bump it whenever a change of the code
 /// alters the coefficients computed from the same inputs, so that older cached tables are rebuilt.
-const MODEL_VERSION: u32 = 13;
+const MODEL_VERSION: u32 = 17;
 
 /// The part of the aero settings that determines the table: unused method blocks and the
 /// resource/path-only CFD fields do not change the coefficients and are left out.
@@ -1056,6 +1235,7 @@ fn aero_inputs(cfg: &Config) -> Result<serde_json::Value> {
     let mut v = serde_json::to_value(&cfg.aero)?;
     if let Some(o) = v.as_object_mut() {
         o.remove("table");
+        o.remove("calibration");
         if cfg.aero.method != config::AeroMethod::Panel {
             o.remove("panel");
         }
@@ -1065,12 +1245,65 @@ fn aero_inputs(cfg: &Config) -> Result<serde_json::Value> {
             for k in ["prefix", "su2", "mpi", "ranks_per_case", "parallel_cases", "timeout_minutes", "workdir"] {
                 c.remove(k);
             }
+            // RANS runs of several Mach numbers mesh each Mach number alone: only their tables differ from older ones.
+            if let Some(layout) = cfd::mesh::table_stamp(&cfg.aero.cfd) {
+                c.insert("rans_mesh_layout".into(), layout.into());
+            }
+            // The limiter of the RANS second-order stage enters as the stamp of a limiter other than the Van Albada edge limiter of
+            // the first RANS cache keys (the key itself is not hashed): the limiter in effect decides, so an unset key and a
+            // spelled-out default are the same table, and so are Euler tables whatever the key says.
+            c.remove("limiter");
+            if let Some(limiter) = cfg.aero.cfd.table_limiter_stamp() {
+                c.insert("rans_limiter".into(), limiter.into());
+            }
+            // The non-dimensional formulation of a RANS table is a field of its own, written when the formulation in effect is
+            // non-dimensional (the key unset, with Roe or HLLC, or `true`); SI units add nothing. The key itself is not hashed.
+            c.remove("nondimensional");
+            if cfg.aero.cfd.is_nondimensional() {
+                c.insert("rans_nondimensional".into(), true.into());
+            }
+            // The fin-tip edge refinement of the RANS meshes of the CAD B-rep: a field when it is on (unset or `true`); `false`,
+            // Euler and the other surfaces add nothing and keep their keys.
+            c.remove("tip_refinement");
+            if cfg.aero.cfd.refines_tip_edges() {
+                c.insert("rans_tip_refinement".into(), true.into());
+            }
+            // The near-wake box of the RANS meshes: a field when it is on (`true` with RANS); `false` (the default) adds nothing.
+            c.remove("wake_refinement");
+            if cfg.aero.cfd.refines_wake() {
+                c.insert("rans_wake_refinement".into(), true.into());
+            }
         }
     }
     Ok(v)
 }
 
+/// The configuration builds its aerodynamic table with CFD and takes the base drag from the CFD base force (`rans_base =
+/// "cfd"`), and reads no external table: the label of a table that has no record of its base ([`aero_quality::base_finding`]).
+fn configured_cfd_base(cfg: &Config) -> bool {
+    cfg.aero.table.is_none() && cfg.aero.method == config::AeroMethod::Cfd && cfg.aero.cfd.base_from_cfd()
+}
+
 fn source_hash(cfg: &Config) -> Result<String> {
+    source_hash_of(cfg, false)
+}
+
+/// The cache key without `aero.cfd.size_factor`: equal for the levels of a grid study, which differ in nothing else
+/// (`cfd-gci` compares it). Stored in `cfd_report.json`.
+fn family_hash(cfg: &Config) -> Result<String> {
+    source_hash_of(cfg, true)
+}
+
+/// The bytes of the extracted geometry that enter the cache key: its JSON with the numbers rounded to
+/// [`cfd::case::HASH_DIGITS`] significant digits. The geometry comes out of floating-point sums and trigonometry whose last
+/// digit depends on the machine (the maths library, the instruction set).
+fn geometry_key_bytes<T: Serialize>(geometry: &T) -> Result<Vec<u8>> {
+    let mut v = serde_json::to_value(geometry)?;
+    cfd::case::round_floats(&mut v, cfd::case::HASH_DIGITS);
+    Ok(serde_json::to_vec(&v)?)
+}
+
+fn source_hash_of(cfg: &Config, without_size_factor: bool) -> Result<String> {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     let stl = cfg.resolve(cfg.rocket.geometry_file());
     let bytes = if cfg.rocket.cad.is_some() {
@@ -1080,8 +1313,10 @@ fn source_hash(cfg: &Config) -> Result<String> {
     };
     fnv1a(&mut h, &bytes);
     // The extracted geometry (after scale, nose direction, fin override and cant) enters as well, so a change
-    // of the extraction code invalidates cached tables without a MODEL_VERSION bump.
-    fnv1a(&mut h, &serde_json::to_vec(&geometry(cfg)?)?);
+    // of the extraction code invalidates cached tables without a MODEL_VERSION bump. Its numbers are rounded first
+    // ([`geometry_key_bytes`]): the last digits of a float differ between machines, and a table built on one must be
+    // reusable on another.
+    fnv1a(&mut h, &geometry_key_bytes(&geometry(cfg)?)?);
     if cfg.aero.method == config::AeroMethod::Cfd && cfg.aero.cfd.surface == cfd::SurfaceKind::Step {
         // The CAD file is the CFD wall.
         let f = cfg.cfd_options().step_file;
@@ -1101,13 +1336,19 @@ fn source_hash(cfg: &Config) -> Result<String> {
         version: &'a str,
         model_version: u32,
     }
+    let mut aero = aero_inputs(cfg)?;
+    if without_size_factor {
+        if let Some(c) = aero.get_mut("cfd").and_then(|c| c.as_object_mut()) {
+            c.remove("size_factor");
+        }
+    }
     let inputs = Inputs {
         scale: cfg.rocket.stl_scale,
         cad_unit: cfg.rocket.cad.is_some().then_some(cfg.rocket.cad_unit),
         nose: &cfg.rocket.nose_direction,
         fins: &cfg.rocket.fin_override,
         cant_deg: cfg.rocket.cant_deg(),
-        aero: aero_inputs(cfg)?,
+        aero,
         atmosphere: &cfg.atmosphere,
         opt: aero_options(cfg)?,
         version: env!("CARGO_PKG_VERSION"),
@@ -1133,6 +1374,14 @@ fn run_hash(cfg: &Config, kind: RunKind) -> String {
     if let Some(o) = v.as_object_mut() {
         o.remove("output");
         o.remove("resources");
+        // The limiter key is replaced by the stamp of the limiter in effect below, as in the cache key of the table.
+        // The same holds for the formulation of the RANS cases.
+        if let Some(c) = o.get_mut("aero").and_then(|a| a.get_mut("cfd")).and_then(|c| c.as_object_mut()) {
+            c.remove("limiter");
+            c.remove("nondimensional");
+            c.remove("tip_refinement");
+            c.remove("wake_refinement");
+        }
         match kind {
             RunKind::Flight => {
                 o.remove("dispersion");
@@ -1152,11 +1401,31 @@ fn run_hash(cfg: &Config, kind: RunKind) -> String {
     fnv1a(&mut h, v.to_string().as_bytes());
     fnv1a(&mut h, env!("CARGO_PKG_VERSION").as_bytes());
     fnv1a(&mut h, &MODEL_VERSION.to_le_bytes());
+    // The tables of RANS runs of several Mach numbers come from one mesh per Mach number (see `aero_inputs`).
+    if let Some(layout) = cfd::mesh::table_stamp(&cfg.aero.cfd).filter(|_| cfg.aero.method == config::AeroMethod::Cfd) {
+        fnv1a(&mut h, &layout.to_le_bytes());
+    }
+    if let Some(limiter) = cfg.aero.cfd.table_limiter_stamp().filter(|_| cfg.aero.method == config::AeroMethod::Cfd) {
+        fnv1a(&mut h, limiter.as_bytes());
+    }
+    if cfg.aero.cfd.is_nondimensional() && cfg.aero.method == config::AeroMethod::Cfd {
+        fnv1a(&mut h, b"rans_nondimensional");
+    }
+    if cfg.aero.cfd.refines_tip_edges() && cfg.aero.method == config::AeroMethod::Cfd {
+        fnv1a(&mut h, b"rans_tip_refinement");
+    }
+    if cfg.aero.cfd.refines_wake() && cfg.aero.method == config::AeroMethod::Cfd {
+        fnv1a(&mut h, b"rans_wake_refinement");
+    }
     let mut files = vec![cfg.resolve(cfg.rocket.geometry_file()), cfg.resolve(&cfg.motor.eng)];
     if cfg.aero.method == config::AeroMethod::Cfd && cfg.aero.cfd.surface == cfd::SurfaceKind::Step {
         files.push(cfg.cfd_options().step_file);
     }
+    files.extend(cfg.aero.calibration.as_deref().map(|p| cfg.resolve(p)));
     files.extend(cfg.wind.profile.as_deref().map(|p| cfg.resolve(p)));
+    if kind == RunKind::MonteCarlo && cfg.dispersion.monte_carlo.aero_uncertainty == sim::AeroUncertaintyMode::Table {
+        files.push(aero_uncertainty::path(cfg));
+    }
     if let Some(t) = cfg.aero.table.as_deref().map(|p| cfg.resolve(p)) {
         // The JSON sidecar (reference area and diameter, length, extrapolation, ...) belongs to the table.
         files.push(t.with_extension("json"));
@@ -1278,6 +1547,13 @@ fn aero_table_for(cfg: &Config, force: bool, sub: Sub) -> Result<AeroTable> {
     }
     // Lookups made while building the table (panel, CFD, the drag file) are not flight lookups.
     t.reset_out_of_range_stats();
+    if sub == Sub::Aero {
+        if let Some(path) = &cfg.aero.calibration {
+            println!("calibration: {} (not applied to the table file)", path.display());
+        }
+    } else {
+        calibration::apply(cfg, &mut t)?;
+    }
     Ok(t)
 }
 
@@ -1353,7 +1629,10 @@ fn aero_table_inner(cfg: &Config, force: bool, sub: Sub) -> Result<AeroTable> {
     pb.set_message("Mach rows of the analytic table");
     let table = AeroTable::build_with_progress(&model, hash, cfg.aero.extrapolation, &|done, _| pb.set_position(done as u64));
     pb.finish_and_clear();
+    let mut table = table;
+    aero_quality::stamp(&mut table, "barrowman");
     table.save(&path)?;
+    remove_stale_cfd_drag(cfg);
 
     outfile::write_with(&out_path(cfg, "aero_drag.csv")?, |f| {
         writeln!(f, "mach,reynolds,friction,nose,base,fins,boattail,extra,cd_off,cd_on,cna,xcp")?;
@@ -1390,7 +1669,16 @@ fn aero_table_inner(cfg: &Config, force: bool, sub: Sub) -> Result<AeroTable> {
 }
 
 /// Files of the aero step that are copied with a reused table (the ones that exist).
-const AERO_SIDE_FILES: [&str; 6] = ["geometry.json", "profile.csv", "aero_drag.csv", "panel_cp.csv", "cfd_report.json", "cfd_cases.csv"];
+const AERO_SIDE_FILES: [&str; 8] =
+    ["geometry.json", "profile.csv", "aero_drag.csv", "aero_drag_cfd.csv", "panel_cp.csv", "cfd_report.json", "cfd_cases.csv", aero::uncertainty::FILE_NAME];
+
+/// Removes the `aero_drag_cfd.csv` of an earlier CFD table from an output directory that now gets a table of another method.
+fn remove_stale_cfd_drag(cfg: &Config) {
+    let _ = std::fs::remove_file(cfg.out_dir().join(CFD_DRAG_FILE));
+}
+
+/// The split of the axial force of a CFD table into the CFD part and the empirical increments.
+const CFD_DRAG_FILE: &str = "aero_drag_cfd.csv";
 
 /// `--aero-table SRC`: loads the table at SRC (a file or a directory with aero_table.csv), checks that
 /// its cache key is `hash` and copies it with its sidecar and the aero side files to `dest`'s directory.
@@ -1470,26 +1758,90 @@ fn cfd_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std::t
     let built =
         cfd::build_table_with_progress(&g, &opt, &aero_options(cfg)?, &out_dir, hash, cfg.aero.extrapolation, &cfd_budget(cfg), raw.as_deref(), &progress);
     pb.finish_and_clear();
-    let (mut table, report) = built?;
+    let (mut table, mut report) = match built {
+        Ok(built) => built,
+        Err(e) => {
+            // The cases were solved but the table cannot be built (every case at an edge Mach number failed): the run leaves the
+            // record of its cases all the same (`cfd_cases.csv` was written by the run), then ends with the error.
+            if let Some(failure) = e.downcast_ref::<cfd::TableFailure>() {
+                record_failed_table(cfg, failure, &out_dir)?;
+            }
+            return Err(e);
+        }
+    };
+    report.family_hash = family_hash(cfg).ok();
     fill_lag_terms(cfg, &g, &mut table)?;
+    aero_quality::stamp(&mut table, "cfd");
     table.save(path)?;
     outfile::write(&out_path(cfg, "cfd_report.json")?, serde_json::to_string_pretty(&report)?)?;
+    write_cfd_drag(cfg, &report)?;
     ui().record(&out_dir.join("cfd_cases.csv"));
     if u.plain() {
-        println!(
-            "Aero table: CFD, {} cases ({} failed, {} unconverged), {} cells, {:.1?} -> {}",
-            report.cases,
-            report.failed.len(),
-            report.unconverged.len(),
-            report.mesh_cells,
-            start.elapsed(),
-            path.display()
-        );
+        println!("{}", cfd_table_line(&report, start.elapsed(), path));
     }
-    u.done_line("CFD", &format!("{} cases, {} failed, {} cells", report.cases, report.failed.len(), report.mesh_cells), start.elapsed());
+    u.done_line(
+        "CFD",
+        &format!("{} cases, {} failed, {} unconverged, {} cells", report.cases, report.failed.len(), report.unconverged.len(), report.mesh_cells),
+        start.elapsed(),
+    );
+    u.info_line("CFD convergence", &report.convergence.counts.line());
     print_warnings(&cfd::stalled_warning(&report.stalled_cases).into_iter().collect::<Vec<_>>());
+    print_warnings(&cfd::convergence::not_converged_warning(&report.convergence).into_iter().collect::<Vec<_>>());
+    // IY-F530: the count of the cases that ran past their stop decision (the first of its lines in the report)
+    print_warnings(&report.warnings.iter().find(|w| w.starts_with("[IY-F530]")).cloned().into_iter().collect::<Vec<_>>());
+    // RANS: the label of the base drag and the CFD base force against the model base; IY-F548 for the CFD base.
+    if let Some(b) = &report.base_crosscheck {
+        u.info_line("Base drag", &cfd::base_check::summary(b));
+        print_warnings(&report.warnings.iter().filter(|w| w.starts_with("[IY-F548]")).cloned().collect::<Vec<_>>());
+    }
     show_table(&table, Some(start.elapsed()), sub);
     Ok(table)
+}
+
+/// The summary line of a CFD table in plain output. The failed cases are those with no result; the unconverged ones are the cases
+/// with a result whose status is not converged (`unconverged` of the report, [`cfd::unconverged_result`]). The status is the one
+/// a case gives the nodes that depend on it ([`cfd::quality::case_status`]: for a RANS case the worse of the classification and
+/// the RANS verdict, for an Euler case the classification), which `aero_quality` and exit status 3 of `sim` and `dispersion`
+/// read. Both counts take every case of the run, the roll cases of `roll_damping` included, although no node of the table
+/// depends on those (they set the roll damping only). The `CFD convergence` line that follows it counts the classification alone.
+fn cfd_table_line(report: &cfd::CfdReport, elapsed: std::time::Duration, path: &Path) -> String {
+    format!(
+        "Aero table: CFD, {} cases ({} failed, {} unconverged), {} cells, {:.1?} -> {}",
+        report.cases,
+        report.failed.len(),
+        report.unconverged.len(),
+        report.mesh_cells,
+        elapsed,
+        path.display()
+    )
+}
+
+/// The record of a CFD run whose table could not be built: `cfd_report.json` from the report the library returned in its error,
+/// with the family hash (`cfd_cases.csv` was written by the run itself), and the convergence line and warnings the run would have
+/// ended with.
+fn record_failed_table(cfg: &Config, failure: &cfd::TableFailure, out_dir: &Path) -> Result<()> {
+    let mut report = (*failure.report).clone();
+    report.family_hash = family_hash(cfg).ok();
+    outfile::write(&out_path(cfg, "cfd_report.json")?, serde_json::to_string_pretty(&report)?)?;
+    ui().record(&out_dir.join("cfd_cases.csv"));
+    ui().info_line("CFD convergence", &report.convergence.counts.line());
+    print_warnings(&cfd::stalled_warning(&report.stalled_cases).into_iter().collect::<Vec<_>>());
+    print_warnings(&cfd::convergence::not_converged_warning(&report.convergence).into_iter().collect::<Vec<_>>());
+    print_warnings(&report.warnings.iter().find(|w| w.starts_with("[IY-F530]")).cloned().into_iter().collect::<Vec<_>>());
+    Ok(())
+}
+
+/// Writes `aero_drag_cfd.csv`: for every row the CFD axial coefficient and each empirical increment that makes the table's
+/// `ca_off` and `ca_on` (see `cfd::forces::AxialTerms`).
+fn write_cfd_drag(cfg: &Config, report: &cfd::CfdReport) -> Result<()> {
+    let path = out_path(cfg, CFD_DRAG_FILE)?;
+    outfile::write_with(&path, |f| {
+        writeln!(f, "{}", cfd::forces::AxialRow::CSV_HEADER)?;
+        for r in &report.axial {
+            writeln!(f, "{}", r.csv_line())?;
+        }
+        Ok(())
+    })
 }
 
 /// `cfd-check --mesh`: the resolved parallelism and the memory estimate against the budget.
@@ -1515,6 +1867,23 @@ fn cfd_case_count(cfg: &Config, opt: &cfd::CfdOptions) -> usize {
         Ok(g) => cfd::case::case_list(&cfd::resolve_options(&g, opt)).len(),
         Err(_) => cfd::case::case_list(opt).len(),
     }
+}
+
+/// `cfd-check --mesh`: the refinement level and the cell count and size by distance from the wall (one line per band, with
+/// the medians in millimetres).
+fn cfd_size_bands_text(s: &cfd::mesh::MeshStats) -> String {
+    let mut out = format!("  size_factor {}", s.size_factor);
+    if s.size_bands.is_empty() {
+        return out + "\n";
+    }
+    out += ", cell length (volume^(1/3)) by distance from the wall:\n";
+    let mm = |v: Option<f64>| v.map_or("      -".to_string(), |v| format!("{:7.3}", v * 1e3));
+    out += "    band            from [mm]   to [mm]      cells  median [mm]  p90 [mm]\n";
+    for b in &s.size_bands {
+        let to = b.to_m.map_or("   -".to_string(), |v| format!("{:7.2}", v * 1e3));
+        out += &format!("    {:<14}{:9.2}  {:>8}  {:9}  {:>11}  {:>8}\n", b.name, b.from_m * 1e3, to, b.cells, mm(b.median_m), mm(b.p90_m));
+    }
+    out
 }
 
 /// `cfd-check`: report the CFD tools and their versions; with `mesh`, also build the volume mesh.
@@ -1577,6 +1946,11 @@ fn cfd_check(cfg: &Config, config_path: &Path, mesh: bool) -> Result<()> {
             s.wall_triangles,
             t.elapsed()
         );
+        if let Some(shown) = m.mach {
+            for line in cfd::rans_mesh_notes(&cfd::rans_first_heights(&g, &opt, &aero_options(cfg)?), shown) {
+                println!("{line}");
+            }
+        }
         println!("  cell types: {:?}", s.by_type);
         if s.bl_layers > 0 {
             println!(
@@ -1588,6 +1962,28 @@ fn cfd_check(cfg: &Config, config_path: &Path, mesh: bool) -> Result<()> {
             );
         }
         println!("  quality (SICN, 1 = ideal): min {:.3}, mean {:.3}, {} cells below 0.05", s.quality_sicn_min, s.quality_sicn_mean, s.cells_bad);
+        if s.bl_layers > 0 {
+            println!("  size jump at the layer top: 99 % within {:.1}, largest {:.1}", s.bl_top_ratio_p99, s.bl_top_ratio_max);
+        }
+        if let Some(q) = &s.quality_counts {
+            println!("  tetrahedra below SICN 0.05 / 0.01: {} / {} of {}", q.sicn_below_0_05, q.sicn_below_0_01, q.tets);
+            if q.bl_top_faces > 0 {
+                println!(
+                    "  layer top: {} faces, size jump 99.9 % within {:.1}, {} faces above 10, {} above 100",
+                    q.bl_top_faces, q.bl_top_ratio_p99_9, q.bl_top_faces_above_10, q.bl_top_faces_above_100
+                );
+            }
+        }
+        if let Some(t) = &s.tip_refinement {
+            println!("  {}", t.summary());
+        }
+        if let Some(w) = &s.wake_refinement {
+            println!("  {}", w.summary());
+        }
+        for w in cfd::mesh::quality_warnings(s) {
+            println!("  {}", ui::warning_line(&w));
+        }
+        print!("{}", cfd_size_bands_text(s));
         if let Some(info) = &m.stl {
             println!("STL geometry fidelity (base treatment: {}):", info.base_treatment);
             println!("{}", info.fidelity.summary());
@@ -1641,7 +2037,9 @@ fn panel_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std:
     pb.finish_and_clear();
     let (mut table, report) = built?;
     fill_lag_terms(cfg, &g, &mut table)?;
+    aero_quality::stamp(&mut table, "panel");
     table.save(path)?;
+    remove_stale_cfd_drag(cfg);
     outfile::write_via_path(&out_path(cfg, "panel_cp.csv")?, |tmp| panel::write_surface_cp(tmp, &report))?;
     outfile::write_with(&out_path(cfg, "aero_drag.csv")?, |f| {
         writeln!(f, "mach,cd_off,cd_on,cna,xcp")?;
@@ -1669,11 +2067,18 @@ fn panel_table(cfg: &Config, g: Geometry, hash: String, path: &Path, start: std:
     Ok(table)
 }
 
+/// The warning when the quality map of the table's sidecar was not usable and was ignored.
+fn quality_map_warning(t: &AeroTable) -> Option<String> {
+    t.quality_problem().map(|p| format!("[IY-A502] {p}; the table is used without it (its quality is unknown)"))
+}
+
 struct Prepared {
     table: AeroTable,
     motor: Motor,
     motor_aft_x: f64,
     geometry_warnings: Vec<String>,
+    /// The research disturbances of `[research]` (None: none or `enabled = false`).
+    research: Option<sim::Research>,
 }
 
 fn prepare(cfg: &Config) -> Result<Prepared> {
@@ -1687,7 +2092,12 @@ fn prepare(cfg: &Config) -> Result<Prepared> {
     if cfg.aero.method == config::AeroMethod::Table {
         geometry_warnings.extend(table.sanity_warnings());
     }
-    Ok(Prepared { table, motor, motor_aft_x, geometry_warnings })
+    geometry_warnings.extend(quality_map_warning(&table));
+    let research = match &cfg.research {
+        Some(r) => r.build(motor.burn_time())?,
+        None => None,
+    };
+    Ok(Prepared { table, motor, motor_aft_x, geometry_warnings, research })
 }
 
 fn simulation<'a>(cfg: &Config, p: &'a Prepared) -> Result<Simulation<'a>> {
@@ -1717,6 +2127,8 @@ fn simulation<'a>(cfg: &Config, p: &'a Prepared) -> Result<Simulation<'a>> {
         aero_scale: if cfg.sim.quasi_steady { sim::AeroScale::quasi_steady() } else { sim::AeroScale::default() },
         thrust_line: cfg.motor.thrust_line(),
         fin_cant_deg: r.cant_deg(),
+        aero_unc: None,
+        research: p.research.as_ref(),
     })
 }
 
@@ -1855,13 +2267,28 @@ fn run_sim(cfg: &Config, descent: Option<Descent>) -> Result<Option<String>> {
     let s = &r.summary;
     let landed = s.landed();
     let range = p.table.out_of_range_stats();
+    let quality = p.table.quality_stats();
+    let thrust_line = configured_thrust_line_check(cfg, &simu, s.apogee);
     let mut warnings = p.geometry_warnings.clone();
     warnings.extend(size_warnings(cfg, p.table.meta.length, p.table.meta.ref_diameter));
     warnings.extend(grid_warnings(cfg));
     warnings.extend(flight_warnings(cfg, s));
-    let angle = range_reason(&range, &p.table);
+    warnings.extend(thrust_line_warning(thrust_line, &cfg.sim.thrust_line_check));
+    warnings.extend(p.research.as_ref().map(research_warning));
+    warnings.extend(range_warnings(&range, &p.table));
+    warnings.extend(calibration::warnings(&p.table));
+    let found = aero_quality::findings(&quality, &p.table);
+    warnings.extend(found.warnings);
+    warnings.extend(aero_quality::base_finding(&p.table, configured_cfd_base(cfg)));
+    let angle = range_reason(&range, &p.table).or(found.not_usable);
     let mut json = summary_json(cfg, s, &warnings)?;
+    calibration::record(cfg, &p.table, &mut json);
     json["aero_table_range"] = aero_range_json(&range);
+    json["aero_quality"] = aero_quality::json(&quality, &p.table, &method_name(cfg));
+    json["thrust_line_check"] = thrust_line_json(thrust_line, cfg.sim.thrust_line_check.tilt_deg);
+    if p.research.is_some() {
+        json["research"] = research_json(&r.research);
+    }
     if simu.wind.model == sim::WindModel::Profile {
         json["wind_at_ref_height"] = ref_height_wind_json(&simu.wind);
     }
@@ -1919,6 +2346,11 @@ fn run_sim(cfg: &Config, descent: Option<Descent>) -> Result<Option<String>> {
         }
         Ok(unstable.or_else(|| Some(format!("[IY-O027] the flight did not land within sim.max_time = {} s", cfg.sim.max_time))))
     }
+}
+
+/// `aero.method` as written in the configuration.
+fn method_name(cfg: &Config) -> String {
+    format!("{:?}", cfg.aero.method).to_lowercase()
 }
 
 /// The free-flight minimum static margin for the plain summary; it has none when the airspeed never
@@ -2120,6 +2552,7 @@ fn reference_wind_speed(cfg: &Config) -> f64 {
 /// Also returns the summary of the nominal ballistic flight (None when it failed).
 fn nominal_warnings(cfg: &Config, p: &Prepared, base: &Simulation) -> (Vec<String>, Option<Summary>) {
     let mut w = p.geometry_warnings.clone();
+    w.extend(p.research.as_ref().map(research_warning));
     w.extend(size_warnings(cfg, p.table.meta.length, p.table.meta.ref_diameter));
     w.extend(grid_warnings(cfg));
     let ref_speed = reference_wind_speed(cfg);
@@ -2127,6 +2560,7 @@ fn nominal_warnings(cfg: &Config, p: &Prepared, base: &Simulation) -> (Vec<Strin
     match base.run(Descent::Ballistic, false) {
         Ok(r) => {
             w.extend(flight_warnings_at(cfg, &r.summary, Some(ref_speed)));
+            w.extend(dispersion_thrust_line_warning(cfg, base, &r.summary));
             nominal = Some(r.summary);
         }
         Err(e) => w.push(format!("[IY-O529] the nominal flight could not be simulated ({e:#}): stability and wind-model checks were skipped")),
@@ -2138,6 +2572,64 @@ fn nominal_warnings(cfg: &Config, p: &Prepared, base: &Simulation) -> (Vec<Strin
         }
     }
     (w, nominal)
+}
+
+/// Rail exit speed [m/s] of the nominal flight below which `dispersion` takes the flight as sensitive to the disturbances
+/// near the rail exit (IY-O571), whatever the thrust-line check gives.
+const DISPERSION_SLOW_RAIL_EXIT_SPEED: f64 = 25.0;
+
+/// IY-O571: a dispersion study of a flight that is sensitive to the disturbances near the rail exit, when the study leaves
+/// the thrust-line error out: the wind grid always (it flies the nominal rocket), the Monte Carlo when it draws no thrust
+/// misalignment. The flight `nominal` (the nominal ballistic flight of `base`) is sensitive when the thrust-line check of
+/// `sim` crosses its threshold or its rail exit speed is below [`DISPERSION_SLOW_RAIL_EXIT_SPEED`]. None when the check is
+/// switched off (`sim.thrust_line_check.enabled = false`) or neither holds.
+fn dispersion_thrust_line_warning(cfg: &Config, base: &Simulation, nominal: &Summary) -> Option<String> {
+    let c = &cfg.sim.thrust_line_check;
+    let mc = cfg.dispersion.mode == sim::DispersionMode::MonteCarlo;
+    if !c.enabled || (mc && cfg.dispersion.monte_carlo.thrust_misalignment_deg > 0.0) {
+        return None;
+    }
+    dispersion_thrust_line_message(cfg, configured_thrust_line_check(cfg, base, nominal.apogee), nominal.rail_exit_speed)
+}
+
+/// The text of IY-O571 for the thrust-line check `range` (None when it failed) and the rail exit speed `rail_exit_speed`
+/// [m/s] of the nominal flight; None when neither makes the flight sensitive. The caller has checked that the check is on
+/// and that the study leaves the thrust-line error out.
+fn dispersion_thrust_line_message(cfg: &Config, range: Option<[f64; 2]>, rail_exit_speed: f64) -> Option<String> {
+    let c = &cfg.sim.thrust_line_check;
+    let mut reasons = Vec::new();
+    if let Some([lo, hi]) = range {
+        if 100.0 * lo.abs().max(hi.abs()) > c.warn_percent {
+            reasons.push(format!(
+                "a thrust-line tilt of {} deg changes the nominal apogee by {:+.1} to {:+.1} %, more than {} %",
+                c.tilt_deg,
+                100.0 * lo,
+                100.0 * hi,
+                c.warn_percent
+            ));
+        }
+    }
+    let v = rail_exit_speed;
+    if v.is_finite() && v > 0.0 && v < DISPERSION_SLOW_RAIL_EXIT_SPEED {
+        reasons.push(format!(
+            "the nominal rail exit speed {} m/s is below {DISPERSION_SLOW_RAIL_EXIT_SPEED:.0} m/s",
+            fmt_vs(v, DISPERSION_SLOW_RAIL_EXIT_SPEED, 1)
+        ));
+    }
+    if reasons.is_empty() {
+        return None;
+    }
+    let mc = cfg.dispersion.mode == sim::DispersionMode::MonteCarlo;
+    let study = if mc {
+        "dispersion.monte_carlo.thrust_misalignment_deg = 0, so the Monte Carlo leaves out the thrust-line error"
+    } else {
+        "the wind grid flies the nominal rocket and leaves out the thrust-line error"
+    };
+    let fix = if mc { "draw a thrust misalignment" } else { "use dispersion.mode = \"monte_carlo\" with a thrust misalignment" };
+    Some(format!(
+        "[IY-O571] {}, but {study} and the disturbances near the rail exit: the landing dispersion comes out too narrow; {fix} (dispersion.monte_carlo.thrust_misalignment_deg, of the order of 1 deg for a slow rail exit)",
+        reasons.join(", and ")
+    ))
 }
 
 /// `stable`, `static_margin_min_cal` and `stability_unknown` of the nominal flight for the dispersion JSON files
@@ -2311,11 +2803,16 @@ fn remove_stale_dispersion_outputs(cfg: &Config) {
 
 fn run_dispersion(cfg: &Config) -> Result<Option<String>> {
     let u = ui();
+    // Before the table is built: a missing or invalid uncertainty table is reported at once. A table taken from another
+    // output directory (`--aero-table`) brings its uncertainty table with it, so that file is looked for once it is in place.
+    let early = if cfg.aero_table_source.is_none() { aero_uncertainty::load(cfg)? } else { None };
     let p = prepare(cfg)?;
+    let unc = if cfg.aero_table_source.is_some() { aero_uncertainty::load(cfg)? } else { early };
     let base = simulation(cfg, &p)?;
     let (mut warnings, nominal) = nominal_warnings(cfg, &p, &base);
     if cfg.dispersion.mode == sim::DispersionMode::MonteCarlo {
-        return run_monte_carlo(cfg, &p, &base, warnings, nominal.as_ref());
+        let base = Simulation { aero_unc: unc.as_ref().map(|l| sim::MachUncertainty { sigma: &l.table, draw: sim::AeroDraw::default() }), ..base };
+        return run_monte_carlo(cfg, &p, &base, warnings, nominal.as_ref(), unc.as_ref());
     }
     let start = std::time::Instant::now();
     let total = sim::dispersion::wind_grid_runs(&cfg.dispersion, cfg.recovery.enabled);
@@ -2370,12 +2867,20 @@ fn run_dispersion(cfg: &Config) -> Result<Option<String>> {
         p.table.reset_out_of_range_stats();
         sim::dispersion::replay_wind_grid_ok(&base, &cases, &errors);
     }
-    let angle = range_reason(&p.table.out_of_range_stats(), &p.table);
+    let range = p.table.out_of_range_stats();
+    let quality = p.table.quality_stats();
+    warnings.extend(range_warnings(&range, &p.table));
+    warnings.extend(calibration::warnings(&p.table));
+    let found = aero_quality::findings(&quality, &p.table);
+    warnings.extend(found.warnings);
+    warnings.extend(aero_quality::base_finding(&p.table, configured_cfd_base(cfg)));
+    let angle = range_reason(&range, &p.table).or(found.not_usable);
     let instab = instability(cases.iter().zip(&results).zip(&errors).map(|((c, s), e)| (c.descent, e.is_none().then_some(s))));
     warnings.extend(instability_warnings(&instab, "wind-grid cases"));
     let path = out_path(cfg, "dispersion.csv")?;
     write_wind_grid_csv(&path, &results, &errors)?;
-    let mut meta = serde_json::json!({ "config_hash": run_hash(cfg, RunKind::WindGrid), "flight_config_hash": run_hash(cfg, RunKind::Flight), "cases": results.len(), "failed": failed, "errored": errored, "warnings": stored_warnings(cfg, &warnings), "aero_table_range": aero_range_json(&p.table.out_of_range_stats()) });
+    let mut meta = serde_json::json!({ "config_hash": run_hash(cfg, RunKind::WindGrid), "flight_config_hash": run_hash(cfg, RunKind::Flight), "cases": results.len(), "failed": failed, "errored": errored, "warnings": stored_warnings(cfg, &warnings), "aero_table_range": aero_range_json(&range), "aero_quality": aero_quality::json(&quality, &p.table, &method_name(cfg)), "aero_uncertainty": aero_uncertainty::json_wind_grid() });
+    calibration::record(cfg, &p.table, &mut meta);
     meta.as_object_mut().unwrap().extend(stability_json(nominal.as_ref()).as_object().unwrap().clone());
     meta.as_object_mut().unwrap().extend(instability_json(&instab).as_object().unwrap().clone());
     meta.as_object_mut().unwrap().extend(wind_json(&base.wind));
@@ -2506,7 +3011,14 @@ fn descent_name(d: Descent) -> &'static str {
     }
 }
 
-fn run_monte_carlo(cfg: &Config, p: &Prepared, base: &Simulation, mut warnings: Vec<String>, nominal: Option<&Summary>) -> Result<Option<String>> {
+fn run_monte_carlo(
+    cfg: &Config,
+    p: &Prepared,
+    base: &Simulation,
+    mut warnings: Vec<String>,
+    nominal: Option<&Summary>,
+    unc: Option<&aero_uncertainty::Loaded>,
+) -> Result<Option<String>> {
     let u = ui();
     let start = std::time::Instant::now();
     let mc = &cfg.dispersion.monte_carlo;
@@ -2533,6 +3045,10 @@ fn run_monte_carlo(cfg: &Config, p: &Prepared, base: &Simulation, mut warnings: 
     }
     warnings.extend(wind_scale_warning(cfg, "Monte Carlo sample", r.rows.iter().filter_map(|row| row.result.as_ref().ok())));
     warnings.extend(aero_sigma_warnings(cfg, &p.table));
+    warnings.extend(calibration::scalar_warning(cfg, &p.table));
+    if let Some(l) = unc {
+        warnings.extend(aero_uncertainty::warnings(cfg, l, p.table.meta.length));
+    }
     warnings.extend(profile_top_warning(
         cfg,
         "Monte Carlo samples",
@@ -2556,7 +3072,13 @@ fn run_monte_carlo(cfg: &Config, p: &Prepared, base: &Simulation, mut warnings: 
         warnings.push(format!("[IY-O538] {:?}: only {} landed samples: the statistics are rough", d.descent, d.landing.n));
     }
     let range = p.table.out_of_range_stats();
-    let angle = range_reason(&range, &p.table);
+    let quality = p.table.quality_stats();
+    warnings.extend(range_warnings(&range, &p.table));
+    warnings.extend(calibration::warnings(&p.table));
+    let found = aero_quality::findings(&quality, &p.table);
+    warnings.extend(found.warnings);
+    warnings.extend(aero_quality::base_finding(&p.table, configured_cfd_base(cfg)));
+    let angle = range_reason(&range, &p.table).or(found.not_usable);
     let path = out_path(cfg, "dispersion_mc.csv")?;
     write_monte_carlo_csv(&path, &r.rows)?;
     let spath = out_path(cfg, "dispersion_summary.json")?;
@@ -2565,12 +3087,18 @@ fn run_monte_carlo(cfg: &Config, p: &Prepared, base: &Simulation, mut warnings: 
     // Lets the plots check that this run belongs to the same flight configuration as summary.json.
     json["flight_config_hash"] = run_hash(cfg, RunKind::Flight).into();
     json["warnings"] = stored_warnings(cfg, &warnings);
+    calibration::record(cfg, &p.table, &mut json);
     json["aero_table_range"] = aero_range_json(&range);
+    json["aero_quality"] = aero_quality::json(&quality, &p.table, &method_name(cfg));
+    json["aero_uncertainty"] = aero_uncertainty::json(cfg, unc, &p.table.meta.source_hash);
     json.as_object_mut().unwrap().extend(stability_json(nominal).as_object().unwrap().clone());
     json.as_object_mut().unwrap().extend(instability_json(&instab).as_object().unwrap().clone());
     json.as_object_mut().unwrap().extend(wind_json(&base.wind));
     outfile::write(&spath, serde_json::to_string_pretty(&json)?)?;
     u.done_line("Monte Carlo", &format!("{} samples x {} descent modes", r.summary.samples, r.summary.descents.len()), start.elapsed());
+    if let (Some(l), true) = (unc, u.mode != ui::Mode::Quiet) {
+        println!("  Aero uncertainty: table {} ({} Mach rows, hash {})", l.path.display(), l.table.rows().len(), l.table.hash_hex());
+    }
     if u.plain() {
         println!(
             "Monte Carlo: {} samples x {} descent modes in {:.2?} -> {}, {}",
@@ -2652,11 +3180,14 @@ fn write_monte_carlo_csv(path: &Path, rows: &[sim::dispersion::McRow]) -> Result
 }
 
 fn write_monte_carlo_csv_to(f: &mut impl Write, rows: &[sim::dispersion::McRow]) -> Result<()> {
+    // The standard normals of the uncertainty table come after the columns of every other study.
+    let table_mode = rows.iter().any(|r| r.perturbation.aero_unc.is_some());
     writeln!(
         f,
         "sample,descent,status,thrust_scale,burn_time_scale,dry_mass,cg,cn_scale,ca_scale,elevation_deg,azimuth_deg,roll_deg,wind_speed_delta,wind_direction_deg_delta,parachute_cd_s_scale,\
 wind_speed,wind_direction_deg,landing_east,landing_north,landing_lat,landing_lon,landing_distance,landing_time,landing_speed,apogee,apogee_time,max_mach,rail_exit_speed,min_stability_cal,\
-thrust_misalignment_y_deg,thrust_misalignment_z_deg,thrust_offset_y,thrust_offset_z,fin_cant_deg,cg_lateral_y,cg_lateral_z,cl_scale,clp_scale,lag_scale,magnus_scale,cmq_scale,stable,broadside_time"
+thrust_misalignment_y_deg,thrust_misalignment_z_deg,thrust_offset_y,thrust_offset_z,fin_cant_deg,cg_lateral_y,cg_lateral_z,cl_scale,clp_scale,lag_scale,magnus_scale,cmq_scale,stable,broadside_time{}",
+        if table_mode { ",aero_cn_z,aero_ca_z,aero_xcp_z" } else { "" }
     )?;
     for row in rows {
         let p = &row.perturbation;
@@ -2702,7 +3233,7 @@ thrust_misalignment_y_deg,thrust_misalignment_z_deg,thrust_offset_y,thrust_offse
         }
         writeln!(
             f,
-            ",{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            ",{},{},{},{},{},{},{},{},{},{},{},{},{},{}{}",
             p.misalignment_y_deg,
             p.misalignment_z_deg,
             p.offset_y,
@@ -2716,7 +3247,8 @@ thrust_misalignment_y_deg,thrust_misalignment_z_deg,thrust_offset_y,thrust_offse
             p.magnus_scale,
             p.cmq_scale,
             row.result.as_ref().ok().and_then(stable_flag).map_or(String::new(), |b| b.to_string()),
-            broadside_field(row.result.as_ref().ok())
+            broadside_field(row.result.as_ref().ok()),
+            if table_mode { p.aero_unc.map_or(",,,".to_string(), |d| format!(",{},{},{}", d.cn, d.ca, d.xcp)) } else { String::new() }
         )?;
     }
     f.flush()?;
@@ -3192,6 +3724,9 @@ mod tests {
     fn cache_key_ignores_unused_blocks_and_cfd_resources_but_not_the_model() {
         let text = include_str!("../../../examples/sample.toml");
         let base = source_hash(&load_sample(text)).unwrap();
+        // The flight-only sections do not touch the table: research disturbances and the thrust-line check.
+        assert_eq!(base, source_hash(&load_sample(&format!("{text}\n{RESEARCH}"))).unwrap());
+        assert_eq!(base, source_hash(&load_sample(&format!("{text}\n[sim.thrust_line_check]\nenabled = false\ntilt_deg = 2.0\n"))).unwrap());
         // Panel settings are not used by the Barrowman method.
         assert_eq!(base, source_hash(&load_sample(&text.replace("body_axial = 80", "body_axial = 90"))).unwrap());
         // A [aero.cfd] block is unused unless method = "cfd".
@@ -3213,9 +3748,425 @@ mod tests {
             assert_eq!(plain, source_hash(&load_sample(&cfd_text(resource))).unwrap(), "{resource}");
         }
         assert_ne!(plain, source_hash(&load_sample(&cfd_text("iterations = 77"))).unwrap());
+        // The mesh refinement level changes the table; its default does not change the key of an existing configuration.
+        assert_eq!(plain, source_hash(&load_sample(&cfd_text("size_factor = 1.0"))).unwrap());
+        let fine = source_hash(&load_sample(&cfd_text("size_factor = 0.794"))).unwrap();
+        assert_ne!(plain, fine);
+        assert_ne!(fine, source_hash(&load_sample(&cfd_text("size_factor = 0.63"))).unwrap());
         assert_ne!(base, plain);
         // The aero settings of the Barrowman method still matter.
         assert_ne!(base, source_hash(&load_sample(&text.replace("mach_step = 0.02", "mach_step = 0.04"))).unwrap());
+    }
+
+    #[test]
+    fn a_cfd_run_whose_table_cannot_be_built_still_writes_its_report_with_the_failed_cases_and_the_family_hash() {
+        let tmp = TempDir::new("failed_table");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let text = include_str!("../../../examples/sample.toml")
+            .replace("dir = \"out\"", &format!("dir = \"{}\"", tmp.join("out").display()))
+            .replace("method = \"barrowman\"", "method = \"cfd\"");
+        let cfg = load_sample(&format!("{text}\n[aero.cfd]\nmodel = \"euler\"\nmachs = [0.5, 2.0]\nalphas_deg = [0, 4]\n"));
+        let out_dir = cfg.out_dir();
+        // The report the library returns in the error of a table that cannot be built: two failed cases of the edge Mach number.
+        let report = cfd::CfdReport {
+            cases: 4,
+            failed: vec![(0.5, 0.0), (0.5, 4.0)],
+            failed_cases: vec!["m0.500_a00.00".into(), "m0.500_a04.00".into()],
+            table_kind: "axisymmetric".into(),
+            warnings: vec!["[IY-F530] 1 of 4 cases ran past their stop decision".into()],
+            ..Default::default()
+        };
+        let failure = cfd::TableFailure { message: "[IY-F004] all CFD cases at the lowest Mach number (0.5) failed".into(), report: Box::new(report) };
+        record_failed_table(&cfg, &failure, &out_dir).unwrap();
+        let written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(out_dir.join("cfd_report.json")).unwrap()).unwrap();
+        assert_eq!(written["failed_cases"], serde_json::json!(["m0.500_a00.00", "m0.500_a04.00"]));
+        assert_eq!(written["family_hash"].as_str().unwrap(), family_hash(&cfg).unwrap());
+        assert_eq!((written["cases"].as_u64(), written["table_kind"].as_str()), (Some(4), Some("axisymmetric")));
+        assert!(written["warnings"][0].as_str().unwrap().starts_with("[IY-F530]"));
+        // no table is written by this function
+        assert!(!out_dir.join("aero_table.csv").exists());
+    }
+
+    #[test]
+    fn the_unconverged_count_of_the_cfd_summary_line_is_that_of_the_nodes_of_the_table() {
+        use cfd::convergence::{Classification, ConvergenceSummary, Status};
+        let line = |report: &cfd::CfdReport| cfd_table_line(report, std::time::Duration::from_secs(5), Path::new("out/aero_table.csv"));
+        // A case of Mach 2.35 with the classification `class` and, when it has a result, the acceptance flags of `done.json`
+        // (converged, limit_cycle, stalled) and a RANS verdict when `rans`; without a result it failed with a history classified
+        // `class`.
+        let case = |alpha: f64, class: Status, flags: Option<(bool, bool, bool)>, rans: bool| {
+            let class = Classification { status: class, ..Default::default() };
+            let result = flags.map(|(converged, limit_cycle, stalled)| {
+                let mut r: cfd::case::CaseResult = serde_json::from_value(serde_json::json!({
+                    "input_hash": "h", "mach": 2.35, "alpha_deg": alpha, "coeffs": {"cn": 0.1, "ca": 0.3, "mom": 0.1}, "iterations": 500,
+                    "converged": converged, "limit_cycle": limit_cycle, "stalled": stalled, "residual_first": -1.0, "residual_last": -8.0,
+                    "wall_seconds": 1.0
+                }))
+                .unwrap();
+                r.convergence = class.clone();
+                r.reference_peak = rans.then_some(cfd::case::ResidualPeak { rho: -1.0, nu: -4.0 });
+                r
+            });
+            let assessment = if result.is_none() { class } else { Classification::default() };
+            cfd::runner::CaseOutcome { spec: cfd::case::CaseSpec::new(2.35, alpha), result, error: None, cached: false, warm: false, assessment }
+        };
+        let report = |cases: &[cfd::runner::CaseOutcome]| {
+            let failed: Vec<&cfd::runner::CaseOutcome> = cases.iter().filter(|c| c.result.is_none()).collect();
+            let unconverged: Vec<&cfd::runner::CaseOutcome> = cases.iter().filter(|c| cfd::unconverged_result(c)).collect();
+            cfd::CfdReport {
+                cases: cases.len(),
+                failed: failed.iter().map(|c| (c.spec.mach, c.spec.alpha_deg)).collect(),
+                failed_cases: failed.iter().map(|c| c.spec.dir_name()).collect(),
+                unconverged: unconverged.iter().map(|c| (c.spec.mach, c.spec.alpha_deg)).collect(),
+                unconverged_cases: unconverged.iter().map(|c| c.spec.dir_name()).collect(),
+                convergence: ConvergenceSummary::from_cases(cases.iter().map(|c| (c.spec.dir_name(), c.convergence()))),
+                mesh_cells: 209_052,
+                ..Default::default()
+            }
+        };
+        // Classified converged and converged by the runner: converged; an Euler case that stopped practically converged (status
+        // `accepted`) with a history classified converged: converged as well.
+        let r = report(&[
+            case(0.0, Status::Converged, Some((true, false, false)), true),
+            case(4.0, Status::Converged, Some((true, false, false)), true),
+            case(2.0, Status::Converged, Some((false, false, false)), false),
+        ]);
+        assert!(line(&r).starts_with("Aero table: CFD, 3 cases (0 failed, 0 unconverged), 209052 cells"), "{}", line(&r));
+        // Classified converged, but a RANS verdict that is not: a case kept without meeting the acceptance rule (`not_converged`)
+        // and one accepted with a stalled residual. Both are unconverged for the nodes, and so for the line; the `CFD convergence`
+        // line counts the classification alone. A kept Euler case classified `unfinished` is unconverged, one classified
+        // `converged` is not. A failed case is failed, not unconverged as well, whatever its history was classified.
+        let cases = [
+            case(0.0, Status::Converged, Some((true, false, false)), true),
+            case(1.0, Status::Converged, Some((false, false, false)), false),
+            case(2.0, Status::Converged, Some((false, false, false)), true),
+            case(4.0, Status::Converged, Some((false, true, true)), true),
+            case(6.0, Status::Unfinished, Some((false, false, false)), false),
+            case(8.0, Status::Stalled, None, true),
+        ];
+        let r = report(&cases);
+        assert!(line(&r).starts_with("Aero table: CFD, 6 cases (1 failed, 3 unconverged),"), "{}", line(&r));
+        assert_eq!(r.unconverged_cases, ["m2.350_a02.00", "m2.350_a04.00", "m2.350_a06.00"]);
+        assert_eq!(r.convergence.counts.line(), "4 converged, 1 unfinished, 1 stalled, 0 limit_cycle, 0 diverged, 0 unknown");
+        // The counts of the table record take the same status: 2 converged, 4 not converged (the 3 of the line and the failed case,
+        // by the history it left), 1 of them failed.
+        let c = cfd::quality::run_case_counts(&cases);
+        assert_eq!((c.converged, c.unfinished, c.stalled, c.failed, c.unconverged()), (2, 2, 2, 1, 4));
+    }
+
+    #[test]
+    fn family_hash_is_the_cache_key_without_the_refinement_level() {
+        let text = include_str!("../../../examples/sample.toml");
+        let cfd_text = |extra: &str| {
+            format!("{text}\n[aero.cfd]\nmodel = \"euler\"\nmachs = [0.5, 2.0]\nalphas_deg = [0, 4]\n{extra}")
+                .replace("method = \"barrowman\"", "method = \"cfd\"")
+        };
+        let fam = |extra: &str| family_hash(&load_sample(&cfd_text(extra))).unwrap();
+        // the levels of a grid study share it, and a level 1 configuration keeps its cache key
+        assert_eq!(fam(""), fam("size_factor = 0.794"));
+        assert_eq!(fam("size_factor = 0.63"), fam("size_factor = 0.794"));
+        assert_eq!(fam(""), source_hash(&load_sample(&cfd_text(""))).unwrap());
+        assert_ne!(fam("size_factor = 0.794"), source_hash(&load_sample(&cfd_text("size_factor = 0.794"))).unwrap());
+        // anything else that changes the table changes it
+        assert_ne!(fam(""), fam("iterations = 77"));
+        assert_ne!(fam("size_factor = 0.794"), fam("size_factor = 0.794\nwall_size = 0.01"));
+        assert_ne!(fam(""), family_hash(&load_sample(&text.replace("mach_step = 0.02", "mach_step = 0.04"))).unwrap());
+    }
+
+    #[test]
+    fn only_the_tables_of_rans_runs_of_several_mach_numbers_get_a_new_cache_key() {
+        let text = include_str!("../../../examples/sample.toml");
+        let cfd_cfg = |method: &str, model: &str, machs: &str| {
+            let t = text.replace("method = \"barrowman\"", &format!("method = \"{method}\""));
+            load_sample(&format!("{t}\n[aero.cfd]\nmodel = \"{model}\"\nmachs = {machs}\nalphas_deg = [0, 4]\n"))
+        };
+        let stamp = |c: &Config| aero_inputs(c).unwrap().get("cfd").and_then(|c| c.get("rans_mesh_layout")).cloned();
+        // The layout of the RANS meshes is in the inputs of a CFD table of several Mach numbers and nowhere else.
+        assert_eq!(stamp(&cfd_cfg("cfd", "rans", "[1.8, 2.4]")), Some(cfd::mesh::RANS_MESH_LAYOUT.into()));
+        for (method, model, machs) in [("cfd", "rans", "[1.8]"), ("cfd", "euler", "[1.8, 2.4]"), ("cfd", "euler", "[1.8]"), ("barrowman", "rans", "[1.8, 2.4]")]
+        {
+            assert_eq!(stamp(&cfd_cfg(method, model, machs)), None, "{method} {model} {machs}");
+        }
+        // Barrowman and panel tables keep their keys, whatever the unused [aero.cfd] block says.
+        let barrowman = |m: &str| cfd_cfg("barrowman", m, "[1.8, 2.4]");
+        assert_eq!(source_hash(&barrowman("rans")).unwrap(), source_hash(&barrowman("euler")).unwrap());
+    }
+
+    #[test]
+    fn the_rans_limiter_is_in_the_cache_key_of_rans_tables_and_nowhere_else() {
+        let text = include_str!("../../../examples/sample.toml");
+        let cfd_cfg = |method: &str, model: &str, machs: &str, extra: &str| {
+            let t = text.replace("method = \"barrowman\"", &format!("method = \"{method}\""));
+            load_sample(&format!("{t}\n[aero.cfd]\nmodel = \"{model}\"\nmachs = {machs}\nalphas_deg = [0, 4]\n{extra}\n"))
+        };
+        let both = |c: &Config| (source_hash(c).unwrap(), run_hash(c, RunKind::Flight));
+        let inputs = |c: &Config| aero_inputs(c).unwrap().get("cfd").cloned().unwrap();
+        for machs in ["[1.8, 2.4]", "[1.8]"] {
+            // RANS: the limiter in effect decides the key, the key `limiter` itself is not hashed.
+            let unset = cfd_cfg("cfd", "rans", machs, "");
+            let venkat = cfd_cfg("cfd", "rans", machs, "limiter = \"venkatakrishnan\"");
+            let edge = cfd_cfg("cfd", "rans", machs, "limiter = \"van_albada_edge\"");
+            for c in [&unset, &venkat, &edge] {
+                assert!(inputs(c).get("limiter").is_none(), "{machs}");
+            }
+            // The default limiter is the Venkatakrishnan limiter: unset and spelled out are one table, which carries the stamp.
+            assert_eq!(inputs(&unset).get("rans_limiter"), Some(&serde_json::json!("venkatakrishnan")), "{machs}");
+            assert_eq!(inputs(&unset), inputs(&venkat), "{machs}");
+            assert_eq!(both(&unset), both(&venkat), "{machs}");
+            // The Van Albada edge limiter, written out, is another table. It is the baseline of the stamp and adds nothing, so its
+            // inputs are those of the formulation alone.
+            assert!(inputs(&edge).get("rans_limiter").is_none(), "{machs}");
+            let mut without = inputs(&unset);
+            without.as_object_mut().unwrap().remove("rans_limiter");
+            assert_eq!(without, inputs(&edge), "{machs}");
+            assert_ne!(source_hash(&unset).unwrap(), source_hash(&edge).unwrap(), "{machs}");
+            assert_ne!(run_hash(&unset, RunKind::Flight), run_hash(&edge, RunKind::Flight), "{machs}");
+            // HLLC is another table (the scheme is in the options); its limiter follows the same rule.
+            let hllc = cfd_cfg("cfd", "rans", machs, "scheme = \"hllc\"");
+            let hllc_venkat = cfd_cfg("cfd", "rans", machs, "scheme = \"hllc\"\nlimiter = \"venkatakrishnan\"");
+            let hllc_edge = cfd_cfg("cfd", "rans", machs, "scheme = \"hllc\"\nlimiter = \"van_albada_edge\"");
+            assert_eq!(inputs(&hllc).get("rans_limiter"), Some(&serde_json::json!("venkatakrishnan")));
+            assert_eq!(both(&hllc), both(&hllc_venkat), "{machs}");
+            assert!(inputs(&hllc_edge).get("rans_limiter").is_none());
+            assert_ne!(source_hash(&hllc).unwrap(), source_hash(&hllc_edge).unwrap());
+            assert_ne!(source_hash(&hllc).unwrap(), source_hash(&unset).unwrap());
+            // JST has no limiter: nothing is added, and the keys left out are a valid configuration.
+            let jst = cfd_cfg("cfd", "rans", machs, "scheme = \"jst\"");
+            assert!(inputs(&jst).get("rans_limiter").is_none() && inputs(&jst).get("rans_nondimensional").is_none());
+            // Euler: an unset key, "venkatakrishnan" and either scheme add nothing, and the hashes do not see the key.
+            let euler = cfd_cfg("cfd", "euler", machs, "");
+            let euler_venkat = cfd_cfg("cfd", "euler", machs, "limiter = \"venkatakrishnan\"");
+            assert!(inputs(&euler).get("rans_limiter").is_none() && inputs(&euler).get("limiter").is_none());
+            assert_eq!(both(&euler), both(&euler_venkat), "{machs}");
+            assert!(inputs(&cfd_cfg("cfd", "euler", machs, "scheme = \"hllc\"")).get("rans_limiter").is_none());
+            // The Euler table and the RANS tables are different tables anyway.
+            assert_ne!(source_hash(&euler).unwrap(), source_hash(&unset).unwrap());
+        }
+        // Barrowman and panel tables do not see the CFD block at all, whatever it says about the limiter.
+        let plain = cfd_cfg("barrowman", "rans", "[1.8, 2.4]", "");
+        let keyed = cfd_cfg("barrowman", "rans", "[1.8, 2.4]", "limiter = \"van_albada_edge\"");
+        assert_eq!(both(&plain), both(&keyed));
+        assert!(aero_inputs(&plain).unwrap().get("cfd").is_none());
+        let plain = cfd_cfg("panel", "euler", "[1.8]", "");
+        let keyed = cfd_cfg("panel", "euler", "[1.8]", "limiter = \"venkatakrishnan\"");
+        assert_eq!(both(&plain), both(&keyed));
+        assert!(aero_inputs(&plain).unwrap().get("cfd").is_none());
+    }
+
+    #[test]
+    fn the_non_dimensional_formulation_is_in_the_cache_key_of_rans_tables_and_nowhere_else() {
+        let text = include_str!("../../../examples/sample.toml");
+        let cfd_text = |method: &str, model: &str, machs: &str, extra: &str| {
+            let t = text.replace("method = \"barrowman\"", &format!("method = \"{method}\""));
+            format!("{t}\n[aero.cfd]\nmodel = \"{model}\"\nmachs = {machs}\nalphas_deg = [0, 4]\n{extra}\n")
+        };
+        let cfd_cfg = |method: &str, model: &str, machs: &str, extra: &str| load_sample(&cfd_text(method, model, machs, extra));
+        let both = |c: &Config| (source_hash(c).unwrap(), family_hash(c).unwrap(), run_hash(c, RunKind::Flight));
+        let inputs = |c: &Config| aero_inputs(c).unwrap().get("cfd").cloned().unwrap();
+        let stamp = |c: &Config| inputs(c).get("rans_nondimensional").cloned();
+        for machs in ["[1.8, 2.4]", "[1.8]"] {
+            let unset = cfd_cfg("cfd", "rans", machs, "");
+            let on = cfd_cfg("cfd", "rans", machs, "nondimensional = true");
+            let off = cfd_cfg("cfd", "rans", machs, "nondimensional = false");
+            // The RANS default is the non-dimensional formulation: an unset key and `true` are one key and add one field; the
+            // raw key is never hashed.
+            assert_eq!(both(&unset), both(&on), "{machs}");
+            assert_eq!(inputs(&unset), inputs(&on), "{machs}");
+            for c in [&unset, &on, &off] {
+                assert!(inputs(c).get("nondimensional").is_none(), "{machs}");
+            }
+            assert_eq!(stamp(&unset), Some(serde_json::json!(true)), "{machs}");
+            assert_eq!(stamp(&on), Some(serde_json::json!(true)), "{machs}");
+            // `false` (SI units) adds nothing and changes every key.
+            assert_eq!(stamp(&off), None, "{machs}");
+            let mut without = inputs(&unset);
+            without.as_object_mut().unwrap().remove("rans_nondimensional");
+            assert_eq!(without, inputs(&off), "{machs}");
+            let (u, f) = (both(&unset), both(&off));
+            assert!(u.0 != f.0 && u.1 != f.1 && u.2 != f.2, "{machs}");
+            // It is independent of the discretisation keys: its own table in each combination.
+            for extra in ["scheme = \"hllc\"", "limiter = \"venkatakrishnan\"", "limiter = \"van_albada_edge\""] {
+                let (a, b) = (cfd_cfg("cfd", "rans", machs, extra), cfd_cfg("cfd", "rans", machs, &format!("{extra}\nnondimensional = false")));
+                assert_ne!(both(&a).0, both(&b).0, "{machs} {extra}");
+                assert_eq!(stamp(&a), Some(serde_json::json!(true)));
+                assert_eq!(stamp(&b), None);
+                let explicit_on = cfd_cfg("cfd", "rans", machs, &format!("{extra}\nnondimensional = true"));
+                assert_eq!(explicit_on.aero.cfd.nondimensional, Some(true));
+                assert_eq!(both(&a), both(&explicit_on), "{machs} {extra}");
+            }
+        }
+        // JST: the key left out is a valid configuration in SI units, and the key `false` is the same table. An explicit `true` is
+        // an error (IY-C143), as for Euler (IY-C142).
+        let jst = cfd_cfg("cfd", "rans", "[1.8, 2.4]", "scheme = \"jst\"");
+        assert!(!jst.aero.cfd.is_nondimensional() && stamp(&jst).is_none());
+        assert_eq!(both(&jst), both(&cfd_cfg("cfd", "rans", "[1.8, 2.4]", "scheme = \"jst\"\nnondimensional = false")));
+        let load_err = |t: String| {
+            Config::from_value(toml::from_str(&t).unwrap(), Some(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples")))
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(load_err(cfd_text("cfd", "rans", "[1.8, 2.4]", "scheme = \"jst\"\nnondimensional = true")).contains("[IY-C143]"));
+        assert!(load_err(cfd_text("cfd", "euler", "[1.8, 2.4]", "nondimensional = true")).contains("[IY-C142]"));
+        // Euler: an explicit `true` is refused, so no table of an Euler run can carry it; the keys of Euler runs stay as they were,
+        // whatever the key says.
+        let euler = cfd_cfg("cfd", "euler", "[1.8, 2.4]", "");
+        assert_eq!(both(&euler), both(&cfd_cfg("cfd", "euler", "[1.8, 2.4]", "nondimensional = false")));
+        assert!(stamp(&euler).is_none());
+        // Barrowman and panel tables do not see the CFD block at all, whatever it says about the formulation.
+        let plain = cfd_cfg("barrowman", "rans", "[1.8, 2.4]", "");
+        let keyed = cfd_cfg("barrowman", "rans", "[1.8, 2.4]", "nondimensional = false");
+        assert_eq!(both(&plain), both(&keyed));
+        assert!(aero_inputs(&plain).unwrap().get("cfd").is_none() && aero_inputs(&keyed).unwrap().get("cfd").is_none());
+        let plain = cfd_cfg("panel", "euler", "[1.8]", "");
+        let keyed = cfd_cfg("panel", "euler", "[1.8]", "nondimensional = false");
+        assert_eq!(both(&plain), both(&keyed));
+    }
+
+    /// The default keys are the settings the RANS numerics were verified with: a configuration that leaves them out has the key of
+    /// the one that writes `limiter = "venkatakrishnan"` and `nondimensional = true` out, and the settings of the earlier defaults,
+    /// written out, are their own tables with the inputs the earlier default had (no stamp of either key).
+    #[test]
+    fn the_rans_default_keys_are_those_of_the_written_out_default_and_the_old_settings_have_no_stamp() {
+        let text = include_str!("../../../examples/sample.toml");
+        let cfd_cfg = |extra: &str| {
+            let t = text.replace("method = \"barrowman\"", "method = \"cfd\"");
+            load_sample(&format!("{t}\n[aero.cfd]\nmodel = \"rans\"\nmachs = [1.8, 2.4]\nalphas_deg = [0, 4]\n{extra}\n"))
+        };
+        let both = |c: &Config| (source_hash(c).unwrap(), family_hash(c).unwrap(), run_hash(c, RunKind::Flight));
+        let inputs = |c: &Config| aero_inputs(c).unwrap().get("cfd").cloned().unwrap();
+        let default = cfd_cfg("");
+        let written = cfd_cfg("limiter = \"venkatakrishnan\"\nnondimensional = true");
+        assert_eq!(both(&default), both(&written));
+        assert_eq!(inputs(&default), inputs(&written));
+        let old = cfd_cfg("limiter = \"van_albada_edge\"\nnondimensional = false");
+        let o = inputs(&old);
+        assert!(o.get("rans_limiter").is_none() && o.get("rans_nondimensional").is_none() && o.get("limiter").is_none() && o.get("nondimensional").is_none());
+        // The inputs of the old settings are the inputs of the default less the two stamps, and nothing else differs.
+        let mut stripped = inputs(&default);
+        for k in ["rans_limiter", "rans_nondimensional"] {
+            stripped.as_object_mut().unwrap().remove(k).unwrap();
+        }
+        assert_eq!(stripped, o);
+        let (d, e) = (both(&default), both(&old));
+        assert!(d.0 != e.0 && d.1 != e.1 && d.2 != e.2);
+        // Each key alone: one axis moves at a time.
+        let edge_only = cfd_cfg("limiter = \"van_albada_edge\"");
+        let si_only = cfd_cfg("nondimensional = false");
+        assert_eq!(inputs(&edge_only).get("rans_nondimensional"), Some(&serde_json::json!(true)));
+        assert!(inputs(&edge_only).get("rans_limiter").is_none());
+        assert_eq!(inputs(&si_only).get("rans_limiter"), Some(&serde_json::json!("venkatakrishnan")));
+        assert!(inputs(&si_only).get("rans_nondimensional").is_none());
+        let all = [both(&default), both(&old), both(&edge_only), both(&si_only)];
+        for i in 0..all.len() {
+            for j in i + 1..all.len() {
+                assert!(all[i].0 != all[j].0 && all[i].2 != all[j].2, "{i} {j}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_near_wake_box_is_in_the_cache_key_of_rans_tables_only_when_it_is_on() {
+        let text = include_str!("../../../examples/sample.toml");
+        let cfd_text = |method: &str, model: &str, extra: &str| {
+            let t = text.replace("method = \"barrowman\"", &format!("method = \"{method}\""));
+            format!("{t}\n[aero.cfd]\nmodel = \"{model}\"\nmachs = [1.8, 2.4]\nalphas_deg = [0, 4]\n{extra}\n")
+        };
+        let cfg = |method: &str, model: &str, extra: &str| load_sample(&cfd_text(method, model, extra));
+        let keys = |c: &Config| (source_hash(c).unwrap(), family_hash(c).unwrap(), run_hash(c, RunKind::Flight));
+        let inputs = |c: &Config| aero_inputs(c).unwrap().get("cfd").cloned().unwrap();
+        // RANS: unset and `false` are today's key (nothing written, nothing stamped); `true` stamps every key.
+        let (unset, off, on) = (cfg("cfd", "rans", ""), cfg("cfd", "rans", "wake_refinement = false"), cfg("cfd", "rans", "wake_refinement = true"));
+        assert_eq!(keys(&unset), keys(&off));
+        assert_eq!(inputs(&unset), inputs(&off));
+        assert!(inputs(&unset).get("rans_wake_refinement").is_none() && inputs(&on).get("rans_wake_refinement") == Some(&serde_json::json!(true)));
+        for c in [&unset, &off, &on] {
+            assert!(inputs(c).get("wake_refinement").is_none(), "the raw key is never hashed");
+        }
+        let (u, w) = (keys(&unset), keys(&on));
+        assert!(u.0 != w.0 && u.1 != w.1 && u.2 != w.2);
+        // The stamp is the only difference of the inputs.
+        let mut stamped = inputs(&on);
+        stamped.as_object_mut().unwrap().remove("rans_wake_refinement");
+        assert_eq!(stamped, inputs(&unset));
+        // Euler: `true` is refused; `false` is the key without it. Barrowman tables do not see the CFD block.
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let e = Config::from_value(toml::from_str(&cfd_text("cfd", "euler", "wake_refinement = true")).unwrap(), Some(&examples)).unwrap_err().to_string();
+        assert!(e.contains("[IY-C146]"), "{e}");
+        assert_eq!(keys(&cfg("cfd", "euler", "")), keys(&cfg("cfd", "euler", "wake_refinement = false")));
+        assert_eq!(keys(&cfg("barrowman", "rans", "")), keys(&cfg("barrowman", "rans", "wake_refinement = true")));
+        // The label of a table without a record follows the configuration that builds it.
+        assert!(!configured_cfd_base(&on) && configured_cfd_base(&cfg("cfd", "rans", "rans_base = \"cfd\"")));
+        assert!(!configured_cfd_base(&cfg("barrowman", "rans", "rans_base = \"cfd\"")));
+    }
+
+    #[test]
+    fn the_recheck_keys_are_in_the_cache_key_of_rans_tables_only_when_they_differ_from_the_default() {
+        let text = include_str!("../../../examples/sample.toml");
+        let cfd_text = |model: &str, extra: &str| {
+            let t = text.replace("method = \"barrowman\"", "method = \"cfd\"");
+            format!("{t}\n[aero.cfd]\nmodel = \"{model}\"\nmachs = [1.8, 2.4]\nalphas_deg = [0, 4]\n{extra}\n")
+        };
+        let cfg = |model: &str, extra: &str| load_sample(&cfd_text(model, extra));
+        // The verdict of a re-check changes which stored result the table takes, not the SU2 input of a case: the keys enter the
+        // cache key of the table only, and only when they differ from the default.
+        let unset = cfg("rans", "");
+        let spelled = cfg("rans", "recheck_stalls = \"cold\"\nrecheck_match = \"table\"");
+        assert_eq!(source_hash(&unset).unwrap(), source_hash(&spelled).unwrap());
+        for extra in ["recheck_stalls = \"any\"", "recheck_match = \"full\""] {
+            assert_ne!(source_hash(&unset).unwrap(), source_hash(&cfg("rans", extra)).unwrap(), "{extra}");
+        }
+        // Euler: a value other than the default is refused.
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        for (extra, code) in [("recheck_stalls = \"any\"", "[IY-C150]"), ("recheck_match = \"full\"", "[IY-C151]")] {
+            let e = Config::from_value(toml::from_str(&cfd_text("euler", extra)).unwrap(), Some(&examples)).unwrap_err().to_string();
+            assert!(e.contains(code), "{e}");
+        }
+    }
+
+    #[test]
+    fn the_fin_tip_refinement_is_in_the_cache_key_of_rans_tables_of_the_cad_b_rep_only() {
+        let text = include_str!("../../../examples/sample.toml");
+        let step = "surface = \"step\"\nstep_file = \"sample_rocket.step\"";
+        let cfd_text = |method: &str, model: &str, extra: &str| {
+            let t = text.replace("method = \"barrowman\"", &format!("method = \"{method}\""));
+            format!("{t}\n[aero.cfd]\nmodel = \"{model}\"\nmachs = [1.8, 2.4]\nalphas_deg = [0, 4]\n{extra}\n")
+        };
+        let cfg = |method: &str, model: &str, extra: &str| load_sample(&cfd_text(method, model, extra));
+        let keys = |c: &Config| (source_hash(c).unwrap(), family_hash(c).unwrap(), run_hash(c, RunKind::Flight));
+        let inputs = |c: &Config| aero_inputs(c).unwrap().get("cfd").cloned().unwrap();
+        let stamp = |c: &Config| inputs(c).get("rans_tip_refinement").cloned();
+        // RANS on the CAD B-rep: unset and `true` are one setting with one field; `false` adds nothing.
+        let unset = cfg("cfd", "rans", step);
+        let on = cfg("cfd", "rans", &format!("{step}\ntip_refinement = true"));
+        let off = cfg("cfd", "rans", &format!("{step}\ntip_refinement = false"));
+        assert!(unset.aero.cfd.refines_tip_edges() && on.aero.cfd.refines_tip_edges() && !off.aero.cfd.refines_tip_edges());
+        assert_eq!(keys(&unset), keys(&on));
+        assert_eq!(stamp(&unset), Some(serde_json::json!(true)));
+        assert_eq!(stamp(&off), None);
+        for c in [&unset, &on, &off] {
+            assert!(inputs(c).get("tip_refinement").is_none(), "the raw key is never hashed");
+        }
+        // `false` is the key of a configuration without the key and without the stamp: today's key, but for MODEL_VERSION.
+        let mut without = inputs(&unset);
+        without.as_object_mut().unwrap().remove("rans_tip_refinement");
+        assert_eq!(without, inputs(&off));
+        let (u, f) = (keys(&unset), keys(&off));
+        assert!(u.0 != f.0 && u.1 != f.1 && u.2 != f.2);
+        // The rebuilt geometry and Euler: no stamp whatever the key says (an explicit `true` is refused there).
+        for c in [cfg("cfd", "rans", ""), cfg("cfd", "rans", "tip_refinement = false"), cfg("cfd", "euler", ""), cfg("cfd", "euler", "tip_refinement = false")]
+        {
+            assert!(stamp(&c).is_none() && !c.aero.cfd.refines_tip_edges());
+        }
+        assert_eq!(keys(&cfg("cfd", "rans", "")), keys(&cfg("cfd", "rans", "tip_refinement = false")));
+        assert_eq!(keys(&cfg("cfd", "euler", "")), keys(&cfg("cfd", "euler", "tip_refinement = false")));
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        for (model, extra, code) in [("euler", "tip_refinement = true", "[IY-C144]"), ("rans", "tip_refinement = true", "[IY-C145]")] {
+            let e = Config::from_value(toml::from_str(&cfd_text("cfd", model, extra)).unwrap(), Some(&examples)).unwrap_err().to_string();
+            assert!(e.contains(code), "{e}");
+        }
+        // Barrowman and panel tables do not see the CFD block.
+        let (plain, keyed) = (cfg("barrowman", "rans", step), cfg("barrowman", "rans", &format!("{step}\ntip_refinement = false")));
+        assert_eq!(keys(&plain), keys(&keyed));
     }
 
     #[test]
@@ -3391,6 +4342,7 @@ mod tests {
     fn aero_force_flag_has_help() {
         use clap::CommandFactory;
         let mut cmd = Cli::command();
+        assert!(cmd.render_long_help().to_string().contains("aero.calibration=FILE"));
         let aero = cmd.find_subcommand_mut("aero").unwrap();
         let force = aero.get_arguments().find(|a| a.get_id() == "force").unwrap();
         assert!(force.get_help().is_some_and(|h| h.to_string().starts_with("Rebuild the table")));
@@ -3591,6 +4543,268 @@ mod tests {
         let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(cfg.out_dir().join("summary.json")).unwrap()).unwrap();
         assert!(j["stable"].is_null() && j["static_margin_yaw_min_cal"].is_null() && j["static_margin_pitch_min_cal"].as_f64().unwrap() > 1.0, "{j}");
         assert!(j["stability_unknown"].as_str().unwrap().contains("dCy/dbeta"));
+    }
+
+    #[test]
+    fn thrust_line_check_flies_four_tilts_fixed_on_the_rail() {
+        let (cfg, _g_cfg) = sample_config("thrust_line");
+        let p = prepare(&cfg).unwrap();
+        let simu = simulation(&cfg, &p).unwrap();
+        let apogee = simu.run(Descent::Ballistic, false).unwrap().summary.apogee;
+        let [lo, hi] = thrust_line_check(&simu, apogee, 0.5).unwrap();
+        // The cases are the configured flight with a 0.5 deg misalignment at the azimuths 0, 90, 180 and 270 deg.
+        let changes: Vec<f64> = [0.0, 90.0, 180.0, 270.0]
+            .iter()
+            .map(|&az| {
+                let mut s = simu.clone();
+                s.thrust_line = sim::ThrustLine { misalignment_deg: 0.5, misalignment_azimuth_deg: az, offset: [0.0, 0.0] };
+                s.run(Descent::Ballistic, false).unwrap().summary.apogee / apogee - 1.0
+            })
+            .collect();
+        let (min, max) = changes.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &c| (a.min(c), b.max(c)));
+        assert!((lo - min).abs() < 1e-9 && (hi - max).abs() < 1e-9, "{lo} {hi} against {changes:?}");
+        // The sample leaves the rail at about 46 m/s: a few per cent, below the warning.
+        assert!((-0.1..-0.01).contains(&lo) && hi < 0.1, "{lo} {hi}");
+        let defaults = config::ThrustLineCheckCfg::default();
+        assert!(thrust_line_warning(Some([lo, hi]), &defaults).is_none());
+        // The directions are fixed on the rail: rolling the axisymmetric body on the rail changes nothing.
+        let mut rolled = simu.clone();
+        rolled.launch.roll_deg = 30.0;
+        let [rlo, rhi] = thrust_line_check(&rolled, apogee, 0.5).unwrap();
+        assert!((rlo - lo).abs() < 1e-6 && (rhi - hi).abs() < 1e-6, "{rlo} {rhi} against {lo} {hi}");
+        assert!(thrust_line_check(&simu, f64::NAN, 0.5).is_none() && thrust_line_check(&simu, 0.0, 0.5).is_none());
+        // A larger tilt moves the apogee further.
+        let [lo2, _] = thrust_line_check(&simu, apogee, 1.0).unwrap();
+        assert!(lo2 < lo, "{lo2} against {lo}");
+        // End to end: summary.json records the check of the flight.
+        assert!(run_sim(&cfg, Some(Descent::Ballistic)).unwrap().is_none());
+        let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(cfg.out_dir().join("summary.json")).unwrap()).unwrap();
+        let c = &j["thrust_line_check"];
+        assert_eq!(c["tilt_deg"].as_f64(), Some(0.5));
+        assert!((c["apogee_change_min"].as_f64().unwrap() - lo).abs() < 1e-9 && (c["apogee_change_max"].as_f64().unwrap() - hi).abs() < 1e-9, "{c}");
+        assert!(!j["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("[IY-O569]")));
+    }
+
+    #[test]
+    fn thrust_line_check_follows_its_configuration() {
+        let (mut cfg, _g_cfg) = sample_config("thrust_line_cfg");
+        let p = prepare(&cfg).unwrap();
+        let simu = simulation(&cfg, &p).unwrap();
+        let apogee = simu.run(Descent::Ballistic, false).unwrap().summary.apogee;
+        let read = |cfg: &Config| -> serde_json::Value {
+            assert!(run_sim(cfg, Some(Descent::Ballistic)).unwrap().is_none());
+            serde_json::from_str(&std::fs::read_to_string(cfg.out_dir().join("summary.json")).unwrap()).unwrap()
+        };
+        let o569 = |j: &serde_json::Value| j["warnings"].as_array().unwrap().iter().filter(|w| w.as_str().unwrap().starts_with("[IY-O569]")).count();
+        // Off: no extra flights, null in summary.json, no warning even with a threshold the flight would cross.
+        cfg.sim.thrust_line_check = config::ThrustLineCheckCfg { enabled: false, tilt_deg: 2.0, warn_percent: 0.1 };
+        assert!(configured_thrust_line_check(&cfg, &simu, apogee).is_none());
+        let j = read(&cfg);
+        assert!(j["thrust_line_check"].is_null() && o569(&j) == 0, "{}", j["thrust_line_check"]);
+        // On with another tilt and threshold: the record carries the tilt, the warning its tilt and threshold.
+        cfg.sim.thrust_line_check = config::ThrustLineCheckCfg { enabled: true, tilt_deg: 2.0, warn_percent: 0.1 };
+        let [lo, hi] = configured_thrust_line_check(&cfg, &simu, apogee).unwrap();
+        assert_eq!(thrust_line_check(&simu, apogee, 2.0), Some([lo, hi]));
+        let j = read(&cfg);
+        let c = &j["thrust_line_check"];
+        assert_eq!(c["tilt_deg"].as_f64(), Some(2.0));
+        assert!((c["apogee_change_min"].as_f64().unwrap() - lo).abs() < 1e-12, "{c}");
+        assert_eq!(o569(&j), 1);
+        let w = j["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).find(|w| w.starts_with("[IY-O569]")).unwrap();
+        assert!(w.starts_with("[IY-O569] a thrust-line tilt of 2 deg changes") && w.contains("more than 0.1 %:"), "{w}");
+    }
+
+    #[test]
+    fn dispersion_warns_when_a_sensitive_flight_draws_no_thrust_misalignment() {
+        let (mut cfg, _g_cfg) = sample_config("dispersion_thrust_line");
+        let p = prepare(&cfg).unwrap();
+        let o571 = |cfg: &Config| -> Vec<String> {
+            let base = simulation(cfg, &p).unwrap();
+            nominal_warnings(cfg, &p, &base).0.into_iter().filter(|w| w.starts_with("[IY-O571]")).collect()
+        };
+        // The sample flight is not sensitive (its check stays inside the default 10 %): no warning in either mode.
+        cfg.dispersion.mode = sim::DispersionMode::MonteCarlo;
+        assert!(o571(&cfg).is_empty());
+        cfg.dispersion.mode = sim::DispersionMode::WindGrid;
+        assert!(o571(&cfg).is_empty());
+        // A threshold the flight crosses: the Monte Carlo without a thrust misalignment and the wind grid are warned about.
+        cfg.sim.thrust_line_check = config::ThrustLineCheckCfg { enabled: true, tilt_deg: 0.5, warn_percent: 0.1 };
+        cfg.dispersion.mode = sim::DispersionMode::MonteCarlo;
+        let w = o571(&cfg);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("dispersion.monte_carlo.thrust_misalignment_deg = 0") && w[0].contains("more than 0.1 %"), "{}", w[0]);
+        cfg.dispersion.mode = sim::DispersionMode::WindGrid;
+        let w = o571(&cfg);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("the wind grid flies the nominal rocket"), "{}", w[0]);
+        // A Monte Carlo that draws a thrust misalignment is not warned about; nor is anything with the check switched off.
+        cfg.dispersion.mode = sim::DispersionMode::MonteCarlo;
+        cfg.dispersion.monte_carlo.thrust_misalignment_deg = 1.0;
+        assert!(o571(&cfg).is_empty());
+        cfg.dispersion.monte_carlo.thrust_misalignment_deg = 0.0;
+        cfg.sim.thrust_line_check.enabled = false;
+        assert!(o571(&cfg).is_empty());
+        cfg.dispersion.mode = sim::DispersionMode::WindGrid;
+        assert!(o571(&cfg).is_empty());
+    }
+
+    #[test]
+    fn dispersion_warns_about_a_slow_rail_exit_without_a_thrust_misalignment() {
+        let (mut cfg, _g_cfg) = sample_config("dispersion_slow_rail");
+        // The sample leaves a 1 m rail at about 20 m/s; a threshold of the thrust-line check that the flight stays
+        // within, so that only the slow rail exit makes it sensitive.
+        cfg.launch.rail_length = 1.0;
+        cfg.sim.thrust_line_check.warn_percent = 100.0;
+        let p = prepare(&cfg).unwrap();
+        let o571 = |cfg: &Config| -> Vec<String> {
+            let base = simulation(cfg, &p).unwrap();
+            nominal_warnings(cfg, &p, &base).0.into_iter().filter(|w| w.starts_with("[IY-O571]")).collect()
+        };
+        for mode in [sim::DispersionMode::MonteCarlo, sim::DispersionMode::WindGrid] {
+            cfg.dispersion.mode = mode;
+            let w = o571(&cfg);
+            assert_eq!(w.len(), 1, "{w:?}");
+            assert!(w[0].contains("the nominal rail exit speed 2") && w[0].contains("m/s is below 25 m/s"), "{}", w[0]);
+            assert!(!w[0].contains("thrust-line tilt"), "{}", w[0]);
+        }
+        // A Monte Carlo that draws a thrust misalignment is not warned about; nor is anything with the check switched off.
+        cfg.dispersion.mode = sim::DispersionMode::MonteCarlo;
+        cfg.dispersion.monte_carlo.thrust_misalignment_deg = 1.0;
+        assert!(o571(&cfg).is_empty());
+        cfg.dispersion.monte_carlo.thrust_misalignment_deg = 0.0;
+        cfg.sim.thrust_line_check.enabled = false;
+        assert!(o571(&cfg).is_empty());
+        cfg.dispersion.mode = sim::DispersionMode::WindGrid;
+        assert!(o571(&cfg).is_empty());
+    }
+
+    #[test]
+    fn the_dispersion_thrust_line_warning_names_each_reason_that_holds() {
+        let (mut cfg, _g_cfg) = sample_config("dispersion_reasons");
+        cfg.dispersion.mode = sim::DispersionMode::MonteCarlo;
+        let msg = |range: Option<[f64; 2]>, v: f64| dispersion_thrust_line_message(&cfg, range, v);
+        // Neither reason: a check inside 10 % and a fast rail exit, or a failed check and a fast rail exit.
+        assert!(msg(Some([-0.05, 0.01]), 30.0).is_none());
+        assert!(msg(None, 30.0).is_none());
+        // The check alone.
+        let w = msg(Some([-0.12, 0.01]), 30.0).unwrap();
+        assert!(w.starts_with("[IY-O571] a thrust-line tilt of 0.5 deg changes the nominal apogee by -12.0 to +1.0 %, more than 10 %, but "), "{w}");
+        assert!(!w.contains("rail exit speed"), "{w}");
+        // The rail exit speed alone, also when the check failed.
+        let w = msg(Some([-0.05, 0.01]), 20.0).unwrap();
+        assert!(w.starts_with("[IY-O571] the nominal rail exit speed 20.0 m/s is below 25 m/s, but "), "{w}");
+        assert!(!w.contains("thrust-line tilt"), "{w}");
+        assert_eq!(msg(None, 20.0), Some(w));
+        // Both.
+        let w = msg(Some([-0.12, 0.01]), 20.0).unwrap();
+        assert!(w.contains("more than 10 %, and the nominal rail exit speed 20.0 m/s is below 25 m/s, but "), "{w}");
+        // A speed just below the threshold is not printed as the threshold; the threshold itself and speeds that are
+        // not a speed do not count.
+        assert!(msg(None, 24.99).unwrap().contains("24.99 m/s is below 25 m/s"));
+        for v in [25.0, 0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(msg(None, v).is_none(), "{v}");
+        }
+    }
+
+    /// The sample configuration with `extra` appended, its output in a temporary directory.
+    fn sample_config_with(tag: &str, extra: &str) -> (Config, TempDir) {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let text = format!("{}\n{extra}\n", include_str!("../../../examples/sample.toml"));
+        let mut cfg = Config::from_value(toml::from_str(&text).unwrap(), Some(&dir)).unwrap();
+        let td = TempDir::new(&format!("cli_{tag}"));
+        cfg.output.dir = td.to_path_buf();
+        (cfg, td)
+    }
+
+    const RESEARCH: &str = "[research]\n[[research.force]]\ndirection = [0, 0, -1]\nx = 1.4\nthrust_fraction = 0.02\nend = \"burnout\"\n\
+                            [[research.moment]]\naxis = [0, 1, 0]\nnewton_meters = 0.5\nstart_offset = 0.1\nend = \"rail_exit\"\nend_offset = 0.4\n\
+                            [research.roll]\nrate = [[0, 0], [1, 5]]\ntime_constant = 0.02\n";
+
+    fn summary_of(cfg: &Config) -> serde_json::Value {
+        assert!(run_sim(cfg, Some(Descent::Ballistic)).unwrap().is_none(), "exit status unchanged");
+        serde_json::from_str(&std::fs::read_to_string(cfg.out_dir().join("summary.json")).unwrap()).unwrap()
+    }
+
+    fn codes(j: &serde_json::Value, code: &str) -> usize {
+        j["warnings"].as_array().unwrap().iter().filter(|w| w.as_str().unwrap().starts_with(code)).count()
+    }
+
+    #[test]
+    fn research_mode_flies_the_disturbances_records_them_and_warns() {
+        let (plain, _g0) = sample_config("research_plain");
+        let (cfg, _g1) = sample_config_with("research_on", RESEARCH);
+        let (j0, j1) = (summary_of(&plain), summary_of(&cfg));
+        assert!(j0.get("research").is_none() && codes(&j0, "[IY-O570]") == 0);
+        assert_eq!(codes(&j1, "[IY-O570]"), 1);
+        let w = j1["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).find(|w| w.starts_with("[IY-O570]")).unwrap();
+        assert_eq!(
+            w,
+            "[IY-O570] research mode ([research]): 1 force, 1 moment, the roll-rate tracking act on the flight; the results are a study of these disturbances, not a prediction of the configured rocket"
+        );
+        let e = j1["research"]["entries"].as_array().unwrap();
+        let names: Vec<&str> = e.iter().map(|x| x["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["force[0]", "moment[0]", "roll"]);
+        let exit = j1["rail_exit_time"].as_f64().unwrap();
+        assert!((e[0]["start_time"].as_f64().unwrap() - exit).abs() < 1e-12 && e[0]["impulse"].as_f64().unwrap() > 0.0, "{}", e[0]);
+        assert!((e[1]["end_time"].as_f64().unwrap() - (exit + 0.4)).abs() < 1e-12 && e[1]["impulse"].is_null(), "{}", e[1]);
+        assert!(e[2]["angular_impulse"].is_null() && (e[2]["end_time"].as_f64().unwrap() - (exit + 1.0)).abs() < 1e-12, "{}", e[2]);
+        // The disturbances change the flight and its thrust-line check (the tilted flights carry them too).
+        assert_ne!(j0["apogee"], j1["apogee"]);
+        assert_ne!(j0["thrust_line_check"], j1["thrust_line_check"]);
+        // The dispersion studies carry the warning in their nominal warnings.
+        let p = prepare(&cfg).unwrap();
+        let base = simulation(&cfg, &p).unwrap();
+        assert!(base.research.is_some());
+        assert_eq!(nominal_warnings(&cfg, &p, &base).0.iter().filter(|w| w.starts_with("[IY-O570]")).count(), 1);
+    }
+
+    #[test]
+    fn research_mode_switched_off_changes_no_result() {
+        let (plain, _g0) = sample_config("research_none");
+        let (off, _g1) = sample_config_with("research_off", &RESEARCH.replace("[research]\n", "[research]\nenabled = false\n"));
+        let (j0, j1) = (summary_of(&plain), summary_of(&off));
+        assert!(j1.get("research").is_none() && codes(&j1, "[IY-O570]") == 0);
+        // The run hash too: results computed without the section stay current when it is added switched off.
+        for k in ["apogee", "apogee_time", "landing_east", "landing_north", "max_mach", "rail_exit_time", "thrust_line_check", "config_hash"] {
+            assert_eq!(j0[k], j1[k], "{k}");
+        }
+        let (on, _g2) = sample_config_with("research_on_hash", RESEARCH);
+        assert_ne!(run_hash(&on, RunKind::Flight), run_hash(&plain, RunKind::Flight));
+        let p = prepare(&off).unwrap();
+        assert!(simulation(&off, &p).unwrap().research.is_none());
+        // An empty window known before the flight is refused when the configuration is read, one at the burnout when
+        // the motor is known.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let bad = |extra: &str| {
+            let text = format!("{}\n{extra}\n", include_str!("../../../examples/sample.toml"));
+            Config::from_value(toml::from_str(&text).unwrap(), Some(&dir))
+        };
+        let e = format!("{:#}", bad("[research]\n[[research.force]]\ndirection = [0, 0, 0]\nx = 1\n").unwrap_err());
+        assert!(e.contains("IY-C147"), "{e}");
+        let late = bad("[research]\n[[research.force]]\ndirection = [0, 1, 0]\nx = 1\nstart = \"burnout\"\nend = 1.0\n").unwrap();
+        let e = format!("{:#}", prepare(&late).err().unwrap());
+        assert!(e.contains("IY-C149"), "{e}");
+    }
+
+    #[test]
+    fn thrust_line_warning_above_ten_per_cent() {
+        let c = config::ThrustLineCheckCfg::default();
+        assert!(thrust_line_warning(None, &c).is_none());
+        assert!(thrust_line_warning(Some([-0.099, 0.05]), &c).is_none());
+        assert!(thrust_line_warning(Some([-0.02, 0.12]), &c).is_some());
+        assert_eq!(
+            thrust_line_warning(Some([-0.254, 0.015]), &c).unwrap(),
+            "[IY-O569] a thrust-line tilt of 0.5 deg changes the apogee by -25.4 to +1.5 % (pitch up, pitch down and both sides), more than 10 %: the flight is sensitive to the thrust line and to other disturbances near the rail exit, which the simulation does not fly; check the motor mount, raise the rail exit speed or the static margin, or spread dispersion.monte_carlo.thrust_misalignment_deg"
+        );
+        // Another threshold and tilt appear in the text as given.
+        let c = config::ThrustLineCheckCfg { enabled: true, tilt_deg: 1.25, warn_percent: 7.5 };
+        assert!(thrust_line_warning(Some([-0.07, 0.01]), &c).is_none());
+        let w = thrust_line_warning(Some([-0.08, 0.01]), &c).unwrap();
+        assert!(w.starts_with("[IY-O569] a thrust-line tilt of 1.25 deg changes the apogee by -8.0 to +1.0 %") && w.contains("more than 7.5 %:"), "{w}");
+        assert!(thrust_line_json(None, 0.5).is_null());
+        let j = thrust_line_json(Some([-0.254, 0.015]), 0.5);
+        assert_eq!((j["tilt_deg"].as_f64(), j["apogee_change_min"].as_f64(), j["apogee_change_max"].as_f64()), (Some(0.5), Some(-0.254), Some(0.015)));
+        assert_eq!(thrust_line_json(Some([-0.1, 0.0]), 2.0)["tilt_deg"].as_f64(), Some(2.0));
     }
 
     #[test]
@@ -3957,6 +5171,33 @@ mod tests {
     }
 
     #[test]
+    fn cache_key_does_not_see_the_last_digits_of_the_extracted_geometry() {
+        // The two values of a geometry that two machines extracted from the same CAD file (they differ in the last digit).
+        let a = serde_json::json!({"fins": {"span": 0.013720494176200252, "chord": [0.2, 0.1]}, "n": 12, "name": "x", "length": 2.0});
+        let b = serde_json::json!({"fins": {"span": 0.01372049417620025, "chord": [0.2, 0.1]}, "n": 12, "name": "x", "length": 2.0});
+        assert_ne!(serde_json::to_vec(&a).unwrap(), serde_json::to_vec(&b).unwrap());
+        assert_eq!(geometry_key_bytes(&a).unwrap(), geometry_key_bytes(&b).unwrap());
+        // A change in the 11th significant digit or an integer, a string or the structure still changes the key.
+        let c = serde_json::json!({"fins": {"span": 0.01372049417, "chord": [0.2, 0.1]}, "n": 12, "name": "x", "length": 2.0});
+        let d = serde_json::json!({"fins": {"span": 0.013720494176200252, "chord": [0.2, 0.1]}, "n": 13, "name": "x", "length": 2.0});
+        let e = serde_json::json!({"fins": {"span": 0.013720494176200252, "chord": [0.2, 0.1, 0.0]}, "n": 12, "name": "x", "length": 2.0});
+        let f = serde_json::json!({"fins": {"span": 0.0137204941762, "chord": [0.2, 0.1]}, "n": 12, "name": "x", "length": 2.0});
+        assert_ne!(geometry_key_bytes(&a).unwrap(), geometry_key_bytes(&c).unwrap());
+        assert_ne!(geometry_key_bytes(&a).unwrap(), geometry_key_bytes(&d).unwrap());
+        assert_ne!(geometry_key_bytes(&a).unwrap(), geometry_key_bytes(&e).unwrap());
+        // 12 significant digits: a value that is already rounded to 12 digits is the same as its unrounded neighbours.
+        assert_eq!(geometry_key_bytes(&a).unwrap(), geometry_key_bytes(&f).unwrap());
+        // The rounding is a fixed point, and whole numbers stay numbers.
+        let mut v = a.clone();
+        cfd::case::round_floats(&mut v, cfd::case::HASH_DIGITS);
+        let mut w = v.clone();
+        cfd::case::round_floats(&mut w, cfd::case::HASH_DIGITS);
+        assert_eq!(v, w);
+        assert_eq!(v["length"].as_f64(), Some(2.0));
+        assert_eq!(v["n"].as_i64(), Some(12));
+    }
+
+    #[test]
     fn unlanded_flight_replaces_a_stale_kml_without_the_flight() {
         let (mut cfg, _g_cfg) = sample_config("kml");
         cfg.output.kml = true;
@@ -4067,6 +5308,41 @@ mod tests {
     }
 
     #[test]
+    fn calibration_consumers_use_overlay_without_changing_cached_table() {
+        let (mut cfg, td) = sample_config("calibration_consumers");
+        let raw = aero_table(&cfg, false).unwrap();
+        let hash = source_hash(&cfg).unwrap();
+        let run = run_hash(&cfg, RunKind::Flight);
+        let csv = std::fs::read(td.join("aero_table.csv")).unwrap();
+        let file = td.join("calibration.csv");
+        std::fs::write(&file, "# scope: test rocket\nmach,cn_factor,ca_factor,xcp_shift,source\n0.5,1.1,1.2,0,test\n1.5,1.1,1.2,0,test\n").unwrap();
+        cfg.aero.calibration = Some(file.clone());
+        assert_eq!(source_hash(&cfg).unwrap(), hash);
+        assert_ne!(run_hash(&cfg, RunKind::Flight), run);
+        let calibrated = aero_table(&cfg, false).unwrap();
+        assert_eq!(calibrated.probe(1.0, 0.1).cn, raw.probe(1.0, 0.1).cn * 1.1);
+        assert_eq!(std::fs::read(td.join("aero_table.csv")).unwrap(), csv);
+        assert!(aero_table_for(&cfg, false, Sub::Aero).unwrap().calibration().is_none());
+        cfg.sim.max_time = 2.0;
+        run_sim(&cfg, None).unwrap();
+        let summary: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(td.join("summary.json")).unwrap()).unwrap();
+        assert_eq!(summary["aero_calibration"]["scope"], "test rocket");
+        assert!(summary["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("IY-O564")));
+        cfg.dispersion.mode = sim::DispersionMode::MonteCarlo;
+        cfg.dispersion.monte_carlo.samples = 2;
+        run_dispersion(&cfg).unwrap();
+        let summary: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(td.join("dispersion_summary.json")).unwrap()).unwrap();
+        assert!(summary["aero_calibration"]["lookups_below"].as_u64().unwrap() > 0);
+        assert!(summary["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("IY-O565")));
+        std::fs::write(&file, "mach,cn_factor,ca_factor,xcp_shift,source\n0.5,1.2,1.2,0,test\n").unwrap();
+        assert_ne!(run_hash(&cfg, RunKind::Flight), run);
+        cfg.aero.calibration = None;
+        run_sim(&cfg, None).unwrap();
+        let summary: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(td.join("summary.json")).unwrap()).unwrap();
+        assert!(summary.get("aero_calibration").is_none());
+    }
+
+    #[test]
     fn sample_default_results_are_unchanged() {
         let (cfg, _g_cfg) = sample_config("default");
         let p = prepare(&cfg).unwrap();
@@ -4096,6 +5372,45 @@ mod tests {
         assert_eq!(p.table.kind(), aero::table::TableKind::General);
         let (r, _) = fly_sample(&cfg, &p, Descent::Parachute);
         assert!((r.summary.apogee - 4440.48).abs() < 0.5, "apogee {}", r.summary.apogee);
+    }
+
+    /// `rocket.fin_override.te_thickness` sets the width of the trailing-edge face; unset keeps the extracted one, also
+    /// when other fields are overridden. The width is part of the geometry the table is built for (cache key, `CX0`).
+    #[test]
+    fn fin_override_te_thickness_sets_the_trailing_edge_width_and_unset_keeps_the_extracted_one() {
+        let (mut cfg, _g_cfg) = sample_config("te_override");
+        let extracted = geometry(&cfg).unwrap().fins.unwrap();
+        let te = extracted.te_thickness.expect("measured on the sample STL");
+        assert!((te - extracted.thickness).abs() < 1e-5 * te, "plate fin: te {te} thickness {}", extracted.thickness);
+        let key = source_hash(&cfg).unwrap();
+        // Another thickness alone leaves the trailing-edge width as extracted.
+        cfg.rocket.fin_override = Some(config::FinOverride { thickness: Some(0.003), ..Default::default() });
+        let f = geometry(&cfg).unwrap().fins.unwrap();
+        assert_eq!((f.thickness, f.te_thickness, f.trailing_edge_thickness()), (0.003, Some(te), te));
+        // The width alone leaves the thickness as extracted.
+        cfg.rocket.fin_override = Some(config::FinOverride { te_thickness: Some(0.0025), ..Default::default() });
+        let f = geometry(&cfg).unwrap().fins.unwrap();
+        assert_eq!((f.te_thickness, f.trailing_edge_thickness(), f.thickness), (Some(0.0025), 0.0025, extracted.thickness));
+        assert_ne!(source_hash(&cfg).unwrap(), key);
+        // A negative width is refused like the other fin lengths.
+        let text = include_str!("../../../examples/sample.toml").replacen("[launch]", "[rocket.fin_override]\nte_thickness = -0.001\n\n[launch]", 1);
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let e = Config::from_value(toml::from_str(&text).unwrap(), Some(&dir)).unwrap_err().to_string();
+        assert!(e.contains("rocket.fin_override.te_thickness"), "{e}");
+    }
+
+    /// A fin set without `te_thickness` (the `geometry.json` of an older version, or a fin set that was not extracted)
+    /// reads as the thickness, and one without the field does not write it.
+    #[test]
+    fn a_fin_set_without_the_trailing_edge_width_reads_as_the_thickness() {
+        let old = r#"{"count":4,"root_chord":0.03,"tip_chord":0.03,"span":0.03,"sweep":0.0,"thickness":0.00135,"x_le_root":0.27,"body_radius":0.015}"#;
+        let f: geom::FinSet = serde_json::from_str(old).unwrap();
+        assert_eq!((f.te_thickness, f.trailing_edge_thickness(), f.cant_deg), (None, 0.00135, 0.0));
+        assert!(!serde_json::to_string(&f).unwrap().contains("te_thickness"));
+        let g = geom::FinSet { te_thickness: Some(0.0024), ..f };
+        assert_eq!(g.trailing_edge_thickness(), 0.0024);
+        let back: geom::FinSet = serde_json::from_str(&serde_json::to_string(&g).unwrap()).unwrap();
+        assert_eq!(back.te_thickness, Some(0.0024));
     }
 
     #[test]
@@ -4408,14 +5723,17 @@ mod tests {
         assert_eq!(a.frame.aft_direction.map(f64::round), b.frame.aft_direction.map(f64::round));
         let (fa, fb) = (a.fins.as_ref().unwrap(), b.fins.as_ref().unwrap());
         assert_eq!(fa.count, fb.count);
-        for (n, x, y) in [
-            ("root_chord", fa.root_chord, fb.root_chord),
-            ("tip_chord", fa.tip_chord, fb.tip_chord),
-            ("span", fa.span, fb.span),
-            ("thickness", fa.thickness, fb.thickness),
-            ("x_le_root", fa.x_le_root, fb.x_le_root),
+        // The trailing-edge thickness is read on the last slice of the root, a fraction of a millimetre before the edge, where
+        // the wedge is a little thinner: it depends on where the slices fall, and the tolerance is wider.
+        for (n, x, y, rel) in [
+            ("root_chord", fa.root_chord, fb.root_chord, 5e-3),
+            ("tip_chord", fa.tip_chord, fb.tip_chord, 5e-3),
+            ("span", fa.span, fb.span, 5e-3),
+            ("thickness", fa.thickness, fb.thickness, 5e-3),
+            ("te_thickness", fa.trailing_edge_thickness(), fb.trailing_edge_thickness(), 1e-2),
+            ("x_le_root", fa.x_le_root, fb.x_le_root, 5e-3),
         ] {
-            close(n, x, y, 5e-3);
+            close(n, x, y, rel);
         }
         assert!((fa.sweep - fb.sweep).abs() < 1e-4, "sweep {} {}", fa.sweep, fb.sweep);
         // The radius profile: the largest difference is a small fraction of the radius (the CAD surface is cut by

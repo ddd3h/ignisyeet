@@ -2397,6 +2397,328 @@ IY-C137
 関連
     :ref:`sec-cfd-domain`
 
+.. _IY-C138:
+
+IY-C138
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C138]: aero.cfd.size_factor = <value> is outside <lowest> to <highest> for model = "<model>": it multiplies every mesh length, so 0.5 is twice as fine in every direction
+
+意味
+    メッシュの細かさの倍率が、モデルで決まる範囲の外にある。範囲は 0.2 以上で、上限は Euler が 5、RANS が 3 である。
+
+主な原因
+    極端に細かい（小さい）値や粗い（大きい）値を書いた。RANS では 3 を超える値も範囲の外である。NaN や 0 以下の値も範囲の外である。
+
+対処
+    範囲に収める。さらに細かくするときは ``wall_size`` を小さくする。
+
+関連
+    :ref:`sec-cfd-size-factor`
+
+.. _IY-C139:
+
+IY-C139
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C139]: aero.cfd.size_factor = <value> moves the first layer to y+ = <value> (yplus = <value> x size_factor), outside the range of the regime yplus selects: use y+ <= 5 for a resolved wall or 30..150 for the wall function
+
+意味
+    RANS で、``yplus`` に ``size_factor`` を掛けた値（その段の最初の層の :math:`y^+`）が、``yplus`` が選んだ扱いの範囲を出る。壁面まで解像する扱いは 5 以下、壁関数の扱いは 30 以上 150 以下で成り立つ。
+
+主な原因
+    壁関数（``yplus`` が 30 以上）で ``size_factor`` を 1 より小さくし、:math:`y^+` が 30 を下回った。壁面解像（``yplus`` が 5 以下）で ``size_factor`` を 1 より大きくし、:math:`y^+` が 5 を超えた。
+
+対処
+    ``yplus`` と ``size_factor`` の積を、元の扱いの範囲に収める。
+
+関連
+    :ref:`sec-cfd-size-factor`
+
+.. _IY-C140:
+
+IY-C140
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C140]: aero.cfd.limiter = "van_albada_edge" needs model = "rans": the Euler model uses the Venkatakrishnan limiter, active in every iteration (leave the key out or write "venkatakrishnan")
+
+意味
+    Euler で ``limiter = "van_albada_edge"`` を指定した。``"van_albada_edge"`` は RANS の 2 次精度の段の制限関数で、Euler の制限関数は選べない。Euler は Venkatakrishnan の制限関数を使い、すべての反復で働かせる。
+
+主な原因
+    RANS の設定を Euler に流用した。``model = "rans"`` への変更を忘れた。
+
+対処
+    ``model = "rans"`` にするか、``limiter`` を消す（``"venkatakrishnan"`` と書いても同じである）。
+
+関連
+    :ref:`sec-cfd-int-discretization`
+
+.. _IY-C141:
+
+IY-C141
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C141]: aero.cfd.limiter = "<value>" has no effect with scheme = "jst" (a central scheme without reconstruction): leave the key out
+
+意味
+    ``scheme = "jst"`` で ``limiter`` を指定した。JST は再構成を使わない中心差分なので、制限関数は働かない。
+
+主な原因
+    ``scheme`` を ``"jst"`` に切り替えたときに、``limiter`` を消し忘れた。
+
+対処
+    ``limiter`` を消す。制限関数を選ぶときは ``scheme`` を ``"roe"`` か ``"hllc"`` にする。
+
+関連
+    :ref:`sec-cfd-int-discretization`
+
+.. _IY-C142:
+
+IY-C142
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C142]: aero.cfd.nondimensional = true needs model = "rans": the Euler model is solved in SI units (leave the key out or write false)
+
+意味
+    Euler で ``nondimensional = true`` を指定した。無次元の定式化は RANS だけで選べる。Euler は SI 単位で解く。
+
+主な原因
+    RANS の設定を Euler に流用した。``model = "rans"`` への変更を忘れた。
+
+対処
+    ``model = "rans"`` にするか、``nondimensional`` を消す（``false`` と書いても同じである）。
+
+関連
+    :ref:`sec-cfd-int-discretization`
+
+.. _IY-C143:
+
+IY-C143
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C143]: aero.cfd.nondimensional = true is not available with scheme = "jst" (a central scheme without reconstruction and limiter; the option puts the limiter threshold on the freestream values): leave the key out
+
+意味
+    ``scheme = "jst"`` で ``nondimensional = true`` を指定した。無次元の定式化は、制限関数の閾値を自由流の値を基準にするために選ぶもので、再構成も制限関数も使わない JST では使わない。``"roe"`` と ``"hllc"`` で選べる。
+
+主な原因
+    ``scheme`` を ``"jst"`` に切り替えたときに、``nondimensional`` を消し忘れた。
+
+対処
+    ``nondimensional`` を消す。無次元の定式化を使うときは ``scheme`` を ``"roe"`` か ``"hllc"`` にする。
+
+関連
+    :ref:`sec-cfd-int-discretization`
+
+.. _IY-C144:
+
+IY-C144
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C144]: aero.cfd.tip_refinement = true needs model = "rans": the Euler mesh has no prism layer and refines the fins with fin_size (leave the key out or write false)
+
+意味
+    ``model = "euler"`` で ``tip_refinement = true`` を指定した。フィンの翼端の縁の細分化は、RANS のプリズム層のメッシュのためのものである。Euler のメッシュはフィンの面を ``fin_size`` で細かくする。
+
+主な原因
+    RANS の設定を Euler に切り替えたときに、``tip_refinement`` を消し忘れた。
+
+対処
+    ``tip_refinement`` を消すか ``false`` にする。
+
+関連
+    :ref:`sec-cfd-tip-edges`
+
+.. _IY-C145:
+
+IY-C145
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C145]: aero.cfd.tip_refinement = true needs surface = "step": the fin tip faces are found among the faces of a CAD B-rep (leave the key out or write false)
+
+意味
+    ``surface = "step"`` 以外の壁面で ``tip_refinement = true`` を指定した。フィンの翼端の面は CAD のモデルの面から見つけるので、作り直した形状（``surface = "cad"``）では細かくできない。
+
+主な原因
+    CAD のモデルの設定を、作り直した形状の設定に切り替えたときに、``tip_refinement`` を消し忘れた。
+
+対処
+    ``tip_refinement`` を消すか ``false`` にする。翼端の縁を細かくするときは、CAD のモデルを ``step_file`` で指定して ``surface = "step"`` にする。
+
+関連
+    :ref:`sec-cfd-tip-edges`
+
+.. _IY-C146:
+
+IY-C146
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C146]: aero.cfd.wake_refinement = true needs model = "rans": the Euler cases do not integrate the base, whose wake the option refines (leave the key out or write false)
+
+意味
+    ``model = "euler"`` で ``wake_refinement = true`` を指定した。近い後流の細分化は、RANS が底面に積分する力のためのものである。Euler では底面の力を積分せず、底面抗力は部品積み上げ法の項で補う。
+
+主な原因
+    RANS の設定を Euler の設定に切り替えたときに、``wake_refinement`` を消し忘れた。
+
+対処
+    ``wake_refinement`` を消すか ``false`` にする。CFD の底面の力をモデルの底面抗力と比べたいときは ``model = "rans"`` にする。
+
+関連
+    :ref:`sec-cfd-wake-box`
+
+.. _IY-C147:
+
+IY-C147
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C147]: research.force[<i>].direction must be a finite vector of nonzero length, found [<x>, <y>, <z>]
+
+意味
+    研究用の外乱の向き（力の ``direction``、モーメントの ``axis``）の長さが 0 か、有限でない成分がある。向きは長さを 1 に正規化して使うので、長さ 0 のベクトルからは向きが決まらない。モーメントでは ``research.moment[<i>].axis`` と書かれる。
+
+主な原因
+    向きを書き忘れて ``[0, 0, 0]`` のままにした。成分に ``nan`` や ``inf`` を書いた。
+
+対処
+    向きを 0 でないベクトルで書く。機体座標では :math:`x_b` がノーズの向き、射点の座標では東・北・上の順である。
+
+関連
+    :ref:`cfg-research-force`、:ref:`sec-research`
+
+.. _IY-C148:
+
+IY-C148
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C148]: research.force[<i>].table must hold rows [time, value] of finite numbers with strictly increasing times
+
+意味
+    研究用の外乱の表（力とモーメントの ``table``、ロールの ``rate``）に、有限でない値があるか、時刻が厳密に増加していない。ロールの ``rate`` は 2 行以上が要り、メッセージは ``must hold at least 2 rows`` になる。
+
+主な原因
+    同じ時刻の行を 2 つ書いた。時刻の列と値の列を取り違えた。ロールの表を 1 行だけにした。
+
+対処
+    行を時刻の順に並べ、同じ時刻を重ねない。値を一定にしたいときは、力とモーメントでは ``newtons`` か ``newton_meters`` を使い、ロールでは同じ値の 2 行を書く。
+
+関連
+    :ref:`cfg-research-force-table`、:ref:`cfg-research-roll-rate`
+
+.. _IY-C149:
+
+IY-C149
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C149]: research.force[<i>]: the window ends at <t1> s, not after its start at <t0> s
+
+意味
+    研究用の外乱の働く区間が空である。両端が飛翔の前に決まる区間（点火、推力曲線の終わり、点火からの時刻、または両端が同じ出来事）だけを調べる。推力曲線の終わりを使う区間は、モータを読んだあとで調べる。
+
+主な原因
+    ``start`` と ``end`` を取り違えた。``end_offset`` を書き忘れて、両端が同じ出来事になった。
+
+対処
+    ``end + end_offset`` が ``start + start_offset`` より後になるように直す。自由飛行の終わりまで働かせるなら ``end`` を書かない。
+
+関連
+    :ref:`cfg-research-force`、:ref:`sec-research`
+
+.. _IY-C150:
+
+IY-C150
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C150]: aero.cfd.recheck_stalls = "any" needs model = "rans": the Euler cases are classified at the end of a run and no stall is solved again (leave the key out or write "cold")
+
+意味
+    ``model = "euler"`` で ``recheck_stalls = "any"`` を指定した。停滞したケースを隣のケースの解から解き直すのは RANS だけである。Euler のケースは、実行の最後に、表に入る大きさで分類し直す。
+
+主な原因
+    RANS の設定を Euler の設定に切り替えたときに、``recheck_stalls`` を消し忘れた。
+
+対処
+    ``recheck_stalls`` を消すか ``"cold"`` にする。
+
+関連
+    :ref:`cfg-aero-cfd-recheck_stalls`、:ref:`sec-cfd-int-rans-accept`
+
+.. _IY-C151:
+
+IY-C151
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-C151]: aero.cfd.recheck_match = "full" needs model = "rans": the Euler cases are classified at the end of a run and no stall is solved again (leave the key out or write "table")
+
+意味
+    ``model = "euler"`` で ``recheck_match = "full"`` を指定した。解き直しと停滞した結果の一致を比べるのは RANS だけである。
+
+主な原因
+    RANS の設定を Euler の設定に切り替えたときに、``recheck_match`` を消し忘れた。
+
+対処
+    ``recheck_match`` を消すか ``"table"`` にする。
+
+関連
+    :ref:`cfg-aero-cfd-recheck_match`、:ref:`sec-cfd-int-rans-accept`
+
 .. _IY-C500:
 
 IY-C500
@@ -2557,3 +2879,26 @@ IY-C512
 
 関連
     :ref:`sec-cfd-rans-use`
+
+.. _IY-C513:
+
+IY-C513
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-C513]: aero.cfd: min_iterations = <n> is not below iterations = <m>: no case is stopped early or on a stall before the iteration limit, so every case runs to it; leave min_iterations out to use the default
+
+意味
+    ``min_iterations`` は、ケースを止める判断と停滞で止める判断のどちらも、それより前には下さない反復である。反復の上限 ``iterations`` 以上にすると、どちらの判断も下されず、すべてのケースが上限まで解かれる。結果は上限での履歴から判定する。
+
+主な原因
+    ``min_iterations`` を ``iterations`` 以上にした。
+
+対処
+    ``min_iterations`` を書かずに既定（Euler 100、RANS 400）にする。
+
+関連
+    :ref:`sec-cfd-int-convergence`

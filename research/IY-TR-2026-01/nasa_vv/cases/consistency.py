@@ -27,13 +27,18 @@ Run it with
 
 and read ``results/consistency.csv``. Source files and the last commit that changed
 each are recorded in the CSV header; every row names its file, its row and the commit.
+
+The two tables of doc/data are read from their copies under inputs/ as they were at commit
+INPUTS_REV (existing_data.INPUTS_REV; the product solved the sample Euler table again after it);
+the doc/data paths stay the labels of the rows and of the header, and the commit named is the last
+one up to INPUTS_REV.
 """
 from __future__ import annotations
 
 import csv
 import pathlib
 
-from .existing_data import ROOT, _last_commit, _num, _read_table
+from .existing_data import INPUTS_REV, _last_commit, _num, _read_table, frozen_input
 
 RESULTS = pathlib.Path(__file__).resolve().parents[1] / "results" / "consistency.csv"
 
@@ -103,8 +108,8 @@ def _antisymmetry_tolerance(cn_odd_4deg: float) -> float:
 def cn_rows() -> list[dict[str, str]]:
     """CN(0) = 0 on every asymmetry-study row and every production Mach, and the even part
     of every +4 / -4 pair."""
-    rows = _read_table(ROOT / ASYMMETRY_CSV, ASYMMETRY_COLUMNS)
-    commit = _last_commit(ASYMMETRY_CSV)
+    rows = _read_table(frozen_input(ASYMMETRY_CSV), ASYMMETRY_COLUMNS)
+    commit = _last_commit(ASYMMETRY_CSV, INPUTS_REV)
     zero_alpha, antisymmetric = [], []
     for r in rows:
         config, mach = r["config"], _num(r, "mach")
@@ -128,9 +133,9 @@ def production_zero_alpha_rows() -> list[dict[str, str]]:
     The tolerance is 1 % of |cn_raw| of the same Mach number's alpha = 4 row. A Mach
     number with no alpha = 4 row gets a blank tolerance and a blank passed.
     """
-    rows = [r for r in _read_table(ROOT / EULER_CASES_CSV, EULER_COLUMNS)
+    rows = [r for r in _read_table(frozen_input(EULER_CASES_CSV), EULER_COLUMNS)
             if r["status"].strip() == "converged" and r["cn_raw"].strip()]
-    commit = _last_commit(EULER_CASES_CSV)
+    commit = _last_commit(EULER_CASES_CSV, INPUTS_REV)
     out = []
     for r in rows:
         if _num(r, "alpha_deg") != 0.0:
@@ -153,7 +158,7 @@ def production_zero_alpha_rows() -> list[dict[str, str]]:
 def ca_dalembert_row() -> dict[str, str]:
     """CA at M = 0.3, alpha = 0; expected 0, with no tolerance and no pass/fail."""
     mach, alpha = CA_DALEMBERT_CASE
-    rows = _read_table(ROOT / EULER_CASES_CSV, EULER_COLUMNS)
+    rows = _read_table(frozen_input(EULER_CASES_CSV), EULER_COLUMNS)
     sel = [r for r in rows
            if _num(r, "mach") == mach and _num(r, "alpha_deg") == alpha and r["ca_cfd"].strip()]
     if len(sel) != 1:
@@ -161,7 +166,7 @@ def ca_dalembert_row() -> dict[str, str]:
             f"{EULER_CASES_CSV}: expected one M = {mach:g}, alpha = {alpha:g} row with a "
             f"ca_cfd, found {len(sel)}")
     r = sel[0]
-    commit = _last_commit(EULER_CASES_CSV)
+    commit = _last_commit(EULER_CASES_CSV, INPUTS_REV)
     return _row(CA_DALEMBERT, "sample rocket", mach, alpha, "euler", "ca_cfd",
                 _num(r, "ca_cfd"), 0.0, None,
                 f"{EULER_CASES_CSV} mach={mach:g} alpha_deg={alpha:g} ({r['status']}) @ {commit}")
@@ -229,7 +234,8 @@ def _header(refined: list[dict[str, str]], offsets: str) -> list[str]:
         "Source files and the last commit that changed each:",
     ]
     for rel in (ASYMMETRY_CSV, EULER_CASES_CSV):
-        lines.append(f"  {rel} @ {_last_commit(rel)}")
+        # both are read from their copies as of INPUTS_REV, so the commit named is the last one up to it
+        lines.append(f"  {rel} @ {_last_commit(rel, INPUTS_REV)}")
     lines += [
         "cn_zero_alpha and cn_antisymmetry rows from asymmetry_study.csv share one tolerance, 1 % of",
         "  |cn_odd_4deg| of the same row: cn_odd_4deg = (CN(+4) - CN(-4))/2 is the mirror-combined",

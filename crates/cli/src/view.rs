@@ -128,6 +128,7 @@ pub fn config_panel(cfg: &Config, config_path: &std::path::Path, sub: Sub, motor
                     o.span.is_some(),
                     o.sweep.is_some(),
                     o.thickness.is_some(),
+                    o.te_thickness.is_some(),
                     o.x_le_root.is_some(),
                     o.cant_deg.is_some()
                 ]
@@ -227,7 +228,8 @@ pub fn config_panel(cfg: &Config, config_path: &std::path::Path, sub: Sub, motor
             let ms: Vec<String> = c.machs.iter().map(|m| format!("{m}")).collect();
             let al: Vec<String> = c.alphas_deg.iter().map(|m| format!("{m}")).collect();
             p.row("cfd cases", format!("Mach [{}]{s}alpha [{}] deg", ms.join(", "), al.join(", ")));
-            p.row("cfd mesh", format!("wall {}{s}farfield {} L{s}y+ {}", val(c.wall_size * 1e3, "mm"), val(c.farfield, ""), val(c.yplus, "")));
+            let level = if c.size_factor == 1.0 { String::new() } else { format!("{s}size factor {}", val(c.size_factor, "")) };
+            p.row("cfd mesh", format!("wall {}{s}farfield {} L{s}y+ {}{level}", val(c.wall_size * 1e3, "mm"), val(c.farfield, ""), val(c.yplus, "")));
             p.row(
                 "cfd solver",
                 format!(
@@ -297,6 +299,26 @@ pub fn config_panel(cfg: &Config, config_path: &std::path::Path, sub: Sub, motor
         p.row("limits", format!("max time {}{s}output every {}", val(c.max_time, "s"), val(c.output_interval, "s")));
         if c.quasi_steady {
             p.row("aerodynamics", style("quasi-steady only (no apparent-mass, Magnus or CN_q terms)").yellow().to_string());
+        }
+        // The thrust-line check runs in `sim` only; a row appears when it differs from the default.
+        let tl = &c.thrust_line_check;
+        if sub == Sub::Sim && *tl != crate::config::ThrustLineCheckCfg::default() {
+            let text =
+                if tl.enabled { format!("tilt {}{s}warn above {} %", val(tl.tilt_deg, "deg"), tl.warn_percent) } else { style("off").yellow().to_string() };
+            p.row("thrust-line check", text);
+        }
+        if let Some(r) = &cfg.research {
+            let text = if r.enabled {
+                let n = |k: usize, one: &str, many: &str| format!("{k} {}", if k == 1 { one } else { many });
+                let mut parts = vec![n(r.force.len(), "force", "forces"), n(r.moment.len(), "moment", "moments")];
+                if r.roll.is_some() {
+                    parts.push("roll-rate tracking".to_string());
+                }
+                style(format!("{} (not a prediction)", parts.join(", "))).yellow().to_string()
+            } else {
+                style("off (enabled = false)").dim().to_string()
+            };
+            p.row("research", text);
         }
     }
 
@@ -401,7 +423,12 @@ pub fn geometry_panel(g: &Geometry) -> Panel {
                     val(format!("{:.4}", f.span), "m")
                 ),
             );
-            p.row("", format!("sweep {:.4} m{s}thickness {:.4} m{s}at x {:.4} m", f.sweep, f.thickness, f.x_le_root));
+            let te = if (f.trailing_edge_thickness() - f.thickness).abs() > 5e-5 {
+                format!("{s}trailing edge {:.4} m", f.trailing_edge_thickness())
+            } else {
+                String::new()
+            };
+            p.row("", format!("sweep {:.4} m{s}thickness {:.4} m{te}{s}at x {:.4} m", f.sweep, f.thickness, f.x_le_root));
         }
         None => {
             p.row("fins", dim("none detected").to_string());
@@ -738,6 +765,31 @@ mod tests {
         assert!(cfg.sim.quasi_steady);
         let plain = console::strip_ansi_codes(&ui().render_panel(&config_panel(&cfg, &dir.join("sample.toml"), Sub::Sim, None)).join("\n")).to_string();
         assert!(plain.contains("quasi-steady only"), "{plain}");
+        assert!(!plain.contains("thrust-line check"), "{plain}");
+        // The thrust-line check appears when it is not the default.
+        let off = format!("{text}\n[sim.thrust_line_check]\nenabled = false\n");
+        let cfg = Config::from_value(toml::from_str(&off).unwrap(), Some(&dir)).unwrap();
+        let plain = console::strip_ansi_codes(&ui().render_panel(&config_panel(&cfg, &dir.join("sample.toml"), Sub::Sim, None)).join("\n")).to_string();
+        assert!(plain.lines().any(|l| l.contains("thrust-line check") && l.contains("off")), "{plain}");
+        let other = format!("{text}\n[sim.thrust_line_check]\ntilt_deg = 1.0\nwarn_percent = 5.0\n");
+        let cfg = Config::from_value(toml::from_str(&other).unwrap(), Some(&dir)).unwrap();
+        let plain = console::strip_ansi_codes(&ui().render_panel(&config_panel(&cfg, &dir.join("sample.toml"), Sub::Sim, None)).join("\n")).to_string();
+        assert!(plain.lines().any(|l| l.contains("thrust-line check") && l.contains("tilt 1 deg") && l.contains("warn above 5 %")), "{plain}");
+        let plain = console::strip_ansi_codes(&ui().render_panel(&config_panel(&cfg, &dir.join("sample.toml"), Sub::Dispersion, None)).join("\n")).to_string();
+        assert!(!plain.contains("thrust-line check"), "{plain}"); // Research disturbances are shown for sim and dispersion, also when switched off.
+        let research = format!("{text}\n[research]\n[[research.force]]\ndirection = [0, 1, 0]\nx = 1.0\nnewtons = 2\n[research.roll]\nrate = [[0, 1], [1, 1]]\ntime_constant = 0.01\n");
+        let cfg = Config::from_value(toml::from_str(&research).unwrap(), Some(&dir)).unwrap();
+        for sub in [Sub::Sim, Sub::Dispersion] {
+            let plain = console::strip_ansi_codes(&ui().render_panel(&config_panel(&cfg, &dir.join("sample.toml"), sub, None)).join("\n")).to_string();
+            assert!(
+                plain.lines().any(|l| l.contains("research") && l.contains("1 force") && l.contains("0 moments") && l.contains("roll-rate tracking")),
+                "{plain}"
+            );
+        }
+        let off = research.replace("[research]\n", "[research]\nenabled = false\n");
+        let cfg = Config::from_value(toml::from_str(&off).unwrap(), Some(&dir)).unwrap();
+        let plain = console::strip_ansi_codes(&ui().render_panel(&config_panel(&cfg, &dir.join("sample.toml"), Sub::Sim, None)).join("\n")).to_string();
+        assert!(plain.lines().any(|l| l.contains("research") && l.contains("off (enabled = false)")), "{plain}");
     }
 
     #[test]

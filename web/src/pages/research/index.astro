@@ -1,0 +1,40 @@
+---
+// The R&D list (https://www.ddd3h.com/ignisyeet/research/): one <section> per year (newest year first,
+// newest id first) and one <ReportCard> per entry of the "research" collection.
+import { getCollection } from "astro:content";
+import Base from "../../layouts/Base.astro";
+import ReportCard from "../../components/ReportCard.astro";
+
+const entries = await getCollection("research");
+const years = [...new Set(entries.map((e) => e.data.year))].sort((a, b) => b - a);
+---
+<Base
+  title="R&D - IgnisYeet"
+  ogTitle="R&D"
+  description="Research and development of IgnisYeet: technical reports and papers."
+  navCurrent="research-index"
+>
+  <div class="iy">
+
+    <header class="iy-hero iy-page-hero">
+      <div class="iy-wrap">
+        <p class="iy-page-title" role="presentation">R&amp;D</p>
+      </div>
+    </header>
+
+    {years.map((year) => (
+      <section class="iy-section iy-research" id={`r-${year}`} lang="en">
+        <div class="iy-wrap">
+          <h2>{year}</h2>
+          <ul class="iy-entries">
+            {entries
+              .filter((e) => e.data.year === year)
+              .sort((a, b) => (a.data.id < b.data.id ? 1 : -1))
+              .map((e) => <ReportCard r={e.data} />)}
+          </ul>
+        </div>
+      </section>
+    ))}
+
+  </div>
+</Base>

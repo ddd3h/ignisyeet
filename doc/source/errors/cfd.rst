@@ -7,6 +7,7 @@ CFD（SU2 によるテーブル作成、``cfd-check``）のエラーとワーニ
 メッシャーのスクリプトが出すエラーはログの末尾に ``[IY-F0nn] mesh error: ...`` の形で現れ、:ref:`IY-F010` のコードは付かない。
 画面には ``error[IY-F118]: aero.cfd: case m0.500_a00.00 failed: …`` や ``warning[IY-F523]: aero.cfd: case m0.500_a00.00: …`` のように、コードの後ろに ``aero.cfd:`` とケース名が続く形で出る。
 ``cfd_cases.csv`` と ``cfd_report.json`` などの機械出力の文字列には、``[IY-F118] …`` のままコードを先頭に付けて書く。
+表を作り終えたときのワーニングには、画面に出ず ``cfd_report.json`` の ``warnings`` にだけ入るものがある。そのコードのページに、そう書いてある。
 CFD の設定値の検査で出るコード（``IY-C``）は設定のエラー一覧にある。
 
 .. _IY-F001:
@@ -180,11 +181,12 @@ IY-F010
 
 メッセージ::
 
-    error[IY-F010]: <what> failed (log: <path>):
+    error[IY-F010]: [RANS mesh of M = <Mach>: ]<what> failed (log: <path>):
     <last lines of the log>
 
 意味
     メッシャー（gmsh を呼ぶ Python）が異常終了した。スクリプト自身のコード付きエラーがログの末尾にあるときは、このコードは付かずそちらのコードだけが表示される。
+    RANS は Mach 数ごとにメッシュを作るので、どの Mach 数のメッシュで起きたかが ``RANS mesh of M = <Mach>:`` で示される（:ref:`IY-F011 <IY-F011>` と :ref:`IY-F012 <IY-F012>` も同じ）。
 
 主な原因
     gmsh の内部エラー。入力形状またはメッシュ設定が gmsh の扱える範囲を超えた。
@@ -204,7 +206,7 @@ IY-F011
 
 メッセージ::
 
-    error[IY-F011]: <what> failed (killed by signal <n>[ (most likely out of memory: close other programs or use a larger wall_size)]) (log: <path>):
+    error[IY-F011]: [RANS mesh of M = <Mach>: ]<what> failed (killed by signal <n>[ (most likely out of memory: close other programs or use a larger wall_size)]) (log: <path>):
     <last lines of the log>
 
 意味
@@ -228,7 +230,7 @@ IY-F012
 
 メッセージ::
 
-    error[IY-F012]: aero.cfd: the RANS boundary-layer mesh needs a fin layout symmetric about the y = 0 plane (fin_roll_deg = <deg> with <n> fins is not): use a symmetric fin_roll_deg (for example 0 or 45 with 4 fins) or model = "euler"
+    error[IY-F012]: [RANS mesh of M = <Mach>: ]aero.cfd: the RANS boundary-layer mesh needs a fin layout symmetric about the y = 0 plane (fin_roll_deg = <deg> with <n> fins is not): use a symmetric fin_roll_deg (for example 0 or 45 with 4 fins) or model = "euler"
 
 意味
     RANS の境界層メッシュは半断面で作るため、フィン配置が y = 0 面について対称である必要がある。
@@ -280,7 +282,7 @@ IY-F021
     計算領域を作るブーリアン演算の結果が、1 つの体積にならなかった。
 
 主な原因
-    形状が閉じていない。部品が離れている、または重なりが不正である。
+    形状が閉じていない。部品が離れている、または重なりが不正である。CAD の形状で半領域を切り出すときは、演算そのものが失敗することもあり、そのときは自動で全領域をメッシュにやり直す。
 
 対処
     形状を修正して閉じた 1 つの立体にする。
@@ -303,10 +305,10 @@ IY-F022
     境界面を壁・底面・対称面などに分類できなかった。
 
 主な原因
-    底面が x = 機体長さ の平面になっていない。形状の座標系が想定とずれている。
+    底面が x = 機体長さ の平面になっていない。形状の座標系が想定とずれている。CAD の形状では、半領域を切り出すブーリアン演算が失敗して壁面が残らなかったことも原因になる。
 
 対処
-    機体が x = 機体長さの平らな底面で終わる形状にする。
+    機体が x = 機体長さの平らな底面で終わる形状にする。CAD の形状で半領域が切り出せないときは、自動で全領域をメッシュにやり直す。全領域でもこのエラーが出るときは、形状に原因がある。
 
 関連
     :ref:`sec-cfd-stl-base`
@@ -1701,7 +1703,7 @@ IY-F111
     利用者の操作。
 
 対処
-    再実行すると収束済みのケースは再利用される。
+    同じ設定で ``ignisyeet aero`` を再実行すると、終わったケース（収束したケースも、``stalled`` などの分類つきで受け入れたケースも）は再利用され、残りのケースだけが解かれる。``aero --force`` で表を作り直している途中で止めたときは、もう一度 ``--force`` を付ける（:ref:`sec-cfd-resume`）。
 
 関連
     :ref:`sec-cfd-run`
@@ -1878,16 +1880,18 @@ IY-F119
 
 メッセージ::
 
-    error[IY-F119]: not converged (<timeout|iteration limit>): <reason>
+    error[IY-F119]: not converged (<timeout|iteration limit|SU2 convergence stop>): classified <diverged|unknown>: <reason>
+    error[IY-F119]: not converged (<timeout|iteration limit|SU2 convergence stop>): <reason of the verdict>; classified <diverged|unknown>: <reason>
+    error[IY-F119]: not converged (timeout during the first-order startup)
 
 意味
-    反復上限または時間切れまでに受け入れ基準を満たさなかった。ケースは失敗扱いで、テーブルの穴は周囲から補われる。
+    上の 2 行は Euler と RANS のケースで、履歴が発散と分類された（残差や係数が有限でない、残差が上がり戻った、力が桁違いに大きい）か、判断できなかった（履歴が短すぎる）。RANS では、収束、停滞、振動のどの判定で終わったケースも、分類が発散か判断不能ならこのエラーになり、RANS の判定の理由が前に付く（停滞の判定は、分類が発散か判断不能の間は計算を止めないので、このエラーは反復の上限、時間の上限、または SU2 自身の停止で出る）。暖機起動のケースは、判定にかかわらず（時間の上限で終わったときを除き）、一様流から解き直してからこの判断を受ける。係数が使えないので、ケースは失敗扱いで、テーブルの穴は周囲から補われる。補われた値に依存するノードは、このケースの分類を状態として持つ（:ref:`sec-aero-quality`）。残差が下がりきらないだけのケースは、失敗にならず、分類（``unfinished`` など）を持って受け入れられる（:ref:`IY-F529 <IY-F529>`）。3 行目は、RANS の第 1 段（一次精度の起動）が時間の上限に達したケースである。
 
 主な原因
-    反復数が足りない。残差が下がらない。
+    解が発散した。履歴が 20 行に満たない。RANS の第 1 段が ``timeout_minutes`` に達した。
 
 対処
-    iterations や timeout_minutes を増やすか、メッシュを見直す。
+    メッシュを見直し、``cfl`` を下げる。短い ``iterations`` で試しているときは、20 以上にする。
 
 関連
     :ref:`sec-cfd-int-convergence`、:ref:`sec-cfd-int-rans-accept`
@@ -1987,6 +1991,54 @@ IY-F123
 関連
     :ref:`sec-cfd-native`
 
+.. _IY-F124:
+
+IY-F124
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-F124]: <restart.dat|restart_startup.dat> is incomplete: <reason>; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again when the table is built again (`ignisyeet aero --force` if the run wrote a table)
+    error[IY-F124]: <restart.dat|restart_startup.dat> is missing: SU2 writes it when it finishes; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again when the table is built again (`ignisyeet aero --force` if the run wrote a table)
+
+意味
+    ケースの最後に SU2 が残したリスタートファイル（``restart.dat``、RANS の初期段階では ``restart_startup.dat``）が途中で切れている。ファイルは、変数の数と点の数が先頭に書かれ、それから決まる大きさと一致しなければならない。2 行目は、終わるよう頼んだ（または止めた）SU2 が、最後の書き込みでこのファイルを残さなかったときである。切れたファイルも欠けたファイルも、次のケースの初期値にも、再開にも使わない。ケースは失敗扱いで、結果の表は周囲のケースで補われる。大きさの確認は、書き込みの途中で止められたファイルが、大きさだけ満たして中に書かれなかった部分を持つ場合は見つけられない（SU2 は各プロセスが自分の位置に書く）。そのため SU2 は、書き込みの途中で止めずに、終わるのを待つ。
+
+主な原因
+    SU2 が書き込みの途中で止められた。ディスクの空きがなくなった。
+
+対処
+    ディスクの空きを確かめて再実行する。表ができていれば ``ignisyeet aero --force`` で実行する（付けないと、できた表がそのまま使われる）。解き直されるのは、切れたケースと、ほかの失敗したケースと、SU2 の設定、``rans_base``、メッシュが前と違うケースで、それ以外の終わったケースは使われる（:ref:`sec-cfd-resume`）。繰り返すときは、``su2.log`` の終わりを添えて報告する。
+
+関連
+    :ref:`sec-cfd-int-convergence`
+
+.. _IY-F125:
+
+IY-F125
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-F125]: <surface_flow.vtk|surface_flow.csv> is incomplete: <reason>; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again when the table is built again (`ignisyeet aero --force` if the run wrote a table)
+    error[IY-F125]: <surface_flow.vtk|surface_flow.csv> is missing: SU2 writes it when it finishes; SU2 was stopped while it was writing the file, or the disk is full. The case is solved again when the table is built again (`ignisyeet aero --force` if the run wrote a table)
+
+意味
+    ケースの最後に SU2 が残した壁面の出力（``surface_flow.vtk`` または ``surface_flow.csv``）が途中で切れている。2 行目は、終わるよう頼んだ（または止めた）SU2 が、最後の書き込みでこのファイルを残さなかったときである。VTK は点、セル、各量の値の数が先頭に書かれ、それと実際の数が一致しなければならない。CSV は VTK の点の数だけの行を持ち、最後が改行で終わらなければならない。切れたファイルは壁面の :math:`y^+` の確認にも、:math:`C_p` の読み取りにも使わない。ケースは失敗扱いで、結果の表は周囲のケースで補われる。
+
+主な原因
+    SU2 が書き込みの途中で止められた。ディスクの空きがなくなった。
+
+対処
+    ディスクの空きを確かめて再実行する。表ができていれば ``ignisyeet aero --force`` で実行する（付けないと、できた表がそのまま使われる）。解き直されるのは、切れたケースと、ほかの失敗したケースと、SU2 の設定、``rans_base``、メッシュが前と違うケースで、それ以外の終わったケースは使われる（:ref:`sec-cfd-resume`）。
+
+関連
+    :ref:`sec-cfd-int-convergence`
+
 .. _IY-F501:
 
 IY-F501
@@ -2068,7 +2120,7 @@ IY-F504
     warning[IY-F504]: roll damping at M=<M>: using the Barrowman Clp (<value>): <reason>
 
 意味
-    そのマッハ数のロール減衰を CFD から得られず、Barrowman の値を使う。
+    そのマッハ数のロール減衰を CFD から得られず、Barrowman の値を使う。このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` に入る（Mach 数ごとの採用元は ``clp``）。
 
 主な原因
     ロール用ケースが失敗した。
@@ -2091,16 +2143,17 @@ IY-F505
     warning[IY-F505]: RANS: some cases have no per-marker CFx columns; the table takes the base from CFD for all of them
 
 意味
-    一部のケースに境界ごとの CFx 列がないため、全ケースで底面抗力を CFD から取る。
+    RANS のケースの履歴に、境界ごとの軸力の列（壁面の ``CFx(wall)`` と底面の ``CFx(base)``\ 。``CFx@wall`` の形も読む）がないケースがある。そのケースの軸力は底面を含む全体の力なので、モデルの底面抗力を足すと底面を二重に数える。そこで、すべてのケースで底面抗力を CFD から取る。``rans_base = "model"`` でも表の底面抗力は CFD の底面の力になり、表を作るときに :ref:`IY-F548 <IY-F548>` が出て、その理由にこのコードが示される。列のないケースについては :ref:`IY-F506 <IY-F506>` も出る。すべてのケースで列がないときは、このワーニングは出ず、IY-F506 だけが出る。
+    このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` に入る。
 
 主な原因
-    ケースの SU2 出力列が揃っていない。
+    SU2 が境界ごとの空力係数を履歴に書かなかった。RANS のケースは、壁面と底面の境界ごとの空力係数を履歴に書くように SU2 を設定する。その列を上の名前で書くのは、インストーラが入れる SU2 8.3.0 である。別の版の SU2（``aero.cfd.su2``、``aero.cfd.prefix``、環境変数で指定したもの）では、列の名前や有無が変わることがある。
 
 対処
-    対応は不要である。
+    インストーラの SU2 8.3.0 を使い、列のなかったケースのディレクトリの ``done.json`` を削除して ``ignisyeet aero --force`` を実行する（使う SU2 を変えても表の識別子は変わらないので、付けないと前の表がそのまま使われる）。そのケースだけが解き直され、境界ごとの列が書かれれば、底面抗力は ``rans_base`` の設定どおりになる。列のなかったケースは、``cfd_report.json`` の ``axial_breakdown`` で ``cfd_wall_ca`` が ``null`` の行である。
 
 関連
-    :ref:`sec-cfd-rans-use`
+    :ref:`sec-cfd-rans-use`、:ref:`sec-cfd-base-check`
 
 .. _IY-F506:
 
@@ -2114,16 +2167,19 @@ IY-F506
     warning[IY-F506]: RANS: the history has no per-marker CFx(wall) column; the axial force is the monitored total, which includes the base cap
 
 意味
-    壁面の CFx 列がないため、軸力は底面を含む合計である。
+    RANS のケースの履歴に、壁面の ``CFx(wall)`` の列（境界ごとの軸力の列）がない。そのケースの軸力は、底面を含む全体の力である。すべてのケースで列がないときはこのワーニングだけが出て、一部のケースだけのときは :ref:`IY-F505 <IY-F505>` も出る。
+    底面抗力は、どちらの設定でも CFD が底面に積分した力になる。``rans_base = "model"``\ （既定）では、モデルの底面抗力を足すと底面を二重に数えるので足さず、表の底面抗力は CFD の底面の力になり、表を作るときに :ref:`IY-F548 <IY-F548>` が、その表を使う飛翔では :ref:`IY-O553 <IY-O553>` が出る。その理由には、すべてのケースで列がないときはこのコードが、一部のケースだけのときは IY-F505 が示される。
+    ``rans_base = "cfd"`` では、表の底面抗力は設定どおり CFD の底面の力である。ただし、壁面と底面の力が分かれていないので、``cfd_report.json`` の ``axial_breakdown`` の ``cfd_wall_ca`` と ``cfd_base_ca`` は ``null`` で、底面の力の相互比較（:ref:`sec-cfd-base-check`）には CFD の底面の力の値がなく、``cfd-gci`` は壁面と底面の軸力（``ca_wall``、``ca_base``）を求めない。
+    このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` に入る。
 
 主な原因
-    SU2 の出力列がない。
+    SU2 が境界ごとの空力係数を履歴に書かなかった。インストーラの SU2 8.3.0 以外の版の SU2 では、列の名前や有無が変わることがある（:ref:`IY-F505 <IY-F505>`）。
 
 対処
-    対応は不要である。
+    :ref:`IY-F505 <IY-F505>` と同じである。インストーラの SU2 8.3.0 を使い、列のなかったケース（``axial_breakdown`` で ``cfd_wall_ca`` が ``null`` の行。すべてのケースで列がないときは全ケース）のディレクトリの ``done.json`` を削除して ``ignisyeet aero --force`` を実行する。列が書かれれば、底面抗力は ``rans_base`` の設定どおりになる。
 
 関連
-    :ref:`sec-cfd-rans-use`
+    :ref:`sec-cfd-rans-use`、:ref:`sec-cfd-base-check`
 
 .. _IY-F507:
 
@@ -2137,7 +2193,7 @@ IY-F507
     warning[IY-F507]: the table is held at its M = <M> values above | below M = <M> (no Mach extrapolation of the CFD data)
 
 意味
-    CFD の最大（最小）マッハ数の外側では、端の値を保持する。
+    CFD の最大（最小）マッハ数の外側では、端の値を保持する。このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` に入る（境界の Mach 数は ``mach_clamped_above`` と ``mach_clamped_below``）。
 
 主な原因
     計算したマッハ数の範囲がテーブルの範囲より狭い。
@@ -2160,10 +2216,10 @@ IY-F508
     warning[IY-F508]: <n> RANS case(s) accepted with a stalled residual, not converged (coefficients averaged over two windows; a stalled residual needs only <x> orders below the reference, convergence <y>): <cases>; check them in cfd_cases.csv (rans_verdict, residual_drop)
 
 意味
-    残差が止まったまま受け入れた RANS ケースがある。
+    残差が止まったまま受け入れた RANS ケースがある。係数は二つの窓の平均である。このケースは、履歴の分類が ``converged`` でも収束したケースとは数えず、依存する係数表のノードは ``stalled`` の状態を持つ（:ref:`sec-aero-quality`）。
 
 主な原因
-    残差が基準まで下がりきらなかった。
+    残差が基準まで下がりきらずに止まった。または、残差は十分に下がったが、係数が一定にならなかった（分類の ``reason`` の文で分かる）。
 
 対処
     cfd_cases.csv で該当ケースを確認する。
@@ -2183,7 +2239,7 @@ IY-F509
     warning[IY-F509]: zero-angle asymmetry at M=<M>: <force> at alpha = beta = 0 (<x> % of CN at <a> deg = <cn>)<hint>; <fate>
 
 意味
-    迎角 0 度で、対称な機体なら 0 になる横力が出ている。
+    迎角 0 度で、対称な機体なら 0 になる横力が出ている。このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` に入る（Mach 数ごとの値は ``zero_angle``）。
 
 主な原因
     フィンの分解能不足、底面の非対称な後流、メッシュの非対称。
@@ -2252,7 +2308,7 @@ IY-F512
     warning[IY-F512]: the CAD file holds <n> disjoint solids; all of them are walls of the CFD mesh
 
 意味
-    CAD ファイルに離れた複数のソリッドがあり、すべてが壁になる。
+    CAD ファイルに離れた複数のソリッドがあり、すべてが壁になる。``aero`` では画面に出ず、``cfd_report.json`` の ``warnings`` と ``step`` の ``warnings`` に入る。``cfd-check --mesh`` では、CAD の壁面の報告の中に出る。
 
 主な原因
     別部品を含んだまま書き出した。
@@ -2275,7 +2331,7 @@ IY-F513
     warning[IY-F513]: geometry error <e> m exceeds half the wall size (<w> m)
 
 意味
-    壁面の形状誤差が wall_size の半分を超えている（失敗の閾値は max_geometry_error）。
+    壁面の形状誤差が wall_size の半分を超えている（失敗の閾値は max_geometry_error）。このワーニングは画面には出ず、``cfd_report.json`` の ``warnings`` と、``fidelity`` の ``fidelity``\ （``stl_fidelity.json`` と同じ内容）の ``warnings`` に入る。``cfd-check --mesh`` の形状の忠実度の報告には、誤差の値が出る。
 
 主な原因
     wall_size に対して形状が細かい。
@@ -2285,6 +2341,82 @@ IY-F513
 
 関連
     :ref:`sec-cfd-fidelity`
+
+.. _IY-F514:
+
+IY-F514
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F514]: aero.cfd: mesh quality[ (mesh of M=<Mach>)]: <n> of <N> tetrahedra (<fraction>) have a SICN below 0.01 (smallest <value>; <m> are below 0.05): flat tetrahedra make the discretisation error of their neighbourhood larger than the cell size says; compare these counts between the levels of a grid study
+
+意味
+    SICN（1 が理想の形、0 に近いほど平らにつぶれた形）が 0.01 を下回る四面体の割合が、10 万分の 1 を超える。計算は止まらない。その四面体のまわりの離散化誤差は、セルの大きさから期待するよりも大きくなりうる。
+    最小の SICN は 1 個のセルの値なので、警告の判定には使わず、数だけを示す。
+    RANS は Mach 数ごとにメッシュを作るので、メッシュごとに判定し、``(mesh of M=<Mach>)`` でどの Mach 数のメッシュかを示す。
+
+主な原因
+    扁平な四面体が、層の上面やフィンの縁のように形状が細かく変わる場所にできた。Basic Finner の RANS では、SICN の最も小さい四面体が、層の上面にあるフィンの前縁の手前の扁平な四面体で、:ref:`IY-F515 <IY-F515>` の最大の比をつくる四面体と同じだった。
+
+対処
+    ``mesh_stats.json`` の ``quality_counts``\ （``sicn_below_0_01``、``sicn_below_0_05``、``sicn_min``）を段ごとに比べる。格子収束を調べるときは、細かい段で扁平な四面体の割合が増えていないことを確かめる。
+
+関連
+    :ref:`sec-cfd-size-factor`
+
+.. _IY-F515:
+
+IY-F515
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F515]: aero.cfd: mesh quality[ (mesh of M=<Mach>)]: at <n> of <N> faces at the top of the prism layer (<fraction>) the height of the tetrahedron on the face and the height of the last prism layer differ by a factor of more than 100 (largest <value>; 99.9 % of the faces are within <value>): the extremes are single flat tetrahedra on the layer top, observed in front of the leading edge of the fins
+
+意味
+    RANS のプリズム層の上面の面で、その上の四面体の高さと最後の層の高さが 100 倍を超えて違う面の割合が、1 万分の 1 を超える。比は大きいほうを小さいほうで割った値で、どちらが大きい場合も含む。計算は止まらない。
+    最大の比は 1 個のセルの値なので、警告の判定には使わず、値だけを示す。
+    Mach 数ごとにメッシュを作る RANS では、メッシュごとに判定し、``(mesh of M=<Mach>)`` でどの Mach 数のメッシュかを示す。
+
+主な原因
+    層の上面の三角形に、扁平な四面体が付いた。Basic Finner では、フィンの前縁の手前で、高さが最後の層の高さよりずっと低い（数百分の一）四面体が、最大の比をつくっていた。層の上面の大部分では比は 2 前後で、99.9 % の面は約 10 以内である。
+
+対処
+    ``mesh_stats.json`` の ``quality_counts``\ （``bl_top_faces_above_100``、``bl_top_ratio_p99_9``、``bl_top_ratio_max``）を段ごとに比べる。扁平な四面体は :ref:`IY-F514 <IY-F514>` にも数えられる。
+
+関連
+    :ref:`sec-cfd-size-factor`
+
+.. _IY-F516:
+
+IY-F516
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F516]: aero.cfd: RANS mesh of M = <Mach>: the fin-tip edge refinement (<size> mm on <n> tip face(s)) is not used, the mesh is made without it: <reason>; the normal force of the fins then has the larger discretisation error of the coarser tip edges
+
+意味
+    RANS の CAD のモデルのメッシュで、フィンの翼端の面の縁を細かくしたメッシュが使えなかったので、その Mach 数では細かくしないメッシュで解く。計算は止まらない。
+    ``<reason>`` は理由で、細かくしたメッシュが品質の条件を満たさない（層の上面の大きさの比の 99 % 値、比が 10 を超える面の割合、翼端の近くの四面体の SICN の最小値のどれか）、gmsh がすべての試行で異常終了した、メモリが足りなかった、ほかの理由でメッシュができなかった、のどれかである。
+    その Mach 数のフィンの法線力には、翼端の縁の要素の大きさによる離散化の誤差が、細かくしたメッシュより大きく残る（:ref:`sec-lim-cfd-open`）。
+    同じ形状と設定では同じ結果になるので、やり直しても同じ Mach 数で同じ警告が出る。
+
+主な原因
+    翼端の面の縁の要素が層の上面の四面体に比べて小さすぎ、層の上面で大きさが急に変わった。または gmsh の四面体の生成が、細かくした縁のまわりで異常終了した。
+
+対処
+    警告が出た Mach 数の法線力は、細かくしたメッシュより翼端の解像度の誤差が大きいものとして扱う。係数表の ``provenance`` と ``cfd_report.json`` の Mach 数ごとのメッシュの記録に、どの Mach 数で細かくしなかったかが残り、``ignisyeet report`` のレポートの空力の節にも示される。``wall_size`` を少し変えると、gmsh の結果が変わってメッシュができることがある。``size_factor`` の段の列で一部の段だけに出たときは、``cfd-gci`` はその Mach 数の段の組を同じ問題とみなさない（:ref:`IY-F547 <IY-F547>`。段の列での対処もそこにある）。
+
+関連
+    :ref:`sec-cfd-tip-edges`
 
 .. _IY-F520:
 
@@ -2298,16 +2430,16 @@ IY-F520
     warning[IY-F520]: unconverged: <reason>; coefficients averaged over the last <n> iterations
 
 意味
-    残差が止まったままケースを受け入れた。
+    残差が止まったままケースを受け入れた。RANS では、停滞の判定（残差が基準から下がって止まり、係数が 2 窓にわたって動かない）が成り立った。Euler では、履歴の分類が ``stalled`` か ``limit_cycle`` になり、係数が 2 窓にわたって動かなかったので、その場で止めた。係数は 2 窓の平均である。このケースは、履歴の分類が ``converged`` でも収束したケースとは数えず、依存する係数表のノードは ``stalled`` の状態を持つ（:ref:`sec-aero-quality`）。
 
 主な原因
-    残差が基準まで下がらなかった。
+    残差が基準まで下がらずに止まった。または、残差は十分に下がったが、係数が一定にならなかった（分類の ``reason`` の文で分かる）。
 
 対処
     cfd_cases.csv を確認する。
 
 関連
-    :ref:`sec-cfd-int-rans-accept`
+    :ref:`sec-cfd-int-rans-accept`、:ref:`sec-cfd-int-convergence`
 
 .. _IY-F521:
 
@@ -2321,13 +2453,13 @@ IY-F521
     warning[IY-F521]: limit cycle: coefficients averaged over the last <n> iterations
 
 意味
-    係数が周期的に振動するため、窓で平均した。
+    係数が周期的に振動するため、窓で平均した。このケースは、履歴の分類が ``converged`` でも収束したケースとは数えず、依存する係数表のノードは ``limit_cycle`` の状態を持つ（:ref:`sec-aero-quality`）。
 
 主な原因
     底面後流などの非定常性。
 
 対処
-    対応は不要である。
+    cfd_cases.csv で係数のばらつきを確かめる。飛翔で空力の効く範囲にあるケースなら、そのノードを使った ``sim`` と ``dispersion`` は終了ステータス 3 で終わる（:ref:`IY-O034 <IY-O034>`）。
 
 関連
     :ref:`sec-cfd-int-rans-accept`
@@ -2413,7 +2545,7 @@ IY-F525
     warning[IY-F525]: the warm start failed (<reason>); solved again from the freestream
 
 意味
-    前のケースからの暖機スタートが失敗し、一様流から計算し直した。
+    前のケースからの暖機起動が失敗し、一様流から計算し直した。
 
 主な原因
     暖機元の解が合わなかった。
@@ -2469,3 +2601,452 @@ IY-F527
 
 関連
     :ref:`sec-cfd-int-rans-stages`
+
+.. _IY-F528:
+
+IY-F528
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F528]: <n> of <total> cases are not converged: <k> unfinished (<cases>); <k> stalled (<cases>); <k> limit_cycle (<cases>); <k> diverged (<cases>); their coefficients carry an iterative error, see convergence, worst_equation and worst_equation_drop in cfd_cases.csv and convergence in cfd_report.json
+
+意味
+    履歴の分類が収束していないケースがある。残差がまだ下がっていた（unfinished）、収束の手前で残差が止まった（stalled）、残差が止まって係数が周期的に振動している（limit_cycle）、解が発散した（diverged）のいずれかである。括弧の中はケースのディレクトリ名で、6 件を超えると残りは件数で示す。
+    このワーニングが数えるのは分類だけである。分類が ``converged`` でも、停滞（:ref:`IY-F508 <IY-F508>`）、振動、受け入れ（未収束）の判定で受け入れた RANS のケースは収束していないケースで、係数表のノードにもそう引き継がれるが、この一覧には入らない。その数は実行の最後の ``CFD`` の完了の行（プレーンモードでは ``Aero table: CFD`` の行）の ``unconverged`` に、名前は ``cfd_report.json`` の ``unconverged_cases`` にある（:ref:`sec-aero-quality`）。
+
+主な原因
+    反復の上限か時間の上限に達した。残差が下がりきらないまま止まった。底面の後流などの非定常な流れで係数が振動している。メッシュの品質や条件が厳しく、解が発散した。
+
+対処
+    cfd_cases.csv の ``convergence`` と ``worst_equation`` で、ケースごとの状態と、下がりの足りない方程式を確かめる。``iterations`` を増やす、``cfl`` を下げる、メッシュを見直して再実行する。収束していないケースの係数は、反復の誤差を含むものとして扱う。
+
+関連
+    :ref:`sec-cfd-int-classification`
+
+.. _IY-F529:
+
+IY-F529
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F529]: not converged at the end of the run (<iteration limit|timeout|SU2 convergence stop>): classified <unfinished|stalled|limit_cycle|converged>: <reason>; coefficients averaged over the last <n> iterations
+
+意味
+    反復の上限、時間の上限、または SU2 自身の停止まで、早期終了の条件を満たさなかったが、履歴の分類が ``converged``、``unfinished``、``stalled``、``limit_cycle`` のいずれかだったので、ケースを受け入れた。係数は最後の反復の平均で（Euler は反復数の 1/4、2 以上 100 以下。RANS は ``stable_window`` 反復）、``done.json`` の ``convergence`` に分類の根拠が残る。係数表の該当するノードの状態は、Euler のケースでは分類で、分類が ``converged`` なら収束している。RANS のケース（``rans_verdict`` が ``not_converged``）は、分類が ``converged`` でも収束したケースとは数えず、ノードは ``unfinished``\ （分類がそれより悪ければその分類）の状態を持つ（:ref:`sec-aero-quality`）。
+
+主な原因
+    反復が足りない。残差が下がりきらないまま止まった。係数が周期的に振動している。収束と分類されても、残差の目標に達していない、または係数がまだ動いている。
+
+対処
+    ``reason`` が示す方程式や係数を確かめ、``iterations`` を増やして再実行する。収束していないケースの係数は、反復の誤差を含むものとして扱う。
+
+関連
+    :ref:`sec-cfd-int-convergence`、:ref:`sec-cfd-int-classification`
+
+.. _IY-F530:
+
+IY-F530
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F530]: the stop rule is met at iteration <n>, but the SU2 processes cannot be found among the children of the MPI launcher; SU2 runs on to its end
+    warning[IY-F530]: stopped at iteration <n> by the stop rule, but the SU2 processes could not be found among the children of the MPI launcher to ask them to finish; SU2 ran on to iteration <m>. The case is judged at iteration <n>; its restart and surface files are those of the end of the run
+    warning[IY-F530]: <k> of <total> cases ran past their stop decision because the SU2 processes could not be found among the children of the MPI launcher: <x> iterations more than decided in all
+
+意味
+    早期終了の条件を満たしたが、SU2 に終了を頼めなかった。SU2 に終わりを頼むときは、MPI の起動プログラム（``mpirun``）ではなく、SU2 のプロセスだけに知らせる。起動プログラムに知らせると、ジョブ全体が中断され、SU2 が出力ファイルを書いている途中で止められるからである。SU2 のプロセスが起動プログラムの下に見つからなかったので、SU2 は反復の上限まで走った。ケースは判断した反復の係数で扱い、リスタートファイルと壁面の出力ファイルは走りきったときのものになる。1 行目は判断した時点にすぐ出る。2 行目はケースが終わったときに出て、``done.json`` に残る。3 行目は実行の最後に出て、ケースごとの行（``case <名前>: decided at iteration <n>, ran to iteration <m>``）とともに ``cfd_report.json`` の ``warnings`` に入る。ケースごとの行は画面には出ず、``cfd_report.json`` にだけ入る。余分な反復の数が、余分な計算時間の目安である。
+
+主な原因
+    SU2 の実行ファイルの名前が、設定した ``aero.cfd.su2`` のファイル名と違う（起動用のスクリプトを挟んでいる）。プロセスの一覧を読めない環境である。
+
+対処
+    ``aero.cfd.su2`` に SU2_CFD の実行ファイルそのものを指定する。
+
+関連
+    :ref:`sec-cfd-int-convergence`
+
+.. _IY-F531:
+
+IY-F531
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F531]: SU2 exited with <status> after it was asked to finish; its output files passed the checks
+    warning[IY-F531]: SU2 was killed: it did not exit within <s> s of the request to finish (or the time limit was reached without a process to ask); its output files passed the checks, which cannot see a part of a restart file that was never written
+
+意味
+    終わるよう頼んだ SU2 が、正常に（終了ステータス 0 で）終わらなかった。出力ファイルは確認を通っているので、ケースは受け入れられる。1 行目は SU2 が 0 以外の終了ステータスで終わった場合、2 行目は待っても終わらず、強制的に止めた場合である。強制的に止めたときの出力ファイルは、大きさの確認では見つからない欠けを持つことがある。
+
+主な原因
+    SU2 が最後の書き込みの後でエラーになった。MPI の終了処理が失敗した。ファイルの書き込みが遅く、待つ時間（300 秒）に収まらなかった。
+
+対処
+    ``su2.log`` の終わりを読む。強制的に止めたケースは、そのケースの ``done.json`` を削除して ``ignisyeet aero --force`` を実行し、解き直す。同じ実行の中でそのケースの ``restart.dat`` から暖機起動した後続のケース（結果の表の ``warm_start`` が真で、同じ Mach 数の隣の迎角や横滑り角のケース）はそのリスタートファイルを読んでいて、その結果を残しているので、それらの ``done.json`` も削除する。
+
+関連
+    :ref:`sec-cfd-int-convergence`
+
+.. _IY-F532:
+
+IY-F532
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F532]: the warm start was not used (<reason>); solved again from the freestream
+    warning[IY-F532]: the first-order startup restart was not used (<reason>); the startup is run again
+
+意味
+    リスタートファイルが、このケースと違う定式化で書かれているか、定式化の記録がなかった（無次元の計算では、記録のないファイルを使わない）。SU2 は読み込むときに単位を換算しないので、使うと壊れた初期値になる。前のケースからの暖機起動は、一様流から解き直した。起動の段の解は、起動からやり直した。理由には、記録された定式化と、このケースの ``REF_DIMENSIONALIZATION`` が書かれる。
+
+主な原因
+    ``nondimensional`` の違う設定で作ったケースのディレクトリを、作業ディレクトリにコピーした。定式化は、リスタートファイルの横の記録ファイル（``restart.dat.formulation``、``restart_startup.dat.formulation``）にあり、ファイルの中身は見ない。そのため、記録ファイルごとコピーしたときと、無次元の計算で記録のないリスタートファイルを置いたときに、この警告が出る。
+    次の場合は検出されない。記録ファイルを残したままリスタートファイルだけを差し替えたとき（記録の定式化のファイルとして読まれる）。SI 単位の計算に、記録のない無次元のリスタートファイルを置いたとき（記録のないファイルは SI 単位の解として読まれる）。
+    設定を変えて通常どおり実行し直したときは、終わったケースが使われず、リスタートファイルも記録も書き直されるので、この警告は出ない。
+
+対処
+    対応は不要である。解き直したケースは、一様流から始めた結果として扱われる。警告を出さないようにするには、手で入れたリスタートファイルを、記録ファイルとともに取り除く。リスタートファイルを入れる場合は、同じ定式化の実行が書いたものを、記録ファイルとともに入れる。
+
+関連
+    :ref:`sec-cfd-int-rans-stages`
+
+.. _IY-F535:
+
+IY-F535
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F535]: the cold start stalled <d> orders below the peak of its startup (a converged case needs 3); solved again from the converged case <case>: converged; CA differs by <x> % of the force scale, CN by <y> %, the centre of pressure by <z> body lengths (tolerances 0.5 % of the force scale and 0.002 body lengths)
+
+意味
+    RANS の停滞したケースを、同じ Mach 数で迎角が最も近い収束したケース ``<case>``\ （同じ距離に二つあれば迎角の大きい方）の解から 2 次精度の段だけ解き直し、その結果をこのケースの結果にした。解き直しは通常の規則で収束と判定され、係数も停滞した結果と許容（力の大きさの 0.5 %、圧力中心は機体長の 0.002。法線力が小さいときはモーメント）以内で一致した。
+    上のメッセージは、一様流から始めたケースが、密度の残差を起動の段の最大値から 3 桁下げられずに停滞したときのものである。下がりは、停滞の判定が測る直近の窓の中央値と、収束の判定が測る直近 20 反復の最大値の小さい方で、``<d>`` はその値である。起動の段の最大値は 2 次精度の段で残差が下がりきる値の 2〜3 桁上にしかないので、収束の条件に届かない。``recheck_stalls = "any"`` でほかの停滞したケースを解き直したときは、頭が ``the cold start stalled;`` または ``the warm start stalled;`` になる（:ref:`cfg-aero-cfd-recheck_stalls`）。
+    迎角 0 のケースで、表がその法線力とモーメントを使わないとき（``recheck_match = "table"``、:ref:`cfg-aero-cfd-recheck_match`）は、軸力だけを比べる。メッセージは ``CA differs by <x> % of the force scale; the table does not read the normal force and moment of this case (every angle of its Mach number has a result at both signs), so they are not compared: CN differs by <y> % ...`` となり、比べなかった差も載る。
+    停滞したケースのファイルは、一様流から始めたケースなら ``case_cold.cfg``、``su2_cold.log``、``history_cold.csv``、``history_startup_cold.csv``、``surface_flow_cold.csv``、``surface_flow_cold.vtk``、``done_cold.json``、隣のケースの解から始めたケースなら ``case_stalled.cfg``、``su2_stalled.log``、``history_stalled.csv``、``surface_flow_stalled.csv``、``surface_flow_stalled.vtk``、``done_stalled.json`` として残る。
+    隣のケースは、停滞したケースと同じ連鎖の解から始めているので、一致は、解が始め方によらないことまでは示さない。
+
+対処
+    対応は不要である。
+
+関連
+    :ref:`IY-F536 <IY-F536>`、:ref:`sec-cfd-int-rans-accept`
+
+.. _IY-F536:
+
+IY-F536
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F536]: the cold start stalled <d> orders below the peak of its startup (a converged case needs 3); solved again from the converged case <case>: <reason>; the cold result is kept
+
+意味
+    :ref:`IY-F535 <IY-F535>` と同じく、停滞したケースを隣の収束したケースから解き直したが、解き直しを採らなかった。理由に、解き直しが収束しなかったこと、収束しても係数が許容を超えて違ったこと（差の数値が出る）、または ``recheck_stalls = "cold"`` では隣のケースの解から始めたケースの解き直しを採らないこと（``recheck_stalls = "cold" does not take the re-solve of a warm start``）が出る。ケースの結果は停滞した結果のままで、係数表のノードは ``stalled`` の状態を持つ。隣のケースの解から始めたケースでは、末尾が ``the stalled result is kept`` になる。解き直しのファイルは ``case_warm.cfg``、``su2_warm.log``、``history_warm.csv``、``surface_flow_warm.csv``、``surface_flow_warm.vtk``、``done_warm.json`` として残る。
+    前の実行で確かめたケースは、次に表を作るときに、解き直さずに今の ``recheck_stalls`` と ``recheck_match`` で判定し直す。採るかどうかが変われば、残っている二つの結果のうち採る方がそのケースの結果になり、警告もそれに合わせて :ref:`IY-F535 <IY-F535>` か IY-F536 になる。
+
+主な原因
+    係数が違うときは、解が始め方によって違うところに落ち着いた（流れが一つに定まらない）か、停滞した結果の係数がまだ動いていた。
+
+対処
+    二つの履歴を比べる。``iterations`` を増やしても係数が動き続けるなら、その Mach 数と迎角の結果は使わないか、メッシュを見直す。
+
+関連
+    :ref:`IY-F535 <IY-F535>`、:ref:`cfg-aero-cfd-recheck_stalls`、:ref:`cfg-aero-cfd-recheck_match`、:ref:`sec-cfd-int-rans-accept`
+
+.. _IY-F537:
+
+IY-F537
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F537]: classified <status> on the scales its coefficients enter the table with (<reason>); on its own scales the run was classified <status> (<reason>)
+
+意味
+    Euler のケースを、係数が表に入るときの大きさで分類し直したら、計算のときの分類（ケース自身の力の大きさで比べた分類）と違う状態になった。軸力は表がそのノードに持つ軸力係数と比べ、``alpha_mode`` が ``mirror`` か ``offset`` の迎角 0 のケースでは、法線力とモーメントを同じ Mach 数で最も小さい正の迎角のケースの大きさで比べる（:ref:`sec-cfd-int-classification`）。ケースの状態、係数表のノードの状態、収束していないケースの数は、分類し直した状態をとる。係数とケースの ``done.json`` は計算のときのままである。
+
+主な原因
+    迎角 0 の Euler のケースで、圧力による小さな軸力や、ほぼ 0 の法線力とモーメントの揺れが、ケース自身の力の大きさに対しては許容を超えたが、表に入るときの大きさに対しては許容の内だった。
+
+対処
+    対処は要らない。理由の数値で、どの係数がどれだけ揺れていたかを確かめられる。
+
+関連
+    :ref:`IY-F528 <IY-F528>`、:ref:`IY-F529 <IY-F529>`、:ref:`sec-cfd-int-classification`
+
+.. _IY-F540:
+
+IY-F540
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F540]: refinement ratio <name> = <r> is below 1.3: Celik et al. recommend a ratio of at least 1.3 for an observed order to be reliable
+
+意味
+    隣り合う 2 つの段の細かさの比が 1.3 を下回る。1.1 以上なので格子収束指標は求めるが、差が小さく、反復の誤差や丸めの影響を受けやすいので、観測された次数の信頼性が下がる。
+
+主な原因
+    段の倍率を、セル数が約 2 倍ずつ増える :math:`2^{-1/3}`\ （比 1.26）にした。
+
+対処
+    比が 1.3 以上になるように、段の倍率の間隔を広げる。
+
+関連
+    :ref:`sec-cfd-gci-run`
+
+.. _IY-F541:
+
+IY-F541
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F541]: observed order <p> (<nominal|measured> ratios) differs from the formal order 2 by more than 1
+
+意味
+    観測された次数が 0.5 から 3 の範囲内にあるが、スキームの形式的な次数 2 から 1 を超えて離れている（1 未満）。格子収束指標は求めるが、解が漸近範囲に入っていないか、誤差に離散化以外の成分がある可能性がある。
+
+主な原因
+    衝撃波や特異点の近くの量。壁面の薄い領域に支配される量。
+
+対処
+    次数が小さい量の GCI は大きめに出る。さらに細かい段を加えて、漸近範囲の確認（G7）を行う。
+
+関連
+    :ref:`sec-cfd-gci`
+
+.. _IY-F542:
+
+IY-F542
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F542]: the prism layer band (0..T) is <x> % off the nominal ratio <r> between <DIR> and <DIR>: it is known not to follow size_factor exactly
+
+意味
+    プリズム層の中のセルの大きさの中央値の比が、公称の比から 5 % を超えて外れている。層の外側の帯がそろっていれば、相似の条件（G3）は満たされるとして続ける。
+
+主な原因
+    フィンの縁の細い帯と、厚さが形状で制限された柱が、倍率ほど細かくならない。
+
+対処
+    対応は不要である。層の中の細かさが段で異なることを承知して結果を読む。
+
+関連
+    :ref:`sec-cfd-size-factor`
+
+.. _IY-F543:
+
+IY-F543
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F543]: asymptotic range not tested: the series has fewer than 4 levels, so the GCI rests on the assumption that the levels are in the asymptotic range
+
+意味
+    段が 3 つなので、漸近範囲の条件（G7）を確かめていない。求めた格子収束指標には「asymptotic range not tested」の印が付く。3 つの段だけでは、GCI の比は必ず 1 になり、何も確かめられない。
+
+主な原因
+    3 つの段だけで実行した。
+
+対処
+    4 つ以上の段で実行すると、隣り合う 2 組の次数と GCI を比べて漸近範囲を確かめる。
+
+関連
+    :ref:`sec-cfd-gci`
+
+.. _IY-F544:
+
+IY-F544
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F544]: observed order <p> (<nominal|measured> ratios) is outside 0.5 to 3; the conservative rule uses p = <p'>, Fs = 3
+
+意味
+    観測された次数が 0.5 から 3 の範囲の外にある（0.25 から 10 の内側）。報告する GCI は出る。保守的な規則（安全係数 3、次数は 0.5 以上 2 以下）がその次数と安全係数を決めるためである。Celik らの GCI（``GCI_Celik``）は、この範囲の外では ``not computed (G6)`` とし、値を出さない。
+
+主な原因
+    衝撃波や特異点に支配された量、メッシュが漸近範囲に入っていない段、差が小さく反復の誤差の影響を受けやすい量。
+
+対処
+    報告する GCI は条件付きの推定のままである。さらに細かい段を加えて、次数と漸近範囲（G7）を確かめる。
+
+関連
+    :ref:`sec-cfd-gci`
+
+.. _IY-F545:
+
+IY-F545
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F545]: the reported GCI is <g> % of |f1|: the discretisation uncertainty exceeds the value itself, so this family does not establish even the sign of the quantity; refine further or treat the quantity as unresolved
+    warning[IY-F545]: the least-squares uncertainty is <u> % of |f1|: the discretisation uncertainty exceeds the value itself, so this family does not establish even the sign of the quantity; refine further or treat the quantity as unresolved
+
+意味
+    報告する GCI（1 つ目の形）か、4 段以上での最小二乗の不確かさ（2 つ目の形、:ref:`sec-cfd-gci-ls`）が、最も細かい段の値の 100 % を超える。離散化の不確かさが値そのものより大きく、この段の組では値の符号も定まらない。この量は求まっていないものとして扱う。結果は ``computed`` のまま残り、GCI では ``result`` の欄に ``GCI above 100 % of f1: not resolved``、最小二乗では ``ls_flags`` の欄に ``U above 100 % of f1: not resolved`` が付く。終了ステータスは変わらない。
+
+主な原因
+    値が段の間の変化に比べて小さい量（0 に近い量）。次数が小さく、安全係数 3 と合わせて GCI が大きくなる。
+
+対処
+    さらに細かい段を加える。値が 0 に近い量は、絶対値の GCI（``gci_fine_abs``）か、量の単位の最小二乗の不確かさ（``ls_u_abs``）で扱う。
+
+関連
+    :ref:`sec-cfd-gci`
+
+.. _IY-F546:
+
+IY-F546
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F546]: the least-squares fit is poor (sigma = <s> is not below the data range parameter Delta = <d>): the values scatter as much as they change between the levels, so the uncertainty is <k> (3 sigma/Delta) times the error estimate, sigma and the scatter; check the similarity of the meshes and the iterative error
+
+意味
+    4 段以上での最小二乗の不確かさ（:ref:`sec-cfd-gci-ls`）で、選んだ当てはめの標準偏差 :math:`\sigma` が、段の間の平均の変化 :math:`\Delta_\phi` を下回らない。値のばらつきが段の間の変化と同じくらいあり、当てはめは列を表していない。不確かさは、安全係数の代わりに :math:`3\sigma/\Delta_\phi` を誤差の推定、:math:`\sigma`、最も細かい段のずれの和に掛けた値で、大きくなる。結果は ``computed`` のまま残り、``ls_flags`` の欄に ``poor fit: sigma >= Delta`` が付く。終了ステータスは変わらない。
+
+主な原因
+    段のメッシュが相似でない。反復の誤差が残っている。段が粗く、流れの特徴をとらえきれていない。
+
+対処
+    ``cfd-check --mesh`` で段のメッシュの相似を確かめ、反復を増やす。段を加えると、ばらつきと変化の比が確かめやすくなる。
+
+関連
+    :ref:`sec-cfd-gci-ls`
+
+.. _IY-F547:
+
+IY-F547
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F547]: the fin-tip edges of the meshes are refined on some levels and not on others (M <Mach>: <level> refined, <level> not refined, ...): the levels are different meshes, not one mesh refined by size_factor
+
+意味
+    ``cfd-gci`` で、ある Mach 数のメッシュのフィンの翼端の縁（:ref:`sec-cfd-tip-edges`）が、細かくした段と細かくしなかった段に分かれている。翼端の縁を細かくできないメッシュは細かくしないメッシュに代わるので、同じ設定の段でも Mach 数ごとに分かれることがある。段の差に ``size_factor`` 以外の違いが混ざるので、その Mach 数の量では同じ問題の条件（G2）を満たさないものとし、その 3 段の格子収束指標は求めない（終了ステータスは :ref:`IY-O048 <IY-O048>` の 3）。ほかの Mach 数の量は、その Mach 数のメッシュの翼端の縁で判断する。細かくしなかったメッシュと、記録のない出力先（前の版で作った段）は、細かくしていないものとして比べる。すべての段に記録がないときは一致とみなし、ほかの条件で判断する。
+
+主な原因
+    一部の段でだけ、翼端を細かくしたメッシュが品質の条件を満たさなかったか、gmsh が異常終了した（:ref:`IY-F516 <IY-F516>` がその段の計算で出ている）。
+
+対処
+    すべての段の ``wall_size`` を同じ値に少し変えて作り直すか、細かくしなかった段の ``size_factor`` を少し変えて作り直すと、gmsh の結果が変わってメッシュができることがある。``wall_size`` は段の設定のハッシュ（G2）に入るので、一部の段だけ変えると段の差に ``size_factor`` 以外の違いが混ざる。そろわないときは、すべての段を ``tip_refinement = false`` で作り直して比べる。
+
+関連
+    :ref:`sec-cfd-gci`、:ref:`sec-cfd-tip-edges`
+
+.. _IY-F548:
+
+IY-F548
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F548]: the base drag of the table is the CFD base force (<cause>), "CFD base: unqualified cross-check": a single run does not evaluate the grid and closure sensitivity of the base force (grid_sensitivity and closure_sensitivity are not evaluated at any Mach number); M <Mach>: <gate> fails, <gate> not evaluated, ...; the model base (rans_base = "model", the default) is the base drag the flight model is built on
+
+意味
+    RANS の係数表の底面抗力が、RANS が底面に積分した力である。``<cause>`` はその理由で、``rans_base = "cfd"`` か、履歴に部品ごとの ``CFx`` の列がなく、軸力が底面を含む全体の力になったこと（一部のケースだけなら :ref:`IY-F505`、すべてのケースなら :ref:`IY-F506`。設定が ``"model"`` でも底面は CFD の値になる）である。表の底面抗力は RANS が底面に積分した力で、適格性を確認していない相互比較の値のラベル（``CFD base: unqualified cross-check``）が付く（:ref:`sec-cfd-base-check`）。1 回の計算では、近い後流のメッシュとの関係（``grid_sensitivity``）も乱流モデルとの関係（``closure_sensitivity``）も確かめられないので、どの Mach 数でもこの二つは確かめていない。メッセージは、それに加えて、1 回の計算で確かめる条件（迎角 0 のケースの収束、近い後流の細分化、公表された底面圧力の帯）を満たさない、または確かめられない Mach 数を挙げる。係数表の記録と ``cfd_report.json`` の ``base_crosscheck`` に、Mach 数ごとの条件と、モデルの底面抗力との差がある。
+
+主な原因
+    CFD の底面の力を係数表の底面抗力に選んだ。または、SU2 の履歴に部品ごとの ``CFx`` の列がなかった。
+
+対処
+    列がないときは :ref:`IY-F505` の対処（:ref:`IY-F506` も同じ）で列を出して作り直す。相互比較の値として見るだけなら ``rans_base`` を消し（既定の ``"model"``\ ）、CFD の底面の力は記録の相互比較の値で見る。CFD の底面の力で表を作るときは、``wake_refinement = true`` で近い後流を細かくし、迎角 0 のケースを収束させる。それでもラベルは変わらない。
+
+関連
+    :ref:`sec-cfd-base-check`、:ref:`sec-cfd-wake-box`、:ref:`IY-O553 <IY-O553>`
+
+.. _IY-F549:
+
+IY-F549
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F549]: the near wake of the meshes is refined on some levels and not on others (M <Mach>: <level> wake refined, <level> wake not refined, ...): the levels are different meshes, not one mesh refined by size_factor
+
+意味
+    ``cfd-gci`` で、ある Mach 数のメッシュの近い後流（:ref:`sec-cfd-wake-box`）が、細かくした段と細かくしなかった段に分かれている。段の差に ``size_factor`` 以外の違いが混ざるので、その Mach 数の量では同じ問題の条件（G2）を満たさないものとし、その 3 段の格子収束指標は求めない（終了ステータスは :ref:`IY-O048 <IY-O048>` の 3）。底面の平面がないために細かくしなかったメッシュと、記録のない出力先（前の版で作った段）は、細かくしていないものとして比べる。すべての段に記録がないときは一致とみなし、ほかの条件で判断する。
+
+主な原因
+    段によって ``wake_refinement`` の設定が違う。
+
+対処
+    すべての段を同じ ``wake_refinement`` で作り直す。
+
+関連
+    :ref:`sec-cfd-gci`、:ref:`sec-cfd-wake-box`
+
+.. _IY-F551:
+
+IY-F551
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-F551]: the warm start diverged (<reason>); solved again from the same restart with the CFL of the SA equation at 0.2 of the flow CFL
+
+意味
+    RANS のケースで、隣のケースの解から始めた暖機起動が発散して止められたので、同じ解から、乱流量（SA の方程式）の CFL 数だけを流れの CFL 数の 0.2 倍にして、一度だけ解き直した。流れの CFL 数の上限、フラックス、再構成、制限関数は最初の試行と同じである。``<reason>`` は、発散を止めた規則が挙げる理由である。解き直しは、ほかの暖機起動と同じ規則で判定される。
+    解き直しも発散したときは、一様流から解き直す（:ref:`IY-F525 <IY-F525>`）。停滞した冷えた始めのケースの解き直し（:ref:`IY-F535 <IY-F535>`）では、解き直しを諦めて冷えた始めの結果のままにする（:ref:`IY-F536 <IY-F536>`）。
+
+主な原因
+    暖機元の解が、このケースの条件に合わなかった。
+
+対処
+    対応は不要である。
+
+関連
+    :ref:`sec-cfd-int-rans-stages`、:ref:`IY-F525 <IY-F525>`、:ref:`IY-F536 <IY-F536>`
+

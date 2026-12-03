@@ -41,8 +41,8 @@
 //! (clamped PCHIP) ratio CFD / Barrowman of the usable Mach numbers.
 
 use crate::config::FlowModel;
-use crate::config::ShapeSymmetry;
-use crate::forces::{hybrid_axial, scale_damping, BodyCoeffs6};
+use crate::config::{AlphaMode, ShapeSymmetry};
+use crate::forces::{axial_terms, scale_damping, AxialRow, BodyCoeffs6};
 use crate::table::{grid, odd_slope, Pchip};
 use aero::table::{angle_axis, Coeffs6, TableMeta};
 use aero::{AeroModel, AeroTable, Extrapolation};
@@ -155,6 +155,11 @@ pub struct GeneralFill {
     pub slopes: Vec<Slopes>,
     pub yaw_from_pitch: bool,
     pub clp: Vec<ClpEntry>,
+    /// The CFD axial coefficient and every empirical increment at the solved Mach numbers, zero sideslip and the
+    /// angles of attack inside the CFD region (`alpha >= 0`), as [`crate::forces::axial_terms`] computed them.
+    /// The table holds the values at these Mach numbers (`cx = -ca`); between them it interpolates the totals.
+    #[serde(default)]
+    pub axial: Vec<AxialRow>,
 }
 
 /// Inputs of [`build_general`].
@@ -179,6 +184,28 @@ pub struct GeneralInput<'a> {
     pub fin_edges_in_cfd: bool,
     /// RANS: the base-cap force is in the CFD axial coefficient; otherwise the Barrowman base drag is added.
     pub base_from_cfd: bool,
+}
+
+impl GeneralInput<'_> {
+    /// The same input with other `points`: the dependence of the table on a case is measured by building it again with
+    /// the case changed ([`crate::quality::dependence`]).
+    pub fn with_points<'b>(&'b self, points: &'b [SolvedPoint6]) -> GeneralInput<'b> {
+        GeneralInput {
+            points,
+            roll: self.roll,
+            model: self.model,
+            flow: self.flow,
+            source_hash: String::new(),
+            extrapolation: self.extrapolation,
+            shape: self.shape,
+            average: self.average,
+            offset: self.offset,
+            mach_step: self.mach_step,
+            fin_cant_ref_deg: self.fin_cant_ref_deg,
+            fin_edges_in_cfd: self.fin_edges_in_cfd,
+            base_from_cfd: self.base_from_cfd,
+        }
+    }
 }
 
 fn key(a: f64, b: f64) -> (i64, i64) {
@@ -253,6 +280,21 @@ fn complete(pts: &[(f64, f64, BodyCoeffs6)], shape: ShapeSymmetry, average: bool
         }
     }
     out
+}
+
+/// Whether the table built from the points of Mach number `mach` uses the normal force and pitch moment (`CZ`, `Cm`) of its
+/// `(0, 0)` point in `mode` ([`complete`]): `offset` subtracts them from every point; `mirror` subtracts them too, and the average
+/// with the mirror images cancels them only where the image of every point at a nonzero angle of attack is solved; a `single`
+/// table of an axisymmetric shape sets them to zero, of another shape it keeps them. Measured on [`complete`] itself, which is
+/// linear in the coefficients: the points that have coefficients, with a unit `CZ` and `Cm` at `(0, 0)` and zero elsewhere.
+pub fn zero_angle_normal_read(points: &[SolvedPoint6], mach: f64, shape: ShapeSymmetry, mode: AlphaMode) -> bool {
+    let unit = BodyCoeffs6 { cz: 1.0, cm: 1.0, ..BodyCoeffs6::default() };
+    let pts: Vec<(f64, f64, BodyCoeffs6)> = points
+        .iter()
+        .filter(|p| p.mach == mach && p.coeffs.is_some())
+        .map(|p| (p.alpha_deg, p.beta_deg, if p.alpha_deg == 0.0 && p.beta_deg == 0.0 { unit } else { BodyCoeffs6::default() }))
+        .collect();
+    complete(&pts, shape, mode == AlphaMode::Mirror, mode == AlphaMode::Offset).values().any(|c| c.cz != 0.0 || c.cm != 0.0)
 }
 
 type Acc = BTreeMap<(i64, i64), ([f64; 6], usize)>;
@@ -371,8 +413,27 @@ fn slopes_of(mach: f64, map: &BTreeMap<(i64, i64), BodyCoeffs6>, d: f64) -> Opti
     Some(Slopes { mach, cna_pitch, xcp_pitch, cna_yaw, xcp_yaw })
 }
 
+/// The Barrowman model expanded to the grid of the general table (total angle up to 90 deg): the part of the table that
+/// does not depend on the cases, which [`build_general_with`] can be given when a table is built again and again.
+pub fn model_table(inp: &GeneralInput) -> AeroTable {
+    let model = inp.model;
+    let o = &model.opt;
+    let step = if inp.mach_step > 0.0 { inp.mach_step } else { o.mach_step };
+    let mut mo = o.clone();
+    mo.mach_step = step;
+    mo.alpha_max_deg = 90.0;
+    mo.alpha_step_deg = 1.0;
+    let mm = AeroModel::new(model.geom.clone(), mo);
+    AeroTable::build(&mm, String::new(), inp.extrapolation).to_general(angle_axis(180.0, 30.0, 2.0, 10.0), angle_axis(90.0, 30.0, 2.0, 10.0))
+}
+
 /// Builds the general table (see the module documentation).
 pub fn build_general(inp: &GeneralInput) -> Result<(AeroTable, GeneralFill)> {
+    build_general_with(inp, None)
+}
+
+/// [`build_general`] with the model table of [`model_table`] already made for `inp` (`None`: made here).
+pub fn build_general_with(inp: &GeneralInput, model_tab: Option<&AeroTable>) -> Result<(AeroTable, GeneralFill)> {
     let model = inp.model;
     let o = &model.opt;
     let step = if inp.mach_step > 0.0 { inp.mach_step } else { o.mach_step };
@@ -382,12 +443,14 @@ pub fn build_general(inp: &GeneralInput) -> Result<(AeroTable, GeneralFill)> {
     let d = 2.0 * model.geom.ref_radius;
 
     // Barrowman model expanded to the grid (total angle up to 90 deg).
-    let mut mo = o.clone();
-    mo.mach_step = step;
-    mo.alpha_max_deg = 90.0;
-    mo.alpha_step_deg = 1.0;
-    let mm = AeroModel::new(model.geom.clone(), mo);
-    let mt = AeroTable::build(&mm, String::new(), inp.extrapolation).to_general(alphas.clone(), betas.clone());
+    let made;
+    let mt = match model_tab {
+        Some(t) => t,
+        None => {
+            made = model_table(inp);
+            &made
+        }
+    };
 
     let mut solved: Vec<f64> = inp.points.iter().map(|p| p.mach).collect();
     solved.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -428,7 +491,11 @@ pub fn build_general(inp: &GeneralInput) -> Result<(AeroTable, GeneralFill)> {
                 let f = field.eval(a, b);
                 let (t, th) = (at(a, b), at(ah, bh));
                 let total = (ah.to_radians().cos() * bh.to_radians().cos()).clamp(-1.0, 1.0).acos();
-                let (ca_on, ca_off) = hybrid_axial(inp.flow, inp.fin_edges_in_cfd, inp.base_from_cfd, model, m, total.min(std::f64::consts::PI - total), -f[0]);
+                let terms = axial_terms(inp.flow, inp.fin_edges_in_cfd, inp.base_from_cfd, model, m, total.min(std::f64::consts::PI - total), -f[0]);
+                let (ca_on, ca_off) = (terms.ca_on, terms.ca_off);
+                if b == 0.0 && a >= 0.0 && ah == a && bh == b {
+                    fill.axial.push(AxialRow { mach: m, alpha_deg: a, terms });
+                }
                 nodes.push([
                     -ca_on + t.cx_on - th.cx_on,
                     -ca_off + t.cx_off - th.cx_off,
@@ -705,6 +772,21 @@ mod tests {
         assert!(!fill.yaw_from_pitch);
         let c = t.lookup6(1.0, 0.0, 0.0);
         assert!((c.sq[0] - 2.3).abs() < 0.02 && (c.sq[1] / c.sq[0] - 1.05).abs() < 0.01 && (c.sr[0] - c.sq[0]).abs() < 0.02);
+        // The axial terms at the solved Mach numbers (zero sideslip, alpha 0 to 12 deg in 2 deg steps): the table holds -ca there.
+        assert_eq!(fill.axial.len(), 4 * 7);
+        for r in &fill.axial {
+            let c = t.lookup6(r.mach, r.alpha_deg.to_radians(), 0.0);
+            assert!((-c.cx_off - r.terms.ca_off).abs() < 1e-9 && (-c.cx_on - r.terms.ca_on).abs() < 1e-9, "{r:?} vs {c:?}");
+            let sum = r.terms.ca_cfd
+                + r.terms.friction
+                + r.terms.base
+                + r.terms.fin_edges
+                + r.terms.fin_te_base
+                + r.terms.boattail
+                + r.terms.extra
+                + r.terms.roughness;
+            assert!((sum + r.terms.floor_off - r.terms.ca_off).abs() < 1e-12);
+        }
     }
 
     #[test]
@@ -845,5 +927,40 @@ mod tests {
         let (model_base, cfd_base) = (build(false).lookup6(0.5, 0.0, 0.0), build(true).lookup6(0.5, 0.0, 0.0));
         assert!((-cfd_base.cx_off - (0.3 + b.extra + r)).abs() < 1e-6, "{}", cfd_base.cx_off);
         assert!((-model_base.cx_off - (0.3 + b.base + b.extra + r)).abs() < 1e-6, "{}", model_base.cx_off);
+    }
+
+    #[test]
+    fn the_general_table_reads_the_zero_angle_normal_force_unless_the_mirror_images_cancel_it() {
+        let p = |a: f64, b: f64, solved: bool| SolvedPoint6 {
+            mach: 0.5,
+            alpha_deg: a,
+            beta_deg: b,
+            coeffs: solved.then_some(BodyCoeffs6 { cx: -0.3, cy: 0.01 * b, cz: -0.05 * a, cl: 0.0, cm: 0.08 * a, cn: -0.02 * b }),
+        };
+        // Whether the completed points change when the (0, 0) normal force and pitch moment change.
+        let changes = |pts: &[SolvedPoint6], shape: ShapeSymmetry, mode: AlphaMode| {
+            let raw = |moved: bool| -> Vec<(f64, f64, BodyCoeffs6)> {
+                pts.iter()
+                    .filter_map(|q| q.coeffs.map(|c| (q.alpha_deg, q.beta_deg, c)))
+                    .map(|(a, b, c)| if moved && a == 0.0 && b == 0.0 { (a, b, BodyCoeffs6 { cz: c.cz + 0.01, cm: c.cm + 0.02, ..c }) } else { (a, b, c) })
+                    .collect()
+            };
+            let done = |moved: bool| complete(&raw(moved), shape, mode == AlphaMode::Mirror, mode == AlphaMode::Offset);
+            done(false).iter().zip(done(true).iter()).any(|((_, x), (_, y))| (x.cz, x.cm) != (y.cz, y.cm))
+        };
+        let every = [p(0.0, 0.0, true), p(4.0, 0.0, true), p(-4.0, 0.0, true), p(0.0, 4.0, true), p(4.0, 4.0, true), p(-4.0, 4.0, true)];
+        let one_side = [p(0.0, 0.0, true), p(4.0, 0.0, true), p(-4.0, 0.0, false), p(0.0, 4.0, true), p(4.0, 4.0, true), p(-4.0, 4.0, true)];
+        for (pts, shape, mode, read) in [
+            (every.as_slice(), ShapeSymmetry::Axisymmetric, AlphaMode::Mirror, false),
+            (&one_side, ShapeSymmetry::Axisymmetric, AlphaMode::Mirror, true),
+            (&every, ShapeSymmetry::PitchPlane, AlphaMode::Mirror, true),
+            (&every, ShapeSymmetry::None, AlphaMode::Mirror, true),
+            (&every, ShapeSymmetry::Axisymmetric, AlphaMode::Offset, true),
+            (&every, ShapeSymmetry::Axisymmetric, AlphaMode::Single, false),
+            (&every, ShapeSymmetry::PitchPlane, AlphaMode::Single, true),
+        ] {
+            assert_eq!(zero_angle_normal_read(pts, 0.5, shape, mode), read, "{shape:?} {mode:?} {pts:?}");
+            assert_eq!(changes(pts, shape, mode), read, "{shape:?} {mode:?} {pts:?}");
+        }
     }
 }

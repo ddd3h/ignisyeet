@@ -67,6 +67,32 @@ manifold3d の行は ``surface = "stl"`` のときだけ検査される。
 ``examples/sample_step.toml`` では、節点数 560092、セル数 2690207、壁面の三角形数 479830、SICN の最小値 0.071、平均 0.783、0.05 未満のセル 0 である。
 このメッシュは本番の計算にも使われる。
 
+RANS は Mach 数ごとにメッシュを作る（:ref:`sec-cfd-prism-per-mach`）。
+``--mesh`` が作って表示するのは、そのうち最大の Mach 数のメッシュである。最初の層が最も薄く、層の数が最大で、サンプル機体と Basic Finner では節点数も最大である。
+続けて、すべての Mach 数の最初の層の高さと層の数が、メッシュを作らずに計算して並べられる。
+ほかの Mach 数のメッシュは ``aero`` が作る。``examples/sample_rans.toml`` の表示は次のようになる。
+
+.. code-block:: text
+
+   Mesh …/out_rans/cfd/mesh-M2/mesh.su2 (built): 735366 nodes, 1676105 cells, 25804 wall triangles, 25.0s
+     RANS: a run builds one mesh per Mach number (in <workdir>/mesh-M<mach>/); the mesh above is that of M = 2, the largest. First layer of each:
+       M = 0.3: first height 3.15e-6 m, 40 prism layers
+       M = 0.8: first height 1.30e-6 m, 45 prism layers
+       M = 1.2: first height 9.05e-7 m, 47 prism layers
+       M = 2: first height 5.72e-7 m, 49 prism layers
+
+``--mesh`` は、続けて ``size_factor`` と、壁からの距離の帯ごとのセル数と大きさを表示する。
+大きさは、セルの体積の 3 乗根（セルの長さ）の中央値と 90 パーセンタイルである。
+帯の境は、機体の全長 :math:`L` の 0.01 倍、0.1 倍、1 倍と、RANS ではプリズム層の厚さ :math:`T` である。
+:math:`T` が 0.01 :math:`L` より厚いときは、0.01 :math:`L` の境はなくなる。
+壁からの距離は、セルの中心から壁面（``wall`` と ``base``）までの距離で測る。プリズムのセルは層の帯に入る。
+同じ設定で ``size_factor`` だけを変えた複数の段では、帯ごとの大きさの比が倍率の比になる（:ref:`sec-cfd-size-series`）。
+メッシュの品質は、最小値ではなく数で示す。最小の SICN と最大の大きさの比は 1 個のセルの値だからである。
+``--mesh`` は、SICN が 0.05 未満と 0.01 未満の四面体の数と、RANS では層の上面の面の数、面の大きさの比の 99.9 パーセンタイル、比が 10 を超える面と 100 を超える面の数を表示する。
+大きさの比は、層の上面の面に付いた四面体の高さと、その下の最後の層の高さの、大きいほうを小さいほうで割った値である。
+SICN が 0.01 未満の四面体が 10 万分の 1 を超えると :ref:`warning[IY-F514] <IY-F514>`、比が 100 を超える面が層の上面の 1 万分の 1 を超えると :ref:`warning[IY-F515] <IY-F515>` が出る。
+どちらも計算は止めない。最小の SICN、最大の比、これらの数と帯ごとの大きさは、``mesh_stats.json`` と ``cfd_report.json`` に段ごとに記録される。
+
 .. _sec-cfd-native:
 
 SU2 の構築
@@ -127,7 +153,10 @@ CFD で係数表を作る
 
 同時に動かすケース数は、``[resources]`` の ``memory_gb``\ （既定は使えるメモリ）に収まるまで自動で減らされ、``note: aero.cfd: parallel_cases reduced from … to …`` が出る。
 1 ケースの見積もりが予算を超えるときは、メッシュを作ったあと、計算の前にエラーで止まる。``wall_size`` を大きくするか、``ranks_per_case`` を減らす。
+RANS の 1 ケースの見積もりは、そのケースの Mach 数のメッシュによる。Mach 数ごとにメッシュが違うので、``aero`` は全 Mach 数のメッシュのうち最も大きい見積もりで同時ケース数を決める。ケースはどの Mach 数のものも同時に動くからである。1 つのケースが読むメッシュは自分の Mach 数の 1 つだけである。
 ``ranks_per_case`` と ``parallel_cases`` の積は、使えるスレッド数以内にする。どちらも 0 にすると自動になる。資源の考え方は :ref:`sec-cost-cfd` にある。
+
+.. _sec-cfd-resume:
 
 係数表の作成と中断からの再開
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -138,12 +167,22 @@ CFD で係数表を作る
 
 ケースが順に解かれ、終わると ``out_cfd/`` に ``aero_table.csv`` と付随ファイル ``aero_table.json``、``cfd_cases.csv``、``cfd_report.json`` が書かれる。
 失敗したケースと未収束のケースがあれば、最後にまとめて表示される。
+表が作れずにエラーで終わる実行（最小または最大の Mach 数のケースがすべて失敗した場合など）でも、``cfd_cases.csv`` と ``cfd_report.json`` は書かれ、失敗したケースの行とその分類が載る。
 続けて ``ignisyeet sim`` や ``ignisyeet dispersion`` を実行すると、この表が使われる。作った表を別の設定でも使うときは、``aero.method = "table"`` で読み込む。
 
 所要時間の目安は :ref:`sec-cost-cfd` にある。
 
-途中で止めた（Ctrl-C、SIGTERM、時間切れ）あと、同じ設定で ``ignisyeet aero`` をもう一度実行すると、終わったケースは解き直さず、残りだけが解かれる。
-最初からやり直すには、出力先の下の ``cfd`` ディレクトリ（``workdir`` で変えられる）を削除する。
+途中で止めた（Ctrl-C、SIGTERM、時間切れ）あと、同じ設定で ``ignisyeet aero`` をもう一度実行すると、終わったケースは解き直さず、残りだけが解かれる（``--force`` で作り直している途中で止めたときは、もう一度 ``--force`` を付ける）。
+終わったケースを使うかどうかは、表を作るときにケースごとに決まる。出力先に今の入力と設定で作った ``aero_table.csv`` があると、``aero`` は表をそのまま使い、ケースを確かめない（:ref:`sec-cost-reuse`）。
+``aero --force`` は表を作り直すが、そのときも、SU2 の設定、``rans_base``、メッシュが前と同じケースは解き直さずに使う。
+``recheck_stalls`` と ``recheck_match`` を変えても、終わったケースは解き直さない。前の実行の停滞の解き直しを、残っている結果から判定し直して表を作る。``recheck_stalls = "any"`` にして新しく選ばれた停滞は、そのケースと確かめに使う隣のケースを解き直す。リスタートファイルは前の実行の終わりに消えているので、そのケースは一様流から解き直す（:ref:`sec-cfd-int-rans-accept`）。
+最初からやり直すには、出力先の下の ``cfd`` ディレクトリ（``workdir`` で変えられる）を削除して、``ignisyeet aero --force`` を実行する。
+一部のケースだけを解き直すには、そのケースのディレクトリ（``m0.600_a04.00`` の形の名前）の ``done.json`` を削除して、``ignisyeet aero --force`` を実行する。
+失敗したケースは ``done.json`` を持たず、理由と、残した履歴の分類を ``failed.json`` に残す。このファイルは再開には使われないので、失敗したケースは表を作るたびに解き直される。失敗したケースがあっても表はできるので、設定を変えずに解き直すには ``--force`` を付ける。
+リスタートファイルが途中で切れた結果は再利用せず、そのケースを解き直す。
+RANS では、Mach 数を足して実行し直すと、足した Mach 数のメッシュだけが作られ、ほかの Mach 数のメッシュとケースの結果は使い回される。
+ケースの SU2 の設定は、メッシュのファイルを絶対パスで指すが、終わったケースを使い回すかは、作業ディレクトリの場所を除いた設定で決める。そのため、出力先や作業ディレクトリを別の場所に写したり動かしたりしても、メッシュも終わったケースも使い回される。
+メッシュを使い回すかは、形状から計算した数（輪郭の座標や要素の大きさなど）を有効数字 12 桁に丸めて比べて決める。浮動小数の計算の最後の桁は計算機によって違うことがあるが、その違いではメッシュは作り直されない。そのため、別の計算機に写した作業ディレクトリでも、メッシュも終わったケースも使い回される。
 
 解いたケースを確かめる
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -153,8 +192,8 @@ CFD で係数表を作る
 .. code-block:: text
 
    mach,alpha_deg,status,iterations,residual_first,residual_last,...,wall_seconds,warm_start,...
-   0.3,0,converged,202,-4.81234362e0,-8.02204120e0,...,372.2,false,...
-   0.3,2,converged,352,-3.31429450e-1,-8.96127494e0,...,723.7,true,...
+   0.3,0,converged,170,-4.81234936e0,-7.16678532e0,...,261.9,false,...
+   0.3,2,converged,244,-3.31435186e-1,-7.29067969e0,...,370.4,true,...
 
 ``status`` の意味は次のとおりである。
 
@@ -167,11 +206,14 @@ CFD で係数表を作る
    * - ``converged``
      - 残差が下がり、係数も落ち着いた。そのまま使える
    * - ``accepted``
-     - Euler で、残差の目標には達しないが、係数が落ち着いているので受け入れた。使えるが、``cfd_report.json`` の警告を読む
+     - 残差の目標には達しないが受け入れた。Euler で、密度の残差が 3 桁下がり、係数が落ち着き、分類が ``converged`` になって止めたか、反復の上限や時間の上限まで走って、分類が ``converged``、``unfinished``、``stalled``、``limit_cycle`` のいずれかだった。RANS で、受け入れの条件を満たさないまま反復の上限まで走ったケース（``rans_verdict`` が ``not_converged``）もこうなる。
+       Euler のケースは、分類が ``converged`` なら収束したケースで、依存するノードも収束している。早期終了は分類が ``converged`` のときにだけ止めるので、早期終了したケースはそうである。分類がほかの値なら、ノードはその分類の状態を持つ。
+       RANS のケースは、分類が ``converged`` でも収束したケースとは数えず、依存するノードは ``unfinished``\ （分類がそれより悪ければその分類）の状態を持ち、飛翔の空力の効く引き出しで使うと結果を使えないものとして扱う（:ref:`sec-aero-quality`）。
+       ``convergence`` の列と警告（``IY-F529``）を読む。``converged`` 以外の分類は、係数に反復の誤差が残る
    * - ``unconverged``
-     - RANS で、係数の振動か残差の停滞のまま、直近の窓の平均を受け入れた。係数のばらつきを確かめてから使う
+     - RANS で、係数の振動か残差の停滞のまま、直近の窓の平均を受け入れた。収束したケースとは数えず、依存するノードは ``limit_cycle`` か ``stalled``\ （``rans_verdict`` の判定と分類のうち悪いほう）の状態を持つ。係数のばらつきを確かめる
    * - ``failed``
-     - SU2 のエラーや発散。表の作成では、失敗したケースを飛ばして補間する。原因は実行の最後の ``error[IY-F1nn]`` の行にある
+     - SU2 のエラー、履歴の分類が ``diverged`` か ``unknown``（RANS では、停滞や振動の判定で終わったケースも含む）、出力ファイルの途中での切れや欠け。表の作成では、失敗したケースを飛ばして補間し、補間した値に依存するノードは、そのケースの分類を状態として持つ（:ref:`sec-aero-quality`）。原因は実行の最後の ``error[IY-F1nn]`` の行と、ケースの ``failed.json`` にある
 
 受け入れの条件は :ref:`sec-cfd-int-convergence` と :ref:`sec-cfd-int-rans-accept` にある。
 次に ``cfd_report.json`` で、失敗と未収束のケース（``failed``、``unconverged``、``filled``）、``warnings``、:math:`\alpha=\beta=0` の横方向の力 ``zero_angle``、
@@ -180,8 +222,11 @@ CFD で係数表を作る
 項目の全体は後の節の「CFD の結果ファイル」にある。どこまでが CFD の値で、どこからがモデルで補った値かは :ref:`sec-cfd-trust` にある。
 
 収束の履歴の例を :numref:`fig-cfd-convergence` に示す。
-サンプル機体の Euler で、300 反復まで解くと、密度の残差が :math:`10^{-6}` に達するのは :math:`M=0.8` で約 100 反復、:math:`M=2` で約 80 から 100 反復である。
-:math:`M=0.8` の揚力係数は振動しながら落ち着くので、残差が :math:`10^{-6}` に達した時点の法線力 :math:`C_N` は 300 反復の値より 0.6 % 低い。
+サンプル機体の Euler で、一様流から 300 反復まで解くと、密度の残差が :math:`10^{-6}` に達するのは :math:`M=0.8` で 82〜85 反復、:math:`M=2` で 90〜135 反復である。
+制限関数がすべての反復で働くので、:math:`M=2` の残差はそのあと :math:`10^{-6.8}` から :math:`10^{-5.1}` の間を上下し、それより深くは下がらない。係数はその間も動かない。
+:math:`M=0.8` の法線力 :math:`C_N` は振動しながら落ち着き、振れの幅の半分は 60〜100 反復で 0.5 %、100〜150 反復で 0.24 %、150〜200 反復で 0.05 % である。
+残差が :math:`10^{-6}` に達した 82 反復の :math:`C_N` は、振動の中ほどにあったので 300 反復の値と 0.03 % しか違わないが、振れの幅の分だけ違っていてもおかしくない。
+隣の解から始めた同じケースでは、残差が 43 反復で :math:`10^{-6}` に達し、そのときの :math:`C_N` は係数が落ち着いて止めた値より 1.4 % 低かった（:ref:`sec-cfd-int-convergence`）。
 残差の絶対値ではなく、係数の落ち着きを見るのはこのためである。
 解の流れ場（Mach 数の分布と壁面の圧力係数）は :ref:`sec-cfd-flow` で見る。
 
@@ -190,10 +235,10 @@ CFD で係数表を作る
 .. figure:: /_generated/plots/cfd_convergence.*
    :width: 100%
 
-   サンプル機体の収束の履歴（Euler、``wall_size`` 2 mm、フィンの面 1 mm、142 万セル、一様流からの開始、300 反復）。左は密度の残差、右は :math:`\alpha=4^\circ` の揚力係数。残差が下がっても係数が落ち着くまで反復が続くことを見る。最初の 15 反復ほどの大きな振れは縦軸の範囲の外である。
+   サンプル機体の収束の履歴（Euler、``wall_size`` 2 mm、フィンの面 1 mm、142 万セル、一様流からの開始、300 反復、制限関数はすべての反復で働く）。左は密度の残差、右は :math:`\alpha=4^\circ` の揚力係数。残差が :math:`10^{-6}` に達したあとも係数が振れていること、:math:`M=2` の残差が下がりきらずに上下しても係数は動かないことを見る。最初の 15 反復ほどの大きな振れは縦軸の範囲の外である。
 
 計算で起きる主な失敗は、メモリ不足（SU2 がシグナルで止められる。``parallel_cases`` か ``ranks_per_case`` を減らす）、
-ケースの発散や未収束（メッセージの理由を読む。平らな底面の Euler は収束しないことがある）、
+ケースの発散（メッセージの理由を読む。残差が下がりきらないだけの未収束は失敗にならず、分類つきで受け入れられる。平らな底面の Euler は収束しないことがある）、
 最小または最大の Mach 数のケースがすべて失敗して表を補間できない場合（そのケースの失敗の理由を直す）である。
 コードごとの説明は :ref:`page-reference-error-codes` にある。
 
@@ -212,9 +257,281 @@ RANS で解く
 
 1 ケースのメモリと時間は Euler よりずっと大きい（:ref:`sec-cost-cfd`）。4 mm より細かくすると、メモリの目安を示す警告が出る。
 
-``sample_rans.toml`` の 20 ケース（:math:`M=0.3, 0.8, 1.2, 2`、:math:`\alpha=0, \pm4, \pm8^\circ`）を 4 ランク、2 ケースずつ同時に解くと、15 ケースが ``converged``、5 ケースが ``unconverged`` だった（``doc/data/cfd/rans_table_run.json``。測定の条件は同ファイルの ``machine`` 欄）。
-``unconverged`` が出たら、実行の最後の警告 ``warning[IY-F508]`` と、``cfd_cases.csv`` の ``rans_verdict`` と ``residual_drop`` を読む。
+``sample_rans.toml`` の 20 ケース（:math:`M=0.3, 0.8, 1.2, 2`、:math:`\alpha=0, \pm4, \pm8^\circ`）を既定の設定のまま、8 ランク、4 ケースずつ同時に解くと、20 ケースすべてが ``converged`` で、失敗したケースはなかった。:math:`M=0.3`、0.8、2 の :math:`\alpha=0` は、一様流から始めた解が停滞と判定され（:ref:`IY-F520`）、同じ Mach 数の :math:`\alpha=4^\circ` の解から解き直して収束した（:ref:`IY-F535`）。:math:`M=1.2` の :math:`8^\circ` は、暖機起動が発散して止められたので、同じ元の解から乱流量の CFL 数を下げて解き直して収束した（:ref:`IY-F551`）。全体で 1.1 時間、1 ケースは 443〜772 s であった（解き直したケースは解き直しの時間で、その前の一様流からの解に 673〜1220 s かかった。:math:`M=1.2` の :math:`8^\circ` の時間は、止められた暖機起動の時間を含む。``doc/data/cfd/rans_table_run.json``。計算機と設定は同ファイルの ``machine`` と ``settings`` の欄。:ref:`sec-cfd-rans-table`）。
+収束していないケースの数は、実行の最後の ``CFD`` の完了の行（プレーンモードでは ``Aero table: CFD`` の行）の ``unconverged`` に出て、名前は ``cfd_report.json`` の ``unconverged_cases`` にある。
+そのケースの ``cfd_cases.csv`` の ``rans_verdict``、``residual_drop``、``convergence``、``worst_equation`` を読む。
+警告は判定ごとに違う。停滞したケースは実行の最後の ``warning[IY-F508]`` に並ぶ。振動と受け入れ（未収束）のケースは、そのケースを解いたときの行（``warning[IY-F521]``、``warning[IY-F529]``）にだけ出て、前の実行の結果を再利用したケースには出ない。``warning[IY-F528]`` は分類が収束していないケースだけを並べる（:ref:`sec-cfd-int-rans-accept`）。
 係数表に使う前に、RANS の検証の範囲を確かめる（:ref:`page-vv-rans-verification`）。
+
+この表を ``aero.method = "table"`` で読み込んでサンプルの飛翔を計算すると、``sim`` は終了ステータス 0 で終わる。
+停滞や振動のまま残ったケースのある表では、そのケースに依存する節点を飛翔が通ると、``sim`` は結果のファイルを書いたあと :ref:`IY-O034` で終わる（終了ステータス 3、結果は使えない。対処は :ref:`IY-O034` にある）。依存の及ぶ範囲は :ref:`sec-aero-quality` にある。
+
+.. _sec-cfd-size-series:
+
+格子の系列を作る
+~~~~~~~~~~~~~~~~
+
+格子収束を調べるには、``size_factor`` だけを変えた設定を、段ごとに別の出力先（``[output] dir``）で実行する。
+セル数を段ごとに約 2 倍にするには、倍率を 1、:math:`2^{-1/3}=0.794`、:math:`2^{-2/3}=0.63` に取る。
+倍率が何を変えるかは :ref:`sec-cfd-size-factor` にある。各段のメッシュは ``cfd-check --mesh`` で、計算の前に確かめられる。
+
+.. code-block:: console
+
+   $ ignisyeet cfd-check level1.toml --mesh      # size_factor = 1.0,   [output] dir = "out_l1"
+   $ ignisyeet cfd-check level2.toml --mesh      # size_factor = 0.794, [output] dir = "out_l2"
+   $ ignisyeet cfd-check level3.toml --mesh      # size_factor = 0.63,  [output] dir = "out_l3"
+
+:numref:`tbl-cfd-size-levels` は、サンプル機体（Euler、``wall_size`` 6 mm）と Basic Finner（RANS、STEP の表面、``wall_size`` 1.5 mm、:math:`M=1.832`、フィンの翼端の縁を細かくしないメッシュ ``tip_refinement = false``）の 3 段である。
+どちらも、次の段でセル数は 1.96 倍から 1.98 倍になる。節点数は 1.86 倍から 1.94 倍である。
+
+.. _tbl-cfd-size-levels:
+
+.. list-table:: ``size_factor`` を変えた 3 段のメッシュ（``cfd-check --mesh``。``doc/data/cfd/size_factor_levels.csv``）。括弧内は、SICN が 0.01 未満の四面体の数と、層の上面で大きさの比が 100 を超える面の数
+   :header-rows: 1
+   :widths: 14 9 11 12 13 9 9 11 12
+
+   * - 機体と方式
+     - ``size_factor``
+     - ``wall_size`` [mm]
+     - 節点数
+     - セル数
+     - セル数の比
+     - プリズム層の数
+     - SICN の最小値（0.01 未満の数）
+     - 層の上面の比の最大（100 超の数）
+   * - サンプル機体、Euler
+     - 1
+     - 6.00
+     - 176 557
+     - 823 074
+     -
+     -
+     - 0.044（0）
+     -
+   * -
+     - 0.794
+     - 4.76
+     - 327 668
+     - 1 612 220
+     - 1.96
+     -
+     - 0.066（0）
+     -
+   * -
+     - 0.63
+     - 3.78
+     - 616 161
+     - 3 170 466
+     - 1.97
+     -
+     - 0.046（0）
+     -
+   * - Basic Finner、RANS
+     - 1
+     - 1.50
+     - 533 993
+     - 1 265 542
+     -
+     - 42
+     - 0.0062（1）
+     - 128（1）
+   * -
+     - 0.794
+     - 1.19
+     - 1 024 694
+     - 2 474 849
+     - 1.96
+     - 53
+     - 0.0011（2）
+     - 578（1）
+   * -
+     - 0.63
+     - 0.945
+     - 1 989 601
+     - 4 894 040
+     - 1.98
+     - 66
+     - 0.0019（10）
+     - 280（5）
+
+RANS のプリズム層の厚さは 3 段とも 5.56 mm で、層の数が 42、53、66 と増える。
+層の上面の四面体の大きさは 0.927 mm、0.736 mm、0.584 mm で、比は倍率に等しい。
+壁からの距離の帯ごとの大きさの比を :numref:`tbl-cfd-size-bands` に示す。比は各段の中央値を ``size_factor`` = 1 の段の中央値で割った値で、理想は ``size_factor`` である。
+
+.. _tbl-cfd-size-bands:
+
+.. list-table:: 壁からの距離の帯ごとのセルの長さの中央値 [mm] と、``size_factor`` = 1 の段に対する比（括弧内。``doc/data/cfd/size_factor_bands.csv``）。:math:`L` は機体の全長（サンプル機体 1.5 m、Basic Finner 0.3 m）、:math:`T` はプリズム層の厚さ
+   :header-rows: 1
+   :widths: 24 25 25 26
+
+   * - 機体と帯
+     - 1
+     - 0.794
+     - 0.63
+   * - サンプル機体、0 から 0.01 :math:`L`
+     - 0.922
+     - 0.734（0.797）
+     - 0.586（0.636）
+   * - 0.01 :math:`L` から 0.1 :math:`L`
+     - 6.29
+     - 5.00（0.795）
+     - 3.98（0.633）
+   * - 0.1 :math:`L` から :math:`L`
+     - 41.5
+     - 33.1（0.798）
+     - 26.5（0.638）
+   * - :math:`L` より外側
+     - 1388
+     - 1099（0.791）
+     - 899（0.648）
+   * - Basic Finner、プリズム層（0 から :math:`T`）
+     - 0.218
+     - 0.182（0.835）
+     - 0.147（0.674）
+   * - :math:`T` から 0.1 :math:`L`
+     - 1.064
+     - 0.822（0.773）
+     - 0.654（0.614）
+   * - 0.1 :math:`L` から :math:`L`
+     - 6.42
+     - 5.28（0.823）
+     - 4.11（0.640）
+   * - :math:`L` より外側
+     - 270
+     - 209（0.775）
+     - 166（0.614）
+
+サンプル機体では、どの帯でも比が倍率の 1.5 % 以内（最も外側の帯は 3 % 以内）に収まる。
+Basic Finner の層の外側の帯は、倍率の 4 % 以内である。層の中の比は倍率より大きい（0.84 と 0.67）。
+胴体の壁面の三角形は倍率どおりに小さくなる。三角形の面積の平方根の中央値は 1.01 mm、0.81 mm、0.64 mm で、比は 0.80 と 0.63 である。
+遅れているのは、フィンの縁の細い帯と、厚さが形状で制限された柱である。フィンの縁の帯は幅が形状で決まるので、その三角形は倍率ほど小さくならない。
+厚さが制限された柱は全体の 36 % から 39 % を占め、最初の層の三角形の大きさ（面積の平方根の中央値）は、0.58 mm から 0.56 mm（:math:`\phi=0.63`）とほとんど変わらない。
+
+メッシュの品質は、最小値ではなく数で比べる。Basic Finner では、SICN の最小値は 0.0062、0.0011、0.0019、層の上面の大きさの比の最大は 128、578、280 だが、どちらも 3 段とも、層の上面にあるフィンの前縁の手前の同じ 1 個の扁平な四面体の値である。
+その四面体は、最後の層よりずっと低い。SICN が 0.01 未満の四面体は 1 個、2 個、10 個（四面体 38 万個、77 万個、156 万個のうち）、比が 100 を超える面は 1 面、1 面、5 面（層の上面の 2.1 万面、3.2 万面、5.0 万面のうち）である。
+比が 10 を超える面の割合は 0.11 %、0.17 %、0.07 %、99.9 パーセンタイルは 11.8、13.3、8.1 で、段によらず同じ程度である。
+どの段も警告の基準（SICN が 0.01 未満の四面体が 10 万分の 1、比が 100 を超える面が 1 万分の 1）を超えず、:ref:`IY-F514 <IY-F514>` も :ref:`IY-F515 <IY-F515>` も出ない。最も細かい段の 5 面は基準にほぼ等しい。
+
+最も細かい段（:math:`M=1.832` の RANS）は 489 万セルで、1 ケースのメモリは約 24 GB と見積もられる。
+利用できるメモリが 22.9 GB のマシンでは、メッシュを作ったあとのメモリの検査（:ref:`IY-F002 <IY-F002>`）で止まる。メッシュは作られ、上の値はそのメッシュのものである。
+
+作業ディレクトリには一つのメッシュしか置かれない。同じ出力先で倍率を変えて実行すると、メッシュは作り直され、終わったケースも解き直しになる。
+段ごとに出力先を分ければ、各段のメッシュとケースが残る。
+
+.. _sec-cfd-gci-run:
+
+格子収束指標を求める
+~~~~~~~~~~~~~~~~~~~~
+
+段ごとの出力先ができたら、``ignisyeet cfd-gci`` に渡す。渡す順序は問わず、``size_factor`` の小さい（細かい）順に並べ替えられる。
+出力先は ``ignisyeet aero`` が書いた、CFD の実行の出力先である。``size_factor`` のほかは同じ設定で作る。設定ファイルでは ``[aero.cfd]`` の ``size_factor`` と ``[output]`` の ``dir`` を変え、コマンドラインでは ``--set`` と ``--out`` で変える。
+
+.. code-block:: console
+
+   $ ignisyeet aero cfd.toml --set aero.cfd.size_factor=0.5625 --out out_l1
+   $ ignisyeet aero cfd.toml --set aero.cfd.size_factor=0.75   --out out_l2
+   $ ignisyeet aero cfd.toml --set aero.cfd.size_factor=1.0    --out out_l3
+   $ ignisyeet cfd-gci out_l1 out_l2 out_l3 --out gci.csv --json gci.json
+
+上の倍率は、隣り合う段の公称の比が :math:`0.75/0.5625=1/0.75=4/3=1.333` で、セル数は理論どおりなら段ごとに :math:`(4/3)^3=2.37` 倍になる。
+実際のメッシュのセル数から求める実測の比は、公称の比より小さくなる。Euler のメッシュの測定では 0.6 から 1.1 % 小さかったので、この倍率の実測の比は 1.3 を下回らない見込みであるが、この倍率で作ったメッシュは測っていない。RANS のメッシュは、プリズム層の厚さが ``size_factor`` に比例しないので、さらに小さくなることがある。警告（:ref:`IY-F540 <IY-F540>`）は、公称の比ではなく、実測の比が 1.3 を下回ったときに出る。
+4 段目を加えるときは 0.421875（:math:`=0.75^3`）にする。公称の比は同じ 1.333 である。
+前の節の :math:`2^{-1/3}` ずつの倍率は比が 1.26 で、1.3 を下回るという警告（:ref:`IY-F540 <IY-F540>`）が出る。公称の比が 1.3 をわずかに上回るだけの倍率でも、実測の比が 1.3 を下回れば同じ警告が出る。
+4 つ以上の段を渡すと、連続する 3 段ごとに求め、漸近範囲（:ref:`sec-cfd-gci`）も確かめる。
+さらに、すべての段に誤差の式を当てはめる最小二乗の不確かさ（:ref:`sec-cfd-gci-ls`）も求める。非構造メッシュの段は入れ子にならず、値がばらつく。3 段の GCI が単調性（G5）や漸近範囲（G7）で断る量でも、最小二乗の不確かさは求まることがある。
+
+読むのは、各段の出力先の ``cfd_cases.csv``、``cfd_report.json``、``aero_table.json`` と、作業ディレクトリのメッシュの統計（``mesh/mesh_stats.json``。Mach 数ごとにメッシュを作る実行では ``mesh-M<Mach 数>/mesh_stats.json``、または ``cfd_report.json`` の ``mach_meshes``）、遠方境界の記録（各メッシュの ``params.json``）、ケースごとの ``done.json``、``case.cfg``、``history.csv``\ （RANS の壁と底面の力の反復の不確かさに使う）である。
+作業ディレクトリを消した出力先では、反復の不確かさや遠方境界を確かめられず、その条件（G4、G2）は ``not_tested`` になって GCI は出ない。
+出力先に ``size_factor`` の記録がないと、:ref:`IY-O045 <IY-O045>` で止まる。その段を作り直す。
+``cfd_cases.csv`` に収束の分類（``convergence`` の列）がないケースは ``unclassified`` として扱われ、G4 を満たさないので、終了ステータスは 3 になる。
+分類が ``converged`` でも、``rans_verdict`` が ``stalled``、``limit_cycle``、``not_converged`` の RANS のケースは収束していないケースで、G4 を満たさない。``rans_verdict`` のない Euler のケースは分類で決まり、``status`` が ``accepted``\ （早期終了など）でも分類が ``converged`` なら G4 の収束の条件を満たす。係数表のノードの状態と同じ扱いである（:ref:`sec-aero-quality`）。
+
+画面には、段（``size_factor``、セル数）、細かさの比（公称と実測）、段の条件の結果、量ごとの表が出る。表の列は、量、ケース、最も細かい段の値 ``f1``、次数 ``p``\ （公称の比と実測の比）、外挿値 ``f_ext``、報告する GCI ``GCI_fine``\ （%。保守的な規則）と、その絶対値 ``GCI_fine abs``\ （量の単位）、Celik らの GCI ``GCI_Celik``\ （%。観測された次数が 0.5 から 3 の外では ``not computed (G6)``）、結果 ``result`` である。
+結果は ``computed``、``computed (asymptotic range not tested)``、``not computed: G5 monotone (oscillatory)`` のような形で、求められなかった量は、条件の説明が表の後ろにまとめて出る。
+最後に、求めた量の数と、GCI が条件付きの推定で誤差の上限ではないという 1 行が出る。この 1 行は ``-q`` でも出る。
+報告する GCI が最も細かい段の値の 100 % を超える量は、``result`` に ``GCI above 100 % of f1: not resolved`` が付き、警告（:ref:`IY-F545 <IY-F545>`）が出る。結果は求まったままで、終了ステータスは変わらない。
+
+4 段以上のときは、表の後ろに最小二乗の不確かさの表が出る。列は、量、ケース、``f1``、最も細かい段の不確かさ ``U``\ （``f1`` に対する % と、量の単位）、べき乗の当てはめの次数 ``p``、誤差の推定に使った式 ``fit``、その標準偏差 ``sigma``、安全係数 ``Fs``、結果である。
+結果は ``computed`` か、``not computed: G4 iterative (not_converged)`` のように満たされなかった条件で、条件の説明は表の後ろにまとめて出る。
+求まった不確かさには、印が付くことがある。不確かさが ``f1`` の 100 % を超えるときは ``U above 100 % of f1: not resolved`` と警告（:ref:`IY-F545 <IY-F545>`）、当てはめが悪いとき（:math:`\sigma\ge\Delta_\phi`）は ``poor fit: sigma >= Delta`` と警告（:ref:`IY-F546 <IY-F546>`）である。
+``f1`` が 0 のときは、``f1`` に対する割合が定まらないので ``f1 is 0: no relative uncertainty`` が付き、% の欄は空で、量の単位の不確かさだけが出る。印が付いても結果は求まったままで、終了ステータスは変わらない。
+最後に、最小二乗の不確かさが求まった量の数と、どちらかの見積もりがある量の数が出る。3 段のときは、4 段以上が要るという 1 行だけが出る。
+
+``--out`` の CSV は、量と連続する 3 段の組ごとに 1 行で、値、不確かさ、差、比、公称と実測のそれぞれの次数、外挿値、:math:`e_a`、:math:`e_\mathrm{ext}`、Celik らの GCI（``gci_celik_pct``）、規則が選んだ安全係数と次数（``fs``、``p_gci``）、報告する GCI（``gci_fine_pct``、量の単位では ``gci_fine_abs``）、Celik らの GCI の状態（``gci_celik_status``。``computed`` か ``not computed (G6)``）、7 つの条件の結果、判定の理由と警告を持つ。
+求められなかった行では、GCI と外挿値は空にする。``--json`` は同じ内容に、段の条件（G1 から G3）の結果と、使った閾値を加える。
+
+CSV の最後の 9 列は、最小二乗の不確かさである。量ごとに、最も細かい 3 段の組の行（``L1-L3``）にだけ値が入り、ほかの組の行では空である。
+``ls_u_pct``\ （``f1`` に対する %）と ``ls_u_abs``\ （量の単位）が不確かさ、``ls_p`` がべき乗の当てはめの次数、``ls_fit`` が誤差の推定に使った式、``ls_sigma`` がその標準偏差、``ls_fs`` が安全係数、``ls_phi0`` が厳密な値の推定、``ls_result`` が結果、``ls_flags`` が印（``;`` で区切る）である。
+``ls_fit`` は ``power_law``\ （:math:`\phi_0+\alpha h^p`）、``first_order``\ （:math:`h`）、``second_order``\ （:math:`h^2`）、``first_and_second_order``\ （:math:`h+h^2`）のどれかで、重みを付けた当てはめでは ``_weighted`` が付く。
+求まらなかった量では、``ls_result`` のほかは空である。``f1`` が 0 の量では ``ls_u_pct`` が空である。JSON の同じ行には同じ項目と、すべての当てはめの結果、4 つの条件の結果、警告（``least_squares``）が入る。
+
+二つの見積もりのどちらを使うかは、次のとおりである。両方が求まった量では、報告する GCI（``gci_fine_abs``）と最小二乗の不確かさ（``ls_u_abs``）の大きいほうを使う。片方だけが求まった量では、その値を使う。
+JSON の ``preferred_uncertainty`` は、この規則で選んだ値（``abs`` と ``percent``）と、標準の不確かさに直すときに要る項目を持つ。``source`` は見積もりの種類（3 段の GCI なら ``gci``、最小二乗なら ``least_squares``）、``fs`` は使った安全係数（GCI では報告する GCI の比の保守的な規則の係数、最小二乗では 1.25 か 3）である。
+``poor_fit`` は最小二乗の当てはめが悪い（:math:`\sigma\ge\Delta_\phi`）ことを示し、そのとき ``poor_fit_factor`` が :math:`3\sigma/\Delta_\phi` で、不確かさは安全係数の代わりにこの係数で大きくしてある（:ref:`sec-cfd-gci-ls`）。どちらの見積もりも、不確かさは 95 % の区間を表す。
+
+終了ステータスは、すべての量に不確かさがあるときだけ 0 である。量に不確かさがあるとは、最も細かい 3 段の GCI か、4 段以上での最小二乗の不確かさのどちらかが求まったことをいう。
+どちらも求まらない量があると 3（:ref:`IY-O048 <IY-O048>`）で、入力の誤りは 1（:ref:`IY-O044 <IY-O044>` から :ref:`IY-O047 <IY-O047>`）である。
+JSON の ``summary`` では、終了ステータスが従うのは ``complete``\ （すべての量に不確かさがある）である。``either_computed`` はどちらかの見積もりがある量の数、``least_squares_computed`` は最小二乗の不確かさが求まった量の数、``computed`` と ``all_computed`` は最も細かい 3 段の GCI についての数と判定である。
+4 段以上では、``all_computed`` が ``false`` でも、``complete`` が ``true`` なら終了ステータスは 0 である。
+GCI と最小二乗の不確かさは、メッシュの離散化の誤差だけの推定である。反復の誤差、モデルの誤差、表の補間の誤差は含まない。
+
+.. _sec-cfd-uncertainty:
+
+不確かさの表を作る
+~~~~~~~~~~~~~~~~~~
+
+格子収束指標と最小二乗の不確かさは、落下分散の空力のばらつきにも使える。``cfd-gci`` の結果を ``--json`` で書いておき、``cfd-uncertainty`` に渡すと、落下分散が読む不確かさの表（:ref:`sec-aero-uncertainty-file`）ができる。
+
+.. code-block:: console
+
+   $ ignisyeet cfd-gci out_l1 out_l2 out_l3 out_l4 --json gci.json
+   $ ignisyeet cfd-uncertainty gci.json --out out_l1/aero_uncertainty.csv
+
+表は、係数表と同じディレクトリに置くと、``dispersion.monte_carlo.aero_uncertainty = "table"`` のモンテカルロ解析が読む（別の場所に置くなら ``aero_uncertainty_file``）。
+
+マッハ数ごとに、次の量から三つの列を作る。
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 30 52
+
+   * - 列
+     - 元の量
+     - 値
+   * - ``cn_rel``
+     - ``cna``\ （ゼロ迎角の法線力の傾き）
+     - 相対の標準偏差
+   * - ``ca_rel``
+     - ``ca_cfd``\ （CFD から表に入る軸力。計算した迎角ごと）
+     - 相対の標準偏差
+   * - ``xcp_abs``
+     - ``xcp_alpha0``\ （ゼロ迎角の圧力中心）と ``xcp``\ （計算した迎角ごとの圧力中心）
+     - 標準偏差 [m]
+
+元にする不確かさ :math:`U` は、``cfd-gci`` が量ごとに選んだ値（JSON の ``preferred_uncertainty``）である。最も細かい 3 段の GCI と最小二乗の不確かさ（4 段以上。:ref:`sec-cfd-gci-ls`）の大きいほうで、片方だけが求まった量ではその値である。
+したがって、3 段の GCI が単調性や漸近範囲の条件で断った量でも、最小二乗の不確かさが求まっていれば行ができる。使うのは量の単位の絶対値 ``abs`` と、当てはめが悪いかどうか ``poor_fit`` である。使った安全係数 ``fs`` は、各行の ``source`` に記録する。
+
+:math:`U` は、どの安全係数 :math:`F_s`\ （3 か 1.25）で求めたものでも、包含係数 :math:`k=2` の拡張不確かさ（約 95 % の区間の半幅）として読む。標準偏差は、安全係数に依らず :math:`U/2` である。
+使った安全係数は ``cfd-gci`` の結果と各行の ``source`` に残り、標準偏差には入らない。
+
+最も細かい段の反復の不確かさ（``cfd-gci`` が求めたもの）があれば、二乗和の平方根で加える。離散化の誤差と反復の誤差は独立とみなせるからである。
+``xcp_abs`` は :math:`U` の絶対値（メートル）から求め、``cn_rel`` と ``ca_rel`` は :math:`U` を最も細かい段の値で割った割合から求める。
+
+同じマッハ数に同じ列の量が複数あるとき（迎角ごとの ``ca_cfd`` や ``xcp``）は、標準偏差が最大のものを使う。表の値はマッハ数だけの関数なので、迎角に依らない上側の値にするためである。
+量の行は、最も細かい段を基にしたものだけを使う。4 つ以上の段を渡したときは、最も細かい 3 段の組の行であり、最小二乗の不確かさはすべての段を使った、最も細かい段の値である。表の係数が最も細かい段の値だからである。
+各行の ``source`` には、使った組と安全係数を ``numerical (cfd-gci L1-L3; Fs cn=3 ca=3 xcp=1.25)`` の形で書き、最小二乗の不確かさを使った列は ``; least squares cn ca`` のように添える。
+
+3 段の GCI も最小二乗の不確かさも求められなかった量（適用の条件が満たされなかったもの）は、値を作らない。三つの列がそろわないマッハ数は行を持たず、画面にマッハ数と理由（どの列の、どの量が、どの条件で求まらなかったか。最小二乗の理由も併せて出る）が出て、終了ステータスは 3（:ref:`IY-O061 <IY-O061>`）になる。
+報告された不確かさが値の 100 % を超える量（``cfd-gci`` が ``not resolved`` と記したもの）や、値が 0 に近い量から作った ``cn_rel`` と ``ca_rel`` には、マッハ数ごとにワーニング（:ref:`IY-O562 <IY-O562>`）が出る。相対の標準偏差が極端に大きくなるためで、値は書き換えずに行へ書くので、必要なら手で直す。
+当てはめが悪い最小二乗の不確かさ（``poor_fit``）から作った列にも、行を書いたうえでワーニング（:ref:`IY-O563 <IY-O563>`）が出る。この不確かさは、安全係数の代わりに :math:`3\sigma/\Delta_\phi` 倍で大きくしてあり、データの質が悪いことを値で示している。
+どのマッハ数でもそろわなければ、ファイルを書かず、すでにあるファイルも変えない。表にない範囲のマッハ数は、落下分散が近い行の値で補う（:ref:`sec-aero-uncertainty-file`）ので、行の抜けたマッハ数がある表を使うときは、補われた範囲を確かめる。
+入力の誤りは 1（:ref:`IY-O060 <IY-O060>`）である。
+
+この表の値には、次の限りがある。
+
+* 3 段の GCI も最小二乗の不確かさも離散化の誤差の推定だけで、モデルの誤差を含まない。モデルの誤差は、手で行を書き足して見込む（``source`` に ``numerical+model`` などと書く）。
+* ``ca_cfd`` は、CFD が与える軸力の部分で、摩擦などの経験項を足す前の値である。これに対する割合を、経験項まで含む軸力全体の相対の標準偏差として使うので、値は大きめになる。亜音速で ``ca_cfd`` が 0 に近い Mach 数では、割合が極端に大きくなり、不確かさが値の 100 % を超えたことを示す警告（:ref:`IY-F545 <IY-F545>`）が出ることがある。
+* 不確かさは条件付きの推定で、誤差の上限ではない（:ref:`sec-cfd-gci`）。標準偏差は :math:`U` の半分以下なので、さらに小さい確率の事象を覆わない。
 
 .. _sec-cfd-roll-cases:
 
@@ -367,7 +684,7 @@ Euler の摩擦抗力は STL の形状から求めるので、細部の摩擦抗
 CFD の出力ファイル
 ------------------
 
-``aero.method = "cfd"`` は、係数表に加えて次のファイルを出力先に書く（``aero_drag.csv`` は書かない）。値の意味は :ref:`page-theory-cfd-choose` と :ref:`page-theory-cfd-coefficients` にある。
+``aero.method = "cfd"`` は、係数表に加えて次のファイルを出力先に書く（``aero_drag.csv`` は書かず、軸力の内訳は ``aero_drag_cfd.csv``、:ref:`sec-file-drag-cfd`）。値の意味は :ref:`page-theory-cfd-choose` と :ref:`page-theory-cfd-coefficients` にある。
 
 .. _sec-file-cfd:
 
@@ -378,7 +695,7 @@ CFD の出力ファイル
 
 .. code-block:: text
 
-   mach,alpha_deg,status,iterations,residual_first,residual_last,cn_raw,ca_cfd,nose_moment_raw,xcp_raw_m,cn,nose_moment,xcp_m,wall_seconds,warm_start,beta_deg,roll_hat,cx,cy,cz,cl,cm,cn_yaw,residual_reference,residual_drop,rans_verdict
+   mach,alpha_deg,status,iterations,residual_first,residual_last,cn_raw,ca_cfd,nose_moment_raw,xcp_raw_m,cn,nose_moment,xcp_m,wall_seconds,warm_start,beta_deg,roll_hat,cx,cy,cz,cl,cm,cn_yaw,residual_reference,residual_drop,rans_verdict,convergence,worst_equation,worst_equation_drop,coefficient_half_range_max
 
 .. list-table::
    :header-rows: 1
@@ -410,7 +727,15 @@ CFD の出力ファイル
    * - ``cx`` ``cy`` ``cz`` ``cl`` ``cm`` ``cn_yaw``
      - 機体軸の 6 成分 :math:`C_X,C_Y,C_Z,C_l,C_m,C_n`\ （``cn_yaw`` が :math:`C_n`。法線力係数の ``cn`` と区別する）。結果のないケースは空
    * - ``residual_reference`` / ``residual_drop`` / ``rans_verdict``
-     - RANS の受け入れの記録（:ref:`sec-cfd-int-rans-accept`）。``residual_reference`` は基準の最大値（密度の残差。対数）、``residual_drop`` は判定の根拠にした密度の残差の下がり [桁]、``rans_verdict`` は ``converged``、``limit_cycle``、``stalled`` のいずれか。Euler のケース、失敗したケース、``combined`` の行では空
+     - RANS の受け入れの記録（:ref:`sec-cfd-int-rans-accept`）。``residual_reference`` は基準の最大値（密度の残差。対数）、``residual_drop`` は判定の根拠にした密度の残差の下がり [桁]、``rans_verdict`` は ``converged``、``limit_cycle``、``stalled``、``not_converged``（受け入れの条件を満たさないまま走りきり、分類つきで受け入れたケース）のいずれか。Euler のケース、失敗したケース、``combined`` の行では空
+   * - ``convergence``
+     - 収束の分類（:ref:`sec-cfd-int-classification`）。``converged``、``unfinished``、``stalled``、``limit_cycle``、``diverged``、``unknown`` のいずれか。失敗したケースも、残された履歴だけから分類される。そのため ``status`` が ``failed`` のケースで ``convergence`` が ``converged`` になることがある。履歴は収束を示していても、SU2 が異常終了した、係数を作れなかったなど、収束以外の理由で失敗したケースである。このケースの係数は使われない。``combined`` の行では空
+   * - ``worst_equation`` / ``worst_equation_drop``
+     - 下がりが最も足りない方程式の残差の列名（``rms[Rho]``、``rms[nu]`` など）と、その残差が基準の最大値から下がった桁数。結果も履歴もないケースと、``combined`` の行では空
+   * - ``coefficient_half_range_max``
+     - 直近の ``stable_window`` 反復での、力、圧力中心、モーメントの幅の半分を力の大きさなどで割った値の最大値。係数がどれだけ落ち着いているかの目安である。一定と見なす許容と判定の条件は :ref:`sec-cfd-int-classification` にある。``combined`` の行では空
+
+.. _sec-file-cfd-report:
 
 ``cfd_report.json``
 ~~~~~~~~~~~~~~~~~~~
@@ -427,11 +752,13 @@ CFD の実行の要約である。項目は次のとおりである。
    * - ``cases``
      - ケース数
    * - ``failed`` / ``unconverged``
-     - 失敗したケース、未収束のケースの ``[Mach 数, 迎角]`` の一覧
+     - 失敗したケース、係数表のノードにとって収束していないケース（分類が収束でないケースと、``rans_verdict`` が収束でない RANS のケース。:ref:`sec-aero-quality`）の ``[Mach 数, 迎角]`` の一覧。分類が ``converged`` の Euler のケースは、``status`` が ``accepted`` でも入らない
    * - ``failed_cases`` / ``unconverged_cases``
      - それぞれのケースのディレクトリ
    * - ``stalled_cases``
      - RANS で残差が停滞したまま受け入れたケース。``case``\ （ディレクトリ名）と ``residual_drop``\ （密度の残差の下がり [桁]）の組の一覧
+   * - ``convergence``
+     - 収束の分類（:ref:`sec-cfd-int-classification`）。分類だけの記録で、受け入れの判定は ``unconverged`` と ``stalled_cases`` にある。``counts`` に状態ごとのケース数（``converged``、``unfinished``、``stalled``、``limit_cycle``、``diverged``、``unknown``）、``cases`` にケースごとの ``case``\ （ディレクトリ名）、``status``、下がりが最も足りない方程式 ``worst_equation`` とその下がり ``worst_drop`` [桁]、係数の幅の半分の最大値 ``half_range_max``、判断の理由 ``reason``。失敗したケースも含む
    * - ``filled``
      - 失敗して補間で埋めたケースの一覧
    * - ``zero_angle``
@@ -439,15 +766,21 @@ CFD の実行の要約である。項目は次のとおりである。
    * - ``wall_seconds`` / ``case_seconds``
      - 全体の計算時間 [s]、各ケースの計算時間の合計 [s]（ケースは同時に走るので、合計のほうが長い）
    * - ``mesh_nodes`` / ``mesh_cells``
-     - メッシュの節点数とセル数
+     - メッシュの節点数とセル数。RANS では最大の Mach 数のメッシュの値
+   * - ``mesh_stats``
+     - メッシュの統計（``mesh_stats.json`` と同じ内容）。倍率 ``size_factor``、品質（SICN の最小値、層の上面の大きさの比、扁平な四面体と大きな比の面の数）、壁からの距離の帯ごとのセル数と大きさ。格子の段を比べるときの記録になる。RANS では最大の Mach 数のメッシュの値で、Mach 数ごとの値は ``mach_meshes`` にある
+   * - ``mach_meshes``
+     - RANS のとき、Mach 数ごとのメッシュ（Mach 数の昇順）。Euler では入らない。``mach``、メッシュの識別子 ``mesh_hash``、``nodes``、``cells``、前の実行のメッシュを使ったか ``cached``、そのメッシュの統計 ``stats``\ （``mesh_stats`` と同じ内容。最初の層の高さ ``bl_first_height`` [m]、層の数 ``bl_layers``、品質、壁からの距離の帯ごとのセル数と大きさを含む。``wake_refinement = true`` のときは近い後流の箱の記録 ``wake_refinement``\ （``status`` が ``applied`` なら箱の範囲 ``x0`` ``x1`` ``radius``、目標値の上限 ``cap``、細かくしないメッシュの四面体の大きさ ``h_ref`` [m]、``not_applicable`` なら理由 ``reason``。:ref:`sec-cfd-wake-box`）も含む）
    * - ``alpha_mode``
      - ``mirror``、``offset``、``single``
+   * - ``scheme`` / ``limiter`` / ``nondimensional``
+     - 実際に使った対流フラックス（``roe``、``hllc``、``jst``）、2 次精度の制限関数（``venkatakrishnan``、``van_albada_edge``。``jst`` では入らない）、無次元の定式化で解いたか（``true``、SI 単位は ``false``）。設定にキーを書かなかったときも、実際に使った値が入る
    * - ``asymmetry``
      - 軸対称表で、測定した :math:`\alpha=0` の非対称性（Mach 数ごとの ``cn0`` と ``mom0``）
    * - ``ranks_per_case`` / ``parallel_cases`` / ``bytes_per_case``
      - 実際に使った 1 ケースあたりの MPI ランク数、同時に解いたケース数、1 ケースのメモリの見積もり [byte]
    * - ``est_wall_yplus``
-     - RANS のとき、最初の層の高さから見積もった、機体の全長の位置での :math:`y^+`\ （:ref:`sec-cfd-prism`）
+     - RANS のとき、最初の層の高さから見積もった、機体の全長の位置での :math:`y^+`\ （:ref:`sec-cfd-prism`）。どの Mach 数のメッシュでも同じ値になる
    * - ``table_kind``
      - 係数表の種類（``axisymmetric`` または ``general``）
    * - ``shape_symmetry`` / ``domain``
@@ -491,7 +824,10 @@ CFD の実行の要約である。項目は次のとおりである。
    * - ``axial_breakdown``
      - RANS のとき、ロール減衰でないケースごとの軸力の内訳。``mach``、``alpha_deg``、``cfd_wall_ca`` と ``cfd_base_ca``\ （壁面と底面の ``CFx``。履歴に列がなければ ``null``）、
        ``barrowman_friction`` と ``barrowman_base``\ （その Mach 数の部品積み上げ法の摩擦と底面の抗力。比べるための値で、摩擦は表に足さない）、
-       ``roughness_increment``\ （表に足す、設定の粗さによる摩擦の増分。:eq:`eq-cfd-rans-rough`）、``fin_edge_increment``\ （表に足す、設定のフィンの縁の増分。:eq:`eq-cfd-rans-fin`。``stl`` と ``step`` では 0）、``fin_te_base_increment``\ （表に足す、底面にそろったフィンの後縁の底面抗力。:eq:`eq-cfd-te-flush`。``stl`` と ``step`` で底面をモデルから取るときだけ。それ以外は 0）、``base_from_cfd``\ （表の底面の項が CFD の値か）を持つ。Euler では空
+       ``roughness_increment``\ （表に足す、設定の粗さによる摩擦の増分。:eq:`eq-cfd-rans-rough`）、``fin_edge_increment``\ （表に足す、設定のフィンの縁の増分。:eq:`eq-cfd-rans-fin`。``stl`` と ``step`` では 0）、``fin_te_base_increment``\ （表に足す、底面にそろったフィンの後縁の底面抗力。後縁の面の幅（抽出した後縁の厚さ）から求める。:eq:`eq-cfd-te-flush`。``stl`` と ``step`` で底面をモデルから取るときだけ。それ以外は 0）、``base_from_cfd``\ （表の底面の項が CFD の値か）を持つ。Euler では空
+   * - ``base_crosscheck``
+     - RANS のとき、底面抗力の出どころとラベル、CFD の底面の力の相互比較（:ref:`sec-cfd-base-check`）。``source``\ （``model`` または ``cfd``）、``label``\ （``model base (default)`` または ``CFD base: unqualified cross-check``）、``crosscheck_label``\ （CFD の底面の力のラベル）、``source`` が ``cfd`` のときはその理由 ``cause``\ （``rans_base = "cfd"``、または履歴に部品ごとの ``CFx`` の列がない。一部のケースだけなら :ref:`IY-F505`、すべてのケースなら :ref:`IY-F506`）、
+       Mach 数ごとの ``per_mach``\ （``mach``、モデルの底面抗力 ``model_base``、迎角 0 のケースの CFD の底面の力 ``cfd_base``\ （履歴に列がなければ ``null``）、差 ``relative_difference``\ （:eq:`eq-cfd-base-check`）、近い後流の箱 ``wake_refinement``\ （``applied``、``not_applicable``、``not_requested``）、底面の円の :math:`|\overline{C_p}|` ``disk_cp``、公表された帯 ``love_band`` とその外挿の印 ``love_band_extrapolated``、条件 ``gates``\ （``name``、``verdict``、``detail``））を持つ。係数表の ``provenance`` の ``cfd.base`` と同じ内容である。Euler では入らない
 
 .. _sec-file-mesh:
 
@@ -507,17 +843,18 @@ CFD の実行の要約である。項目は次のとおりである。
    * - パス
      - 内容
    * - ``m0.800_a04.00/`` のようなケースごとのディレクトリ
-     - SU2 の設定、履歴、解、そのケースの結果 ``done.json``。ケースの条件（Mach 数、迎角、横滑り角）はディレクトリ名に入る
+     - SU2 の設定、履歴、解、壁面の出力、そのケースの結果 ``done.json``（失敗したケースは、理由と分類を持つ ``failed.json``）。ケースの条件（Mach 数、迎角、横滑り角）はディレクトリ名に入る
    * - ``mesh/mesh.su2``
-     - 体積メッシュ
+     - 体積メッシュ。RANS は Mach 数ごとに別のディレクトリに置き、``mesh-M0.8/mesh.su2``、``mesh-M1.832/mesh.su2`` のように Mach 数をディレクトリ名に入れる（Mach 数 2 は ``mesh-M2``）。Euler は 1 つで、すべての Mach 数に使う
    * - ``mesh/mesh_stats.json``
-     - メッシュの節点数、セル数、セルの種類ごとの数、品質（SICN）の統計、壁面の三角形数。RANS のメッシュはプリズム層の数、最初の層の高さ、厚さも持つ
+     - RANS では Mach 数ごとの ``mesh-M<Mach 数>/mesh_stats.json``。メッシュの節点数、セル数、セルの種類ごとの数、品質（SICN）の統計、壁面の三角形数。RANS のメッシュはプリズム層の数、最初の層の高さ、厚さ、層の上面の大きさの比（``bl_top_ratio_p99`` と ``bl_top_ratio_max``）も持つ。``size_factor``（メッシュの細かさの倍率）、壁からの距離の帯ごとのセル数と大きさ（``size_bands``）、扁平な四面体と大きな比の面の数（``quality_counts``）も入る
    * - ``mesh/stl_fidelity.json`` ``mesh/union_report.json`` ``mesh/repair_report.json``
      - ``surface = "stl"`` のとき。形状の忠実度、重なった殻の和、STL の修復の報告。内容は ``cfd_report.json`` の ``fidelity`` に入る
    * - ``mesh/step_report.json``
      - ``surface = "step"`` のとき。CAD のモデルの読み込みと位置合わせの報告。内容は ``cfd_report.json`` の ``step`` に入る
 
 同じ設定で実行し直すと、終わったケースは解き直さない。
+作業ディレクトリは、別の場所や別の計算機に写したり動かしたりしても、メッシュも終わったケースも使い回される（:ref:`sec-cfd-resume`）。
 
 .. _page-reference-aero-table-format:
 
@@ -692,7 +1029,7 @@ Mach 数の刻みは、作り方で異なる。部品積み上げ法は ``aero.g
      - 内容
    * - ``format_version``
      - 任意
-     - 形式のバージョン。書き出すときは常に 4。読み込み時はこの値を使わず、CSV の列数で形式を判定する
+     - 形式のバージョン。書き出すときは常に 5。読み込み時はこの値を使わず、CSV の列数で形式を判定する
    * - ``kind``
      - 任意
      - ``"axisymmetric"``\ （既定）または ``"general"``
@@ -732,6 +1069,20 @@ Mach 数の刻みは、作り方で異なる。部品積み上げ法は ``aero.g
    * - ``extrapolation``
      - 必須
      - 迎角と横滑り角が表の範囲外のときの扱い。``"linear"``\ （線形外挿。符号と範囲を制限する）または ``"clamp"``\ （端の値で一定）。Mach 数は、この値にかかわらず端の値で一定（:ref:`sec-aero-interp`）
+   * - ``provenance``
+     - 任意
+     - 表の出所。手法 ``method``、``ignisyeet_version``、``ignisyeet_commit``、表の識別子 ``config_hash``\ （``source_hash`` と同じ値）、CFD の表では ``cfd`` を持つ。
+       ``cfd`` は、解法 ``solver`` とそのバージョン ``solver_version``、流れのモデル ``model``、乱流モデル ``turbulence_model``、対流フラックス ``scheme``、2 次精度の制限関数 ``limiter``\ （``scheme`` が ``"jst"`` のときは制限関数がないので書かない）、無次元の定式化で解いたかどうか ``nondimensional``\ （無次元は ``true``、SI 単位は ``false``）、壁面 ``surface``、
+       メッシュ ``mesh``\ （``size_factor`` ``wall_size`` ``cells`` ``nodes``。RANS は Mach 数ごとにメッシュが違うので、``cells`` と ``nodes`` は最大の Mach 数のもので、全 Mach 数のメッシュを ``per_mach`` に ``mach``、``mesh_hash``、``cells``、``nodes`` の並びで持ち、設定が求めたときは翼端の縁の細分化 ``tip_refinement`` と近い後流の箱 ``wake_refinement``\ （``status``、``reason``、``cap``、``h_ref``）も持つ）、ケース数 ``cases``\ （全数 ``total``、結果のないケース ``failed``、収束の状態ごとの件数）を持つ。
+       RANS の表は、底面抗力の出どころとラベル、CFD の底面の力の相互比較 ``base`` も持つ（``cfd_report.json`` の ``base_crosscheck`` と同じ内容。:ref:`sec-cfd-base-check`）。
+       外部の表は書かなくてよく、書かなければ出所不明として扱う（:ref:`sec-aero-quality`）
+   * - ``computed_hull``
+     - 任意
+     - CFD のケースが覆う範囲。``mach`` に最小と最大を持つ。軸対称表の ``alpha_deg`` は 0 から解いた最大の迎角まで、一般表は ``alpha_deg`` と ``beta_deg`` の最小と最大を持つ
+   * - ``quality``
+     - 任意
+     - ノードごとの由来の記録（:ref:`sec-aero-quality`）。``states`` に、現れる状態を重複なく ``{"origin": …, "convergence": …, "bridged": true}`` の形で並べる（CFD のケースに依存しないノードの状態は ``convergence`` を持たず、結果が得られなかったケースに依存しないノードの状態は ``bridged`` を持たない）。
+       ``runs`` は ``[状態の番号, ノード数]`` の組の並びで、CSV の行と同じ順（Mach 数が最も外側、次に迎角、一般表は最後に横滑り角）に、同じ状態が続くノードの数を数える。組のノード数の合計は、格子点の数に一致する
 
 部品積み上げ法、パネル法、CFD の軸対称表の ``fin_cant_ref_deg`` は、設定したカントである。CFD の一般表では、``stl`` と ``step`` のとき設定したカント、``panel_mesh`` のとき 0 である（形状にカントがないため）。この値は ``cfd_report.json`` の ``fin_cant_ref_deg`` にも出る。
 
@@ -750,6 +1101,9 @@ Mach 数の刻みは、作り方で異なる。部品積み上げ法は ``aero.g
 * 各行の格子の座標が、付随ファイルの格子から決まる位置の値に一致すること。並びが違う行は、行番号と期待される格子点を示してエラーにする（比較の許容は相対 :math:`10^{-6}`）。
 * 格子の座標の列を含むすべてのセルが有限であること。``NaN`` と ``inf`` は、行と列の位置を示してエラーにする。
 * 値が数として読めない行、列数が合わない行がないこと。
+
+``provenance``、``computed_hull``、``quality`` は表の係数に影響しないので、読めない形式の記録は、ないものとして読む。
+``quality`` が格子の点の数と合わないときも無視し、品質不明の表として読み込む（:ref:`IY-A502`）。
 
 CSV の見出しは、列の名前と順序が上の見出しと一致していなければならない（大文字小文字と前後の空白は無視する）。違うとエラーになる（:ref:`IY-A044`）。
 
@@ -785,7 +1139,7 @@ CSV の見出しは、列の名前と順序が上の見出しと一致してい�
      - 21
      - ``cmpa``
 
-見出しは、``format_version`` 4 の見出しの先頭から、その列数までと一致しなければならない。
+見出しは、現在の形式（``format_version`` 5）の見出しの先頭から、その列数までと一致しなければならない。
 
 ``aero.method = "table"`` で読み込んだ表のロール項がすべて 0 のとき（``format_version`` 1 の表を含む）は、``aero``、``sim``、``dispersion`` のどれでも、現在の STL のフィンから部品積み上げ法のロール項（:math:`C_{l\delta}` と :math:`C_{lp}`）を求めて表に補い、端末に注意書きを表示する。
 形状を抽出できないときは、注意書きを表示してロール項を 0 のままにし、機体はロールしない。フィンがなければ補う値も 0 で、注意書きは出ない。
@@ -838,6 +1192,59 @@ Mach 数ごとの抗力の内訳である。``method = "barrowman"`` と ``"pane
 ``cd_off`` と ``cd_on`` は燃焼後と燃焼中の合計である。``cna``\ （1/rad）と ``xcp``\ （m、ノーズ先端から）は :math:`\alpha=0` での値である。
 
 ``method = "panel"`` では内訳を持たず、見出しは ``mach,cd_off,cd_on,cna,xcp`` である。``cd_off`` と ``cd_on`` は、表の :math:`\alpha=0` の軸力係数 ``ca_off`` と ``ca_on`` である。
+
+.. _sec-file-drag-cfd:
+
+``aero_drag_cfd.csv``
+~~~~~~~~~~~~~~~~~~~~~
+
+CFD の表の軸力係数の内訳である。``method = "cfd"`` の ``aero`` が書く。
+RANS の表の底面抗力は、``rans_base = "model"`` では ``base`` と ``fin_te_base`` の列の和（後縁の面の底面抗力が ``fin_te_base``）で、``"cfd"`` ではどちらの列も 0 である（CFD の底面の力は ``ca_cfd`` に入る）。底面抗力のラベルと CFD の底面の力の相互比較は、``cfd_report.json`` の ``base_crosscheck`` と係数表の記録にある（:ref:`sec-cfd-base-check`）。
+CFD の表の ``ca_off`` と ``ca_on`` は、CFD のケースの軸力係数に、CFD が与えない項の増分を足した値である（:ref:`page-theory-cfd-coefficients`）。このファイルは、その和の各項を書く。見出しは次のとおりである。
+
+.. code-block:: text
+
+   mach,alpha_deg,ca_cfd,friction,base,fin_edges,fin_te_base,boattail,extra,roughness,nozzle_removed,floor_off,floor_on,ca_off,ca_on
+
+各項は、次の式で表の値になる。
+
+.. code-block:: text
+
+   ca_off = ca_cfd + friction + base + fin_edges + fin_te_base + boattail + extra + roughness + floor_off
+   ca_on  = ca_cfd + friction + base + fin_edges + fin_te_base + boattail + extra + roughness - nozzle_removed + floor_on
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
+
+   * - 列
+     - 内容
+   * - ``mach`` ``alpha_deg``
+     - 表のノード。軸対称表では全迎角 :math:`\alpha_t`
+   * - ``ca_cfd``
+     - CFD のケースの軸力係数を、迎角と Mach 数について内挿した値（増分を足す前）
+   * - ``friction`` ``base`` ``boattail``
+     - 部品積み上げ法の摩擦抗力、底面抗力、ボートテールの抗力。Euler の表が足す。RANS は摩擦とボートテールを壁面の解が持つので 0 である。Euler でも、後端の段（:math:`\gamma<1`）の ``boattail`` は、段の面が CFD の壁面にあるので 0 である。底面は、RANS で CFD から取る場合（``rans_base = "cfd"``）は 0 である
+   * - ``fin_edges``
+     - フィンの前縁と後縁の抗力。CFD の壁面が実際のフィンの縁を持つ場合（STL、STEP）は 0。RANS で再構築した形状では、再構築した縁がすでに持つ分を引いた値
+   * - ``fin_te_base``
+     - 底面と面一のフィン後縁の底面抗力（STL、STEP の壁面で、底面をモデルから取る場合）
+   * - ``extra``
+     - ``rocket.extra_cd``
+   * - ``roughness``
+     - 設定した表面粗さによる摩擦の増分（RANS。壁面は滑らかに解いているので足す）
+   * - ``nozzle_removed``
+     - 燃焼中の値で除く、ノズルが占める底面の抗力
+   * - ``floor_off`` ``floor_on``
+     - 和が負になって 0 にしたときの差。ふつうは 0 である
+   * - ``ca_off`` ``ca_on``
+     - 表の軸力係数（燃焼後と燃焼中）
+
+増分の項（``ca_cfd`` と ``floor_*`` を除く）には、部品積み上げ法の迎角による軸力の変化の係数がすでに掛かっている。
+数値は、読み戻すと同じ値になる最短の表記で書くので、和は表の値と丸めの範囲で一致する。
+
+軸対称表では、表のすべてのノードを ``aero_table.csv`` と同じ順（Mach 数、迎角）に書く。
+一般表では、解いた Mach 数ごとに、横滑り角 0、CFD の領域の内側の迎角 0 以上のノードを書く。領域の外は部品積み上げ法の値との差を足し、解いた Mach 数の間は合計値を内挿するので、これらは内訳に収まらない。
 
 .. _sec-file-panel-cp:
 

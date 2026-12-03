@@ -20,6 +20,9 @@ doc/data/validation/basic_finner/mesh_check.csv (Basic Finner, SU2 Euler, M = 2.
     level, base_treatment, wall_size_mm, fin_size_mm, cells, mach, alpha_deg, status,
     cn, ca_pressure, xcp_cal, wall_seconds
 
+The flat-plate table is read from its copy under inputs/ as it was at commit INPUTS_REV (below; the product's table
+moved on after it); the path above stays the label.
+
 RANS sample rocket
 ------------------
 Convergence is a property of a solve, but a grid level carries one verdict. A
@@ -107,6 +110,31 @@ RESULTS = pathlib.Path(__file__).resolve().parents[1] / "results" / "gci_existin
 RANS_CSV = "doc/data/cfd/rans_mesh_study.csv"
 FLATPLATE_CSV = "doc/data/cfd/rans_flatplate.csv"
 FINNER_CSV = "doc/data/validation/basic_finner/mesh_check.csv"
+
+INPUTS_REV = "5408664"
+"""The commit of the product's doc/data at which the report's inputs below were frozen (the release of the report); the
+product's validation data moved on after it."""
+INPUTS_DIR = pathlib.Path(__file__).resolve().parents[1] / "inputs"
+INPUTS = {
+    "doc/data/cfd/rans_vs_euler.csv": "cfd/rans_vs_euler.csv",
+    "doc/data/cfd/rans_flatplate.csv": "cfd/rans_flatplate.csv",
+    "doc/data/cfd/asymmetry_study.csv": "cfd/asymmetry_study.csv",
+    "doc/data/cfd/sample_euler_cases.csv": "cfd/sample_euler_cases.csv",
+    "doc/data/cfd/fields/provenance.json": "cfd/fields/provenance.json",
+    "doc/data/cfd/fields/history_m0.800_a00.00.csv": "cfd/fields/history_m0.800_a00.00.csv",
+    "doc/data/cfd/fields/history_m2.000_a00.00.csv": "cfd/fields/history_m2.000_a00.00.csv",
+    "doc/data/cfd/fields/history_m2.000_a04.00.csv": "cfd/fields/history_m2.000_a04.00.csv",
+    "doc/data/validation/basic_finner/cfd_rans.csv": "basic_finner/cfd_rans.csv",
+    "doc/data/validation/basic_finner/cfd_euler.csv": "basic_finner/cfd_euler.csv",
+    "doc/data/validation/basic_finner/summary_vs_measured.csv": "basic_finner/summary_vs_measured.csv",
+    "doc/data/validation/basic_finner/mesh_check.csv": "basic_finner/mesh_check.csv",
+}
+"""doc/data path (the label the report keeps) -> its copy under inputs/ as it was at INPUTS_REV."""
+
+
+def frozen_input(rel: str) -> pathlib.Path:
+    """The copy under inputs/ of the doc/data file ``rel`` as it was at INPUTS_REV."""
+    return INPUTS_DIR / INPUTS[rel]
 
 RANS_COLUMNS = ("wall_size_m", "nodes", "mach", "cn", "ca_wall", "xcp_m", "cn0",
                 "status_a0", "status_a4", "status_am4")
@@ -467,10 +495,11 @@ def home_to_tilde(text: str) -> str:
     return re.sub(r"/home/[^/\s']+", "~", text)
 
 
-def _last_commit(rel: str) -> str:
+def _last_commit(rel: str, upto: str | None = None) -> str:
+    """The last commit that changed ``rel``; with ``upto``, the last one up to that commit (for a frozen input, INPUTS_REV)."""
     try:
         r = subprocess.run(
-            ["git", "-C", str(ROOT), "log", "-1", "--abbrev=7", "--format=%h", "--", rel],
+            ["git", "-C", str(ROOT), "log", "-1", "--abbrev=7", "--format=%h", *([upto] if upto else []), "--", rel],
             capture_output=True, text=True, check=True)
         return r.stdout.strip() or "uncommitted"
     except (OSError, subprocess.CalledProcessError):
@@ -483,7 +512,8 @@ def _header() -> list[str]:
         "Source files and the last commit that changed each:",
     ]
     for rel in (RANS_CSV, "doc/data/cfd/rans_mesh_study.json", FLATPLATE_CSV, FINNER_CSV):
-        lines.append(f"  {rel} @ {_last_commit(rel)}")
+        # the flat-plate table is read from its copy as of INPUTS_REV, so the commit named is the last one up to it
+        lines.append(f"  {rel} @ {_last_commit(rel, INPUTS_REV if rel == FLATPLATE_CSV else None)}")
     lines += [
         "Celik et al. (2008) with Fs = 1.25; the flat plate uses the NASA tutorial's constant-ratio form (r = 2).",
         "Every family is gated by nasa_vv.family first. A refused family has no numbers, only the refusal in note.",
@@ -511,7 +541,7 @@ def main(out: pathlib.Path | str | None = None) -> pathlib.Path:
     out = pathlib.Path(out) if out is not None else RESULTS
     rows = (
         rans_results(read_rans_mesh_study(ROOT / RANS_CSV))
-        + flatplate_results(read_flatplate(ROOT / FLATPLATE_CSV))
+        + flatplate_results(read_flatplate(frozen_input(FLATPLATE_CSV)))
         + basic_finner_results(read_basic_finner_mesh_check(ROOT / FINNER_CSV))
     )
     out.parent.mkdir(parents=True, exist_ok=True)

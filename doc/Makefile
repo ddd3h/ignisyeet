@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2024-2026 西濱大将 (NISHIHAMA Daisuke)
 # Build the IgnisYeet documentation.
-#   make html      figures + HTML (doc/build/html/index.html)
-#   make pdf       figures + PDF (doc/build/latex/ignisyeet.pdf, upLaTeX)
-#   make figures   TikZ (lualatex + dvisvgm) and matplotlib figures only
-# Requires: cargo, uv, lualatex with luatexja, dvisvgm, inkscape, IPAex fonts (PDF: uplatex).
+#   make html      HTML from the committed figures (doc/build/html/index.html)
+#   make pdf       PDF from the committed figures (doc/build/latex/ignisyeet.pdf, upLaTeX)
+#   make figures   regenerate the figures in source/_generated (TikZ, matplotlib, screenshots, logo);
+#                  run it after a change that affects a figure, and commit source/_generated
+# html needs only uv. figures requires cargo, lualatex with luatexja, dvisvgm, inkscape, IPAex fonts
+# (PDF: uplatex).
 
 PY      ?= uv run --project .
 ROOT    = ..
@@ -16,15 +18,15 @@ MC_OUT  = $(abspath $(ROOT))/examples/out/mc
 PN_DIR  = build/panel
 PN_OUT  = $(abspath $(ROOT))/examples/out/panel
 
-.PHONY: html pdf figures logo tikz plots screens data clean
+.PHONY: html pdf figures logo tikz plots screens data clean calibration-figures
 
-html: figures
+html:
 	$(PY) sphinx-build -b html -W --keep-going source build/html
 
-pdf: figures
+pdf:
 	LATEXOPTS="-interaction=nonstopmode -halt-on-error" $(PY) sphinx-build -M latexpdf source build
 
-figures: logo tikz plots screens
+figures: logo tikz plots screens calibration-figures
 
 # The logo is used as SVG in HTML and as PDF in LaTeX.
 logo:
@@ -70,3 +72,7 @@ plots: data
 
 clean:
 	rm -rf build $(GEN)
+
+# Uses the checked-in calibration reports; does not run CFD or refit.
+calibration-figures:
+	$(PY) python scripts/plot_basic_finner_calibration.py

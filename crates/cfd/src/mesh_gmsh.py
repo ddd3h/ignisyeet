@@ -228,6 +228,9 @@ def boundary_layer_mesh(parts):
     if not half or zmirror:
         raise SystemExit("[IY-F020] mesh error: the prismatic boundary layer needs the half model (a fin layout symmetric about y = 0) without z_mirror")
     tol = 1e-4 * L
+    # The cut is the plane y = 0 itself. A blunt fin edge face is thin too (about 4 % of the fin thickness): its width
+    # in y must not come under this tolerance, or it is taken for the cut and removed from the wall.
+    cut_tol = max(1e-6 * L, 1e-6)
     box = occ.addBox(-L, 0.0, -2.0 * L, 3.0 * L, 2.0 * L, 4.0 * L)
     occ.intersect(parts, [(3, box)])
     occ.synchronize()
@@ -237,7 +240,7 @@ def boundary_layer_mesh(parts):
     wall, cap, cut = [], [], []
     for _, t in gmsh.model.getBoundary(vols, oriented=False):
         b = gmsh.model.getBoundingBox(2, t)
-        if b[4] - b[1] < tol and abs(b[1]) < tol:
+        if b[4] - b[1] < cut_tol and abs(b[1]) < cut_tol:
             cut.append(t)
         elif b[0] > L - tol:
             cap.append(t)

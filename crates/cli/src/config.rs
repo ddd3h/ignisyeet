@@ -44,6 +44,10 @@ pub struct Config {
     pub dispersion: sim::DispersionConfig,
     #[serde(default)]
     pub resources: ResourcesCfg,
+    /// `[research]`: research disturbances of the flight (left out: none). Left out of the serialized configuration, and so
+    /// of the run hash, when it is absent or `enabled = false`: switching it off gives the hash of a configuration without it.
+    #[serde(default, skip_serializing_if = "research_left_out")]
+    pub research: Option<sim::ResearchConfig>,
     #[serde(skip)]
     pub base_dir: PathBuf,
     /// Findings of the loader that do not stop the run (keys that have no effect).
@@ -226,6 +230,8 @@ pub struct FinOverride {
     pub span: Option<f64>,
     pub sweep: Option<f64>,
     pub thickness: Option<f64>,
+    /// Width of the fin's trailing-edge face \[m\]; unset: the value extracted from the geometry.
+    pub te_thickness: Option<f64>,
     pub x_le_root: Option<f64>,
     /// Fin cant \[deg\]; replaces `rocket.fin_cant_deg`.
     pub cant_deg: Option<f64>,
@@ -331,6 +337,9 @@ pub struct AeroCfg {
     pub method: AeroMethod,
     /// External coefficient table (CSV with JSON sidecar); required for method "table".
     pub table: Option<PathBuf>,
+    /// Opt-in aerodynamic correction fitted to a user reference, relative to the config file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calibration: Option<PathBuf>,
     pub panel: panel::PanelOptions,
     /// Settings of the SU2 CFD method (only used when method = "cfd").
     pub cfd: cfd::CfdOptions,
@@ -356,6 +365,7 @@ impl Default for AeroCfg {
         Self {
             method: AeroMethod::Barrowman,
             table: None,
+            calibration: None,
             panel: panel::PanelOptions::default(),
             cfd: cfd::CfdOptions::default(),
             mach_min: 0.0,
@@ -395,6 +405,10 @@ pub struct SimCfg {
     /// Fly with the quasi-steady aerodynamics only: no apparent-mass (lag and convective) terms, no
     /// Magnus force or moment, no rotation-induced (CN_q) force (sensitivity checks; default false).
     pub quasi_steady: bool,
+    /// The thrust-line check of `sim` (`[sim.thrust_line_check]`); left out of the serialized configuration (and so of
+    /// the run hash of earlier results) when it is the default.
+    #[serde(skip_serializing_if = "ThrustLineCheckCfg::is_default")]
+    pub thrust_line_check: ThrustLineCheckCfg,
 }
 
 impl Default for SimCfg {
@@ -409,7 +423,41 @@ impl Default for SimCfg {
             output_interval: 0.05,
             descent: None,
             quasi_steady: false,
+            thrust_line_check: ThrustLineCheckCfg::default(),
         }
+    }
+}
+
+/// Default tilt of the thrust line \[deg\] in the thrust-line check: a reference disturbance of the size of a small error
+/// of the motor mount, not an estimate of the configured rocket.
+pub const DEFAULT_THRUST_LINE_CHECK_DEG: f64 = 0.5;
+/// Default apogee change \[%\] above which the thrust-line check warns.
+pub const DEFAULT_THRUST_LINE_CHECK_PERCENT: f64 = 10.0;
+/// Largest accepted tilt of the thrust-line check \[deg\].
+pub const MAX_THRUST_LINE_CHECK_DEG: f64 = 10.0;
+
+/// `[sim.thrust_line_check]`: `sim` flies the configured flight four more times with the thrust line tilted by `tilt_deg`
+/// more and warns (IY-O569) when the largest apogee change exceeds `warn_percent`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct ThrustLineCheckCfg {
+    /// Fly the check (default true). Off: no extra flights, no IY-O569, `thrust_line_check` of summary.json is null.
+    pub enabled: bool,
+    /// Tilt added to the configured thrust line \[deg\] (default 0.5).
+    pub tilt_deg: f64,
+    /// Apogee change \[%\] above which IY-O569 is issued (default 10).
+    pub warn_percent: f64,
+}
+
+impl Default for ThrustLineCheckCfg {
+    fn default() -> Self {
+        Self { enabled: true, tilt_deg: DEFAULT_THRUST_LINE_CHECK_DEG, warn_percent: DEFAULT_THRUST_LINE_CHECK_PERCENT }
+    }
+}
+
+impl ThrustLineCheckCfg {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -481,6 +529,11 @@ fn rounded() -> String {
 }
 fn square() -> String {
     "square".into()
+}
+
+/// Whether `[research]` is left out of the serialized configuration: absent or switched off.
+fn research_left_out(r: &Option<sim::ResearchConfig>) -> bool {
+    r.as_ref().is_none_or(|r| !r.enabled)
 }
 
 impl Config {
@@ -569,7 +622,9 @@ impl Config {
         non_negative("rocket.roughness", r.roughness)?;
         non_negative("rocket.extra_cd", r.extra_cd)?;
         if let Some(o) = &r.fin_override {
-            for (k, v) in [("root_chord", o.root_chord), ("tip_chord", o.tip_chord), ("span", o.span), ("thickness", o.thickness)] {
+            for (k, v) in
+                [("root_chord", o.root_chord), ("tip_chord", o.tip_chord), ("span", o.span), ("thickness", o.thickness), ("te_thickness", o.te_thickness)]
+            {
                 if let Some(v) = v {
                     non_negative(&format!("rocket.fin_override.{k}"), v)?;
                 }
@@ -736,6 +791,11 @@ impl Config {
         }
         positive("sim.rtol", s.rtol)?;
         positive("sim.atol", s.atol)?;
+        // A tilt of 0 would fly the configured flight again; above 10 deg the check is no longer a small disturbance.
+        let tl = &s.thrust_line_check;
+        positive("sim.thrust_line_check.tilt_deg", tl.tilt_deg)?;
+        range("sim.thrust_line_check.tilt_deg", tl.tilt_deg, 0.0, MAX_THRUST_LINE_CHECK_DEG)?;
+        positive("sim.thrust_line_check.warn_percent", tl.warn_percent)?;
         for (k, v) in [("rtol", s.rtol), ("atol", s.atol)] {
             if v > MAX_TOL {
                 bail!("[IY-C031] sim.{k} = {v} is too loose for a rocket flight (<= {MAX_TOL:e}; 1e-8 is typical)");
@@ -883,6 +943,10 @@ impl Config {
             bail!("[IY-C055] sim.rtol and sim.atol must be positive for the adaptive integrators (rk45, dop853)");
         }
         self.resources.validate()?;
+        if let Some(r) = &self.research {
+            // The windows that end at the burnout are checked again with the motor (`prepare`).
+            r.build(f64::NAN)?;
+        }
         self.nose_direction()?;
         Ok(())
     }
@@ -1294,6 +1358,40 @@ mod tests {
     }
 
     #[test]
+    fn thrust_line_check_keys() {
+        let sample = include_str!("../../../examples/sample.toml");
+        // Left out: on, 0.5 deg, 10 %.
+        let c = parse(sample).unwrap().sim.thrust_line_check;
+        assert_eq!(c, ThrustLineCheckCfg { enabled: true, tilt_deg: 0.5, warn_percent: 10.0 });
+        let with = |body: &str| format!("{sample}\n[sim.thrust_line_check]\n{body}\n");
+        let c = parse(&with("enabled = false\ntilt_deg = 1.5\nwarn_percent = 5.0")).unwrap().sim.thrust_line_check;
+        assert_eq!(c, ThrustLineCheckCfg { enabled: false, tilt_deg: 1.5, warn_percent: 5.0 });
+        // A partial table keeps the other defaults.
+        let c = parse(&with("warn_percent = 20")).unwrap().sim.thrust_line_check;
+        assert_eq!(c, ThrustLineCheckCfg { enabled: true, tilt_deg: 0.5, warn_percent: 20.0 });
+        for (body, code) in [
+            ("tilt_deg = 0.0", "IY-C010"),
+            ("tilt_deg = -0.5", "IY-C010"),
+            ("tilt_deg = nan", "IY-C010"),
+            ("tilt_deg = 10.5", "IY-C012"),
+            ("warn_percent = 0.0", "IY-C010"),
+            ("warn_percent = inf", "IY-C010"),
+        ] {
+            let e = format!("{:#}", parse(&with(body)).err().unwrap_or_else(|| panic!("`{body}` was accepted")));
+            assert!(e.contains(code) && e.contains("sim.thrust_line_check."), "`{body}`: {e}");
+        }
+        assert!(parse(&with("tilt_deg = 10.0")).is_ok());
+        // The default check is left out of the serialized configuration (the run hash of earlier results stays); another
+        // one is written.
+        let j = serde_json::to_value(&parse(sample).unwrap().sim).unwrap();
+        assert!(j.get("thrust_line_check").is_none(), "{j}");
+        let j = serde_json::to_value(&parse(&with("enabled = false")).unwrap().sim).unwrap();
+        assert_eq!(j["thrust_line_check"]["enabled"], serde_json::json!(false));
+        let e = format!("{:#}", parse(&with("tilt = 1.0")).unwrap_err());
+        assert!(e.contains("tilt"), "{e}");
+    }
+
+    #[test]
     fn enabled_recovery_needs_a_positive_drag_area() {
         let sample = include_str!("../../../examples/sample.toml");
         let e = parse(&sample.replacen("cd_s = 3.5", "cd_s = 0.0", 1)).expect_err("cd_s = 0 accepted").to_string();
@@ -1636,6 +1734,20 @@ mod tests {
         std::fs::write(dir.join("c.toml"), text.replace("step_file = \"sample_rocket.step\"", "step_file = \"rocket.stl\"")).unwrap();
         let e = format!("{:#}", Config::load_with(&dir.join("c.toml"), &Overrides::default()).unwrap_err());
         assert!(e.contains("not a CAD file OpenCASCADE reads"), "{e}");
+    }
+
+    #[test]
+    fn calibration_key_round_trip_and_set() {
+        let dir = TempDir::new("calibration_config");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, include_str!("../../../examples/sample.toml")).unwrap();
+        let raw = Config::load_with(&path, &Overrides::default()).unwrap();
+        assert!(!toml::to_string(&raw.aero).unwrap().contains("calibration"));
+        let cfg = Config::load_with(&path, &Overrides { set: vec!["aero.calibration=reference.csv".into()], out: None }).unwrap();
+        assert_eq!(cfg.aero.calibration.as_deref(), Some(Path::new("reference.csv")));
+        assert_eq!(cfg.resolve(cfg.aero.calibration.as_deref().unwrap()), dir.join("reference.csv"));
+        let again: AeroCfg = toml::from_str(&toml::to_string(&cfg.aero).unwrap()).unwrap();
+        assert_eq!(again.calibration, cfg.aero.calibration);
     }
 
     #[test]

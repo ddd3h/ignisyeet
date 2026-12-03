@@ -1,0 +1,43 @@
+{
+  "input_hash": "863c555375ba8e5b",
+  "mach": 1.832,
+  "alpha_deg": 0.0,
+  "coeffs": {
+    "cn": -0.0002150068374846226,
+    "ca": 0.2707410530282498,
+    "mom": -0.00002579178682523985
+  },
+  "coeffs6": {
+    "cx": -0.2707410530282498,
+    "cy": 0.0,
+    "cz": 0.0002150068374846226,
+    "cl": 0.0,
+    "cm": 0.0008597402492056984,
+    "cn": 0.0
+  },
+  "beta_deg": 0.0,
+  "roll_hat": 0.0,
+  "iterations": 605,
+  "converged": false,
+  "residual_first": -4.038656718,
+  "residual_last": -6.391256314,
+  "wall_seconds": 1082.464291875,
+  "reference_peak": {
+    "rho": -2.787476787,
+    "nu": -7.784185935
+  },
+  "limit_cycle": true,
+  "stalled": true,
+  "residual_drop": 3.9064914469999996,
+  "yplus_p95": 1.577955,
+  "axial": {
+    "wall_cfx": 0.2707410530282498,
+    "base_cfx": 0.37701949836374987,
+    "base_in_cfx": false,
+    "markers_missing": false
+  },
+  "warnings": [
+    "[IY-F527] the second-order stage diverged (the SA residual rose 3.7 orders above its minimum (-11.06 -> -7.39)); repeated once from the first-order solution with the adaptive CFL capped at 20 instead of 200 and the SA equation at 0.2 of the flow CFL instead of 1",
+    "[IY-F520] unconverged: residual stalled 3.9 orders below the reference (median of the last 200 iterations), coefficients stationary over 400 iterations: CFx 0.64776 (inter-quartile range 6.39e-4), CFz -0.00022 (inter-quartile range 1.92e-4); coefficients averaged over the last 400 iterations"
+  ]
+}

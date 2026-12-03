@@ -307,7 +307,8 @@ fn rans_mesh_has_a_valid_prism_layer() {
     assert!(s.by_type.get("Tetrahedron 4").copied().unwrap_or(0) > 10_000, "{:?}", s.by_type);
     assert_eq!(s.bl_invalid, 0);
     assert!(s.bl_layers > 10 && s.bl_first_height > 1e-7 && s.bl_first_height < 1e-5, "{s:?}");
-    let bl = cfd::mesh::bl_params(&cfd::resolve_options(&g, &opt), &g, &aero.atmosphere.at(aero.reference_altitude));
+    // `mesh_only` builds the mesh of the largest Mach number of the run.
+    let bl = cfd::mesh::bl_params(&cfd::resolve_options(&g, &opt), &g, &aero.atmosphere.at(aero.reference_altitude), 2.0);
     assert!(s.bl_layers == bl.layers && (s.bl_thickness - bl.thickness).abs() < 1e-9, "{s:?} {bl:?}");
     // The tetrahedra at the layer top are about as high as the last layer (a few junction and fin-edge cells excepted).
     assert!(s.bl_top_ratio_p99 > 1.0 && s.bl_top_ratio_p99 < 6.0, "{s:?}");

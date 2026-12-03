@@ -510,7 +510,7 @@ R3 has left almost no band, so this part asks what the comparisons can still say
 \subsubsection{Validation against free-flight data}
 \label{sec:validation}
 
-% source: doc/data/validation/basic_finner/summary_vs_measured.csv (the 2.9 to 10.5 % range)
+% source: research/IY-TR-2026-01/nasa_vv/inputs/basic_finner/summary_vs_measured.csv (doc/data/validation/basic_finner/summary_vs_measured.csv as of 5408664) (the 2.9 to 10.5 % range)
 The Euler $\CNa$ of the Basic Finner lies 2.9 to 10.5\,\% below the free-flight data, and whether that is model error cannot be decided.
 % source: figures/validation_bands.svg (the plotted measured and CFD values are read from the Basic Finner data files of the product's documentation, which are not copied into results/)
 The data are the free-flight measurements of \citet{dupuis1997}: aeroballistic range tests, with the coefficients obtained from a six-degree-of-freedom maximum-likelihood fit over groups of shots at eight Mach numbers between 1.077 and 4.300 (Fig.~\ref{fig:validation}, Table~\ref{tab:validation}).
@@ -532,7 +532,7 @@ There is no band on $\CXzero$, none on the RANS points (no RANS GCI was obtained
 \centering
 \caption{Basic Finner: measured coefficients of \citet{dupuis1997} (Table IX) with their tabulated probable error, and CFD values, with the difference $(\text{CFD}-\text{measured})/|\text{measured}|$ in per cent. A dash in the error column means the error is not tabulated (unknown); $<$0.5 is a tabulated 0, an error below 0.5\,\%, not zero error. The RANS values are single-grid values without a numerical uncertainty; the two $\CXzero$ values are the two treatments of the base term (model, and CFD base pressure).}
 \label{tab:validation}
-% source: doc/data/validation/basic_finner/summary_vs_measured.csv
+% source: research/IY-TR-2026-01/nasa_vv/inputs/basic_finner/summary_vs_measured.csv (doc/data/validation/basic_finner/summary_vs_measured.csv as of 5408664)
 \begin{tabular}{@{}rrrrrrrrr@{}}
 \toprule
  & \multicolumn{4}{c}{$\CNa$ (1/rad)} & \multicolumn{4}{c}{$\CXzero$} \\
@@ -553,19 +553,19 @@ Mach & Measured & Err.\ (\%) & Euler & diff.\ (\%) & Measured & Err.\ (\%) & Eul
 \end{tabular}
 \end{table*}
 
-% source: doc/data/validation/basic_finner/summary_vs_measured.csv (measured values, probable errors and CFD values; a committed data file outside results/)
+% source: research/IY-TR-2026-01/nasa_vv/inputs/basic_finner/summary_vs_measured.csv (doc/data/validation/basic_finner/summary_vs_measured.csv as of 5408664) (measured values, probable errors and CFD values; a committed data file outside results/)
 The Euler $\CNa$ lies below the measured value at every Mach number, and the Euler $\CXzero$ by 15.4 to 28.3\,\%.
 For $\CNa$ the difference is larger than the tabulated probable error at all eight Mach numbers (at Mach 1.832 narrowly: 4.4 against 4\,\%; at Mach 2.718, 2.9 against 2\,\%, about one standard deviation if the probable error is read as a 50\,\% width); exceeding a fit statistic does not mean exceeding the measurement uncertainty.
 For $\CXzero$ the Euler value is the pressure part of the axial force plus modelled friction, base and fin trailing-edge terms, so the comparison includes modelled terms and not CFD alone.
 
-% source: results/gci_existing.csv (basic_finner_mesh_check, fairing: the 0.17 % coarse GCI and the L2-to-L4 change); doc/data/validation/basic_finner/summary_vs_measured.csv (the -10.5 % difference)
+% source: results/gci_existing.csv (basic_finner_mesh_check, fairing: the 0.17 % coarse GCI and the L2-to-L4 change); research/IY-TR-2026-01/nasa_vv/inputs/basic_finner/summary_vs_measured.csv (doc/data as of 5408664; the -10.5 % difference)
 Whether the Euler difference is model form rather than numerical error cannot be decided because there is no established numerical band on the Euler coefficients.
 The only band that can be drawn, $\pm0.17\,\%$ on $\CNa$ at Mach 2.375, is the coarse GCI of a flagged triplet, not a GCI, and is smaller than the 0.47\,\% change observed between two of the grids.
 That change is more than twenty times smaller than the $-10.5\,\%$ difference at that Mach number, so grid changes of the size observed between the existing levels would not close it; this is an observation about those four levels and not an uncertainty estimate.
 The Euler results are consistent with a model-form difference (inviscid flow, modelled base and friction terms), which is not demonstrated.
 No band is drawn on $\CXzero$, because the pressure part of the axial force, whose grid study is available, is only one of several terms of $\CXzero$.
 
-% source: doc/data/validation/basic_finner/summary_vs_measured.csv (RANS values), results/basic_finner_rans_levels.csv (2 deg solves)
+% source: research/IY-TR-2026-01/nasa_vv/inputs/basic_finner/summary_vs_measured.csv (doc/data/validation/basic_finner/summary_vs_measured.csv as of 5408664) (RANS values), results/basic_finner_rans_levels.csv (2 deg solves)
 The single RANS point at Mach 1.832 is $-2.7\,\%$ in $\CNa$, within the tabulated 4\,\%, which is no strong evidence of agreement for the reasons above; its $\CXzero$ is $-25.8\,\%$ or $+10.7\,\%$ according to the base treatment, so the base term, not the flow solution, decides the sign of that comparison.
 No numerical band exists for this point either: the RANS $\CNa$, 11.46, is a single-grid value from the existing RANS run, and the $2^\circ$ solves of the new RANS family did not converge (Section~\ref{sec:grid}).
 With no numerical uncertainty the overlap of the CFD band and the measured bar cannot be judged, and no statement is made on whether CFD and measurement agree within their uncertainties, or that a difference is or is not explained by numerical error.
@@ -585,7 +585,7 @@ The sizes are therefore reported, and whether they are a model difference or num
 Because the product offers one turbulence model, the comparison of models that step~6 asks for was made outside it, on a flat plate with SU2 run directly: the two models differ by $-0.79\,\%$ in skin friction on the fine grid, which is not separable from SST's own GCI of 1.14\,\% (Appendix~\ref{sec:model}).
 The comparison is between two models and is not validation.
 
-% source: doc/data/validation/basic_finner/summary_vs_measured.csv, results/model_uncertainty.csv, results/turbulence_models.csv
+% source: research/IY-TR-2026-01/nasa_vv/inputs/basic_finner/summary_vs_measured.csv (doc/data/validation/basic_finner/summary_vs_measured.csv as of 5408664), results/model_uncertainty.csv, results/turbulence_models.csv
 \paragraph{What R4 establishes.}
 The Euler $\CNa$ of the Basic Finner lies 2.9 to 10.5\,\% below the free-flight data, the Euler and RANS results differ by up to $+54\,\%$, and the two turbulence models differ by $-0.79\,\%$ in skin friction; in every case the numerical band needed to call the difference a model difference is missing or flagged, or is not exceeded by the difference.
 Without a numerical band, the procedure's last step can report sizes but cannot say which side is wrong.

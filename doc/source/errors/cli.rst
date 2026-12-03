@@ -80,7 +80,7 @@ IY-O004
     ``--aero-table`` の表が、この設定の機体と空力設定で作られたものではない。
 
 主な原因
-    形状や空力の設定を変えた後に古い表を指定した。
+    形状や空力の設定を変えた後に古い表を指定した。別の計算機で作った表は、形状の数値の最後の桁（有効数字 12 桁より下）が違っても同じ表として受け付ける。それより上の桁が違うときは、別の形状の表である。
 
 対処
     ``ignisyeet aero`` でこの設定の表を作るか、``--aero-table`` を外す。
@@ -601,6 +601,30 @@ IY-O033
 対処
     出力先の権限と空き容量を確認する。
 
+.. _IY-O034:
+
+IY-O034
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    ignisyeet: RESULTS NOT USABLE: [IY-O034] <n> of <total> aero lookups used table nodes that depend on CFD cases that did not converge (<classes>; Mach <lo> to <hi>, |alpha| up to <a> deg): ... (exit status 3)
+
+意味
+    飛行（分散計算では全ての実行）が、収束していない CFD ケースに依存する空力表のノードを、空力が効く引き出しで使った（終了コード 3）。収束していないケースの係数には、表が評価しない反復誤差が含まれる。収束しているケースは、履歴の分類が ``converged`` で、RANS のケースでは受け入れの判定も収束（``cfd_cases.csv`` の ``rans_verdict`` が ``converged``）のケースである。停滞、振動、受け入れ（未収束）の判定で受け入れた RANS のケースは、分類が ``converged`` でも収束していないケースである。Euler のケースは分類で決まり、早期終了して ``status`` が ``accepted`` のケースも、分類が ``converged`` なら収束しているケースである（:ref:`sec-aero-quality`）。メッセージの括弧内は、参照が使った最も収束の悪いケースの状態ごとの参照数（``unfinished``、``stalled``、``limit_cycle``、``diverged``）と、その参照のマッハ数と迎角の範囲、動圧の最大値（飛行の最大動圧に対する比）である。動圧が最大の 5 % に満たない引き出しだけが使ったときは、この終了条件にならない。収束の判定が付かない ``unknown`` のケースは、この終了条件ではなく :ref:`IY-O552` のワーニングになる。結果が得られずに失敗し、履歴が ``diverged`` などと分類されたケースに依存するノードも、この終了条件に入る。そのときは、参照の最も悪い状態が失敗したケースのノードから来ているものの数と範囲が、メッセージの末尾に付く（収束していない計算済みのケースのノードのほうが悪い状態の参照は、この数に入らない）。
+
+主な原因
+    表の元になった CFD ケースの一部が反復の上限や打ち切りで収束していないか、残差が停滞したまま、または係数が振動したまま受け入れられた。あるいは、一部のケースが失敗し（SU2 のエラー、履歴の発散、出力ファイルの欠けなど）、表がその値を周りのケースから補っている。ノードは、ケースの値の変化に対して自分の値が 1 % 以上の割合で変わるすべてのケースに依存する。迎角 0 での傾きを決める 2 つの小さい迎角のケースや、補間で隣り合うケースを含むので、収束していないケースの影響は、それを囲むセルの外のノードにも及ぶ。
+
+対処
+    ``cfd_cases.csv`` の ``convergence`` と ``rans_verdict``\ （``convergence`` が ``converged`` でないケースと、``rans_verdict`` が ``converged`` でない RANS のケースが収束していない）と、``cfd_report.json`` の ``unconverged_cases`` で、収束していないケースのマッハ数と迎角を確認する。反復数を増やす、メッシュを見直すなどでそのケースを収束させて表を作り直すか、飛行がそのケースの近くを通らないようにする。失敗したケースは、ケースのディレクトリの ``failed.json`` に理由があり、``cfd_cases.csv`` では ``status`` が ``failed`` の行である。原因を直して ``ignisyeet aero --force`` を実行すると、そのケースが解き直される（設定を変えずに直したときに ``--force`` を付けないと、前の表がそのまま使われる）。
+    反復数（``iterations``）やメッシュの設定を変えて直したときは、表は ``--force`` なしで作り直されるが、ケースの SU2 の設定やメッシュも変わるので、そのケースだけでなく、変わったケースがすべて（反復数なら全ケースが）解き直される。
+
+関連
+    :ref:`IY-O550`、:ref:`IY-F528`、:ref:`sec-aero-quality`
+
 .. _IY-O040:
 
 IY-O040
@@ -689,6 +713,197 @@ IY-O043
 
 関連
     :ref:`sec-cli-report`
+
+.. _IY-O044:
+
+IY-O044
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-O044]: cfd-gci: cannot read <DIR>/cfd_cases.csv: is it the output directory of a finished `ignisyeet aero` CFD run?
+
+意味
+    ``cfd-gci`` に渡したディレクトリに、CFD の実行の結果（``cfd_cases.csv`` と ``cfd_report.json``）がない、または読めない。
+
+主な原因
+    ディレクトリが CFD の出力先ではない。``aero.method`` が ``"cfd"`` でない実行の出力先を指した。実行がまだ終わっていない。
+
+対処
+    ``ignisyeet aero`` で ``aero.method = "cfd"`` の実行を終えた出力先を渡す。
+
+関連
+    :ref:`sec-cfd-gci-run`
+
+.. _IY-O045:
+
+IY-O045
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-O045]: cfd-gci: <DIR> records no size_factor of the mesh (neither a mesh_stats.json of the mesh directories nor `mesh_stats` or `mach_meshes` of cfd_report.json): the output has no size_factor record; rebuild this level with `ignisyeet aero --force`
+
+意味
+    ディレクトリの結果に、メッシュの細かさの倍率（``size_factor``）が記録されていない。段の順序と細かさの比が決まらないので、格子収束指標を求めない。
+
+主な原因
+    出力先の ``cfd_report.json`` とメッシュの統計に ``size_factor`` の記録がない。
+
+対処
+    この段を ``ignisyeet aero --force`` で作り直す。
+
+関連
+    :ref:`sec-cfd-size-factor`
+
+.. _IY-O046:
+
+IY-O046
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-O046]: cfd-gci: the directory <DIR> is given twice; every level needs its own output directory
+
+意味
+    同じディレクトリを 2 回渡した。同じ段を 2 回数えても、別の段にはならない。
+
+主な原因
+    コマンドのディレクトリの書き間違い。
+
+対処
+    段ごとの出力先を一つずつ渡す。
+
+関連
+    :ref:`sec-cfd-gci-run`
+
+.. _IY-O047:
+
+IY-O047
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-O047]: cfd-gci: <file> has no column `<name>`
+
+意味
+    ``cfd_cases.csv`` または ``cfd_report.json`` を読めない。列がない、行の欄の数が見出しと合わない、数値が読めない、JSON として正しくない、のいずれかである。
+
+主な原因
+    ファイルが途中で切れている、手で編集された、または別の形式である。
+
+対処
+    その段を ``ignisyeet aero --force`` で作り直す。
+
+関連
+    :ref:`sec-cfd-gci-run`
+
+.. _IY-O048:
+
+IY-O048
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    ignisyeet: INCOMPLETE RESULTS: [IY-O048] cfd-gci: the GCI of <n> of <N> quantities was not computed (<k> computed); the gate that failed is in the result column, the numbers are in the CSV and JSON (exit status 3)
+    ignisyeet: INCOMPLETE RESULTS: [IY-O048] cfd-gci: <n> of <N> quantities have neither a GCI nor a least-squares uncertainty (<k> GCI computed, <m> least-squares computed); the gate that failed is in the result columns, the numbers are in the CSV and JSON (exit status 3)
+
+意味
+    不確かさを求められない量がある（終了コード 3）。3 段のときは、最も細かい 3 段の格子収束指標を求められない量があり、1 つ目の形で出る。4 段以上のときは、格子収束指標も最小二乗の不確かさ（:ref:`sec-cfd-gci-ls`）も求められない量があり、2 つ目の形で出る。適用条件（格子収束指標は G1 から G7、最小二乗の不確かさは G1 から G4）のどれかが満たされなかったか、確かめるための情報が出力先になかった。表の ``result`` の欄に、量ごとに、満たされなかった条件が出る。段が 3 つに満たないときは ``no GCI was computed: …`` の形で、その理由が出る。
+
+主な原因
+    ケースが収束していない。反復の不確かさが差に比べて大きい。差が単調に小さくならない。観測された次数が 0.25 未満か 10 を超える。メッシュが相似でない。
+
+対処
+    ``result`` の欄の条件を読む。それぞれの意味と対処は :ref:`sec-cfd-gci` の表にある。求められない量は、段を変えるか反復を増やして作り直す。
+
+関連
+    :ref:`sec-cfd-gci`
+
+.. _IY-O060:
+
+IY-O060
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-O060]: cfd-uncertainty: cannot read <path> (the --json output of `ignisyeet cfd-gci`)
+
+    error[IY-O060]: cfd-uncertainty: <path> is not valid JSON
+
+    error[IY-O060]: cfd-uncertainty: the input has no `results` list: it is not the --json output of `ignisyeet cfd-gci`
+
+意味
+    ``cfd-uncertainty`` の入力を読めないか、``cfd-gci`` が ``--json`` に書いたファイルではない。
+
+主な原因
+    ファイルのパスの誤り。``--out`` の CSV を渡した。別のコマンドの JSON を渡した。
+
+対処
+    ``ignisyeet cfd-gci <dir> <dir> <dir> --json FILE`` で書いた JSON を渡す。
+
+関連
+    :ref:`sec-cfd-uncertainty`
+
+.. _IY-O061:
+
+IY-O061
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    ignisyeet: INCOMPLETE RESULTS: [IY-O061] cfd-uncertainty: <n> of <N> Mach numbers have no row (a family was not computed there); the standard deviations between the rows are interpolated and beyond them held (exit status 3)
+
+    ignisyeet: INCOMPLETE RESULTS: [IY-O061] cfd-uncertainty: no Mach number has all of cn_rel, ca_rel and xcp_abs computed (<n> of <N> without a row), so <path> was not written (exit status 3)
+
+意味
+    不確かさの表の三つの列（``cn_rel``、``ca_rel``、``xcp_abs``）がすべて求まらなかったマッハ数がある（終了コード 3）。そのマッハ数は表に行を持たない。どのマッハ数でも求まらなかったときは、ファイルを書かない（すでにあるファイルはそのまま残る）。
+
+主な原因
+    3 段の GCI も最小二乗の不確かさも求められない量がある。たとえば ``cna``、``ca_cfd``、``xcp`` の収束の条件（G4）や漸近範囲（G7）が満たされず、段が 3 つしかなくて最小二乗の不確かさがない。
+
+対処
+    画面に出るマッハ数ごとの理由（どの列の、どの量が、どの条件で求まらなかったか）を読み、``cfd-gci`` の結果を直す（:ref:`IY-O048`）。値を作り直せないときは、行を手で書き足す。表にないマッハ数の標準偏差は、近い行の値から補間され、端の外では端の値になる。
+
+関連
+    :ref:`sec-cfd-uncertainty`
+
+.. _IY-O062:
+
+IY-O062
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-O062]: dispersion.monte_carlo.aero_uncertainty = "table" needs the uncertainty table, but <path> does not exist (it is read from beside the aero table or from dispersion.monte_carlo.aero_uncertainty_file; write it by hand or with `ignisyeet cfd-uncertainty`)
+
+意味
+    ``aero_uncertainty = "table"`` のモンテカルロ解析で、不確かさの表のファイルがない。計算を始める前に止まる。
+
+主な原因
+    ``aero_uncertainty.csv`` を係数表のディレクトリに置いていない。``aero_uncertainty_file`` のパスが違う。出力先を変えたあとで、表を前の出力先に置いたままにした。
+
+対処
+    メッセージのパスにファイルを置くか、``aero_uncertainty_file`` で場所を指定する。表がなければ手で書くか、``ignisyeet cfd-uncertainty`` で作る。
+
+関連
+    :ref:`sec-aero-uncertainty-file`
 
 .. _IY-O500:
 
@@ -1688,3 +1903,450 @@ IY-O546
 
 関連
     :ref:`cfg-output-html`、:ref:`sec-cli-report`
+
+.. _IY-O547:
+
+IY-O547
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O547]: <n> of <total> lookups beyond the aero table's Mach range (max Mach <value> > mach_max <mach_max>): coefficients are held at the edge; build the table up to at least Mach <need> (exit status 3, IY-O022)
+
+意味
+    :ref:`IY-O022` と同じ事象を ``summary.json`` と分散計算の出力の ``warnings`` に記録するもの。空力表のマッハ数の上限を超える参照があり、終了コードは 3 になる。
+
+主な原因
+    表の ``aero.mach_max`` が飛行の最大マッハ数より小さい。
+
+対処
+    メッセージが示すマッハ数まで表を作る。
+
+関連
+    :ref:`IY-O022`、:ref:`sec-aero-out-of-range`
+
+.. _IY-O548:
+
+IY-O548
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O548]: <n> of <total> lookups below the aero table's Mach range (first Mach <mach_min>): coefficients are held at the edge; build the table down to Mach 0 (exit status 3, IY-O023)
+
+意味
+    :ref:`IY-O023` と同じ事象を ``warnings`` に記録するもの。空力表のマッハ数の下限を下回る参照があり、終了コードは 3 になる。
+
+主な原因
+    表が 0 から始まっていない。
+
+対処
+    マッハ数 0 から表を作る。
+
+関連
+    :ref:`IY-O023`、:ref:`sec-aero-out-of-range`
+
+.. _IY-O549:
+
+IY-O549
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O549]: <n> of <total> lookups beyond the aero table's angle range (max |alpha| <a> deg > alpha_max <alpha_max> deg): the descent uses extrapolated coefficients; build the table up to 90 deg (exit status 3, IY-O024)
+
+意味
+    :ref:`IY-O024` と同じ事象を ``warnings`` に記録するもの。空力表の迎角の上限を超える参照があり、外挿した係数を使っている。終了コードは 3 になる。
+
+主な原因
+    表の ``aero.alpha_max_deg`` が小さい。弾道降下が大きな迎角になった。
+
+対処
+    メッセージの指示まで表を作る。
+
+関連
+    :ref:`IY-O024`、:ref:`sec-aero-out-of-range`
+
+.. _IY-O550:
+
+IY-O550
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O550]: <n> of <total> aero lookups used table nodes that depend on CFD cases that did not converge (<classes>; Mach <lo> to <hi>, |alpha| up to <a> deg): ... (exit status 3, IY-O034)
+
+意味
+    :ref:`IY-O034` と同じ事象を ``warnings`` に記録するもの。収束していない CFD ケース（履歴が ``converged`` と分類されても RANS の受け入れの判定が収束でないケースと、失敗して、履歴が収束していないと分類されたケースを含む）に依存する空力表のノードを飛行が使い、終了コードは 3 になる。
+
+主な原因
+    :ref:`IY-O034` を参照。
+
+対処
+    :ref:`IY-O034` を参照。
+
+関連
+    :ref:`IY-O034`、:ref:`sec-aero-quality`
+
+.. _IY-O551:
+
+IY-O551
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O551]: <n> of <total> aero lookups used table nodes outside the Mach range of the CFD cases (Mach <lo> to <hi>, |alpha| up to <a> deg; the CFD cases cover Mach <lo> to <hi>): the table holds the values of the nearest computed Mach number there ...
+
+意味
+    飛行が、CFD ケースのマッハ数の範囲の外にある空力表のノードを、空力が効く引き出しで使った。範囲の外では、表は最も近い計算済みマッハ数の値を保っている（CFD の結果をマッハ数の方向には外挿しない）。終了コードには影響しない。動圧が飛行の最大の 5 % に満たない引き出しだけが使ったときは、ワーニングにしない。
+
+主な原因
+    ``aero.cfd.machs`` が、動圧の大きい区間のマッハ数を覆っていない。静止から発射する飛行が通る低いマッハ数の領域は、動圧が小さいので、これだけではワーニングにならない。
+
+対処
+    その領域が飛行に効くなら、マッハ数のケースを追加する。ワーニングの括弧内が、外挿した領域を使った参照のマッハ数と迎角の範囲、動圧の最大値（飛行の最大動圧に対する比）である。
+
+関連
+    :ref:`IY-F507`、:ref:`sec-aero-quality`
+
+.. _IY-O552:
+
+IY-O552
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O552]: <n> of <total> aero lookups used table nodes of CFD cases whose convergence is unknown (Mach <lo> to <hi>, |alpha| up to <a> deg): ...
+
+意味
+    飛行が、収束の判定が付いていない CFD ケースに依存する空力表のノードを、空力が効く引き出しで使った。収束しているとも、していないとも言えない。終了コードには影響しない。動圧が飛行の最大の 5 % に満たない引き出しだけが使ったときは、ワーニングにしない。
+
+主な原因
+    ケースの結果（``done.json``）に収束の分類がない（RANS の受け入れの判定が収束でない結果なら、この状態ではなく収束していないケースになる。:ref:`IY-O034`）。あるいは、履歴が短くて判定できなかった。あるいは、ケースが失敗して係数がなく、使える履歴も残らなかった（表はそのケースを周りのケースから補っている）。
+
+対処
+    そのケースのディレクトリ（CFD の作業ディレクトリの下）の ``done.json`` を削除して ``ignisyeet aero --force`` を実行する。そのケースだけが解き直され、分類が付く。失敗したケースには ``done.json`` がない。``failed.json`` の理由を確かめ、原因を直して ``ignisyeet aero --force`` を実行すると、解き直される（:ref:`sec-cfd-resume`）。
+
+関連
+    :ref:`IY-F528`、:ref:`sec-aero-quality`
+
+.. _IY-O553:
+
+IY-O553
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O553]: the base drag of the aerodynamic table is the CFD base force (<cause>), "CFD base: unqualified cross-check": its grid and closure sensitivity are not evaluated by the run that made the table, and the flight rests on it; the model base and the CFD base force per Mach number are in the base record of cfd_report.json and of the table's provenance
+
+意味
+    飛行（分散計算では全ての実行）が使った空力表の底面抗力が、RANS が底面に積分した力である。``<cause>`` はその理由で、表の記録の ``cause``\ （``rans_base = "cfd"``、または履歴に部品ごとの ``CFx`` の列がなかったこと。一部のケースだけなら :ref:`IY-F505`、すべてのケースなら :ref:`IY-F506`）である。この底面抗力には適格性を確認していない相互比較の値のラベル（``CFD base: unqualified cross-check``）が付き（:ref:`sec-cfd-base-check`）、1 回の計算では、近い後流のメッシュとの関係も乱流モデルとの関係も確かめていない。表の記録（``provenance`` の ``base``）がそう示すとき、また記録のない表では、その表を作る設定が ``rans_base = "cfd"`` のとき（理由は ``rans_base = "cfd"``）に出る。
+    記録のない表を外部の表（``aero.method = "table"``）として読んだときは、底面抗力が CFD の値であることを見分けられないので、この警告は出ない。終了コードは変わらない。``summary.json``、``dispersion_meta.json``、``dispersion_summary.json`` の ``aero_quality`` の ``base`` にもラベルが残る。
+
+主な原因
+    ``rans_base = "cfd"`` で作った空力表、または履歴に部品ごとの ``CFx`` の列がなかった RANS の空力表で飛行を計算した。
+
+対処
+    結果を相互比較の値として扱う。モデルの底面抗力で飛行を計算するときは、``rans_base`` を消すか ``"model"`` にして表を作り直す。終わったケースを使うのは、SU2 の設定、``rans_base``、メッシュが前と同じときだけなので、``rans_base`` を変えると RANS のケースはすべて解き直しになる。
+
+関連
+    :ref:`IY-F548 <IY-F548>`、:ref:`sec-cfd-base-check`、:ref:`sec-aero-quality`
+
+.. _IY-O560:
+
+IY-O560
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O560]: dispersion.monte_carlo.cn_scale = <value> and dispersion.monte_carlo.ca_scale = <value> are not used with aero_uncertainty = "table": the spread of the normal-force and axial families comes from the sigmas of <path>
+
+意味
+    ``aero_uncertainty = "table"`` のモンテカルロ解析で、``cn_scale`` か ``ca_scale`` が既定値（0.10 と 0.15）と違う値になっている。この方式は二つのキーを使わず、法線力と軸力のばらつきを不確かさの表の標準偏差だけから決める。ワーニングが出る値は、既定値と違うものだけである。終了コードには影響しない。
+
+主な原因
+    ``"scalar"`` のときに設定した値を、``"table"`` に切り替えたあとも残している。
+
+対処
+    表の標準偏差が、見込みたいばらつきを表しているか確かめる。``cn_scale`` や ``ca_scale`` で見込んでいた手法どうしの差やモデルの誤差は、表の行に書き足す。使わない値は、設定から外してもよい。
+
+関連
+    :ref:`sec-dispersion-aero-uncertainty`
+
+.. _IY-O561:
+
+IY-O561
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O561]: the standard deviation of the centre of pressure in <path> reaches <value> m, more than 10 % of the body length <length> m: check the unit (metres) of xcp_abs; the centre of pressure is not kept inside the body
+
+意味
+    不確かさの表の ``xcp_abs`` の最大値が、機体の全長の 10 % を超えている。3 標準偏差では圧力中心が機体の外に出る大きさである。圧力中心は、動かしたあとも機体の内側に収めない。終了コードには影響しない。
+
+主な原因
+    単位の取り違え（メートルの列にセンチメートルを書いた）。
+
+対処
+    ``xcp_abs`` の単位がメートルか確かめる。値が正しいなら、そのまま使ってよい。
+
+関連
+    :ref:`sec-aero-uncertainty-file`
+
+.. _IY-O562:
+
+IY-O562
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O562] Mach <mach>: <column> = <value> from <quantity>, its reported uncertainty is <percent> % of the value <value>, so the relative uncertainty is not resolved there; the row keeps this value, edit it if it is not what you want
+
+意味
+    ``cfd-uncertainty`` が書く行の ``cn_rel`` か ``ca_rel`` が、相対では意味を持たない値の不確かさから作られた。報告された不確かさ（3 段の GCI か最小二乗の不確かさ）が値の 100 % を超えている（``cfd-gci`` が ``not resolved`` と記した量を含む）か、値そのものが 0 に近い（絶対値が 0.001 未満）。相対の標準偏差は値で割って求めるので、値が小さいと極端に大きくなる。値は書き換えず、そのまま行に書く。終了コードには影響しない。
+
+主な原因
+    軸力 ``ca_cfd`` が 0 に近い亜音速の Euler の解。離散化の誤差が値そのものより大きい量。
+
+対処
+    その行の値を、手で見直す。離散化の誤差の絶対値を軸力全体で割った値や、手法どうしの差を見込んだ値に書き換えてもよい。
+
+関連
+    :ref:`sec-cfd-uncertainty`
+
+.. _IY-O563:
+
+IY-O563
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O563] Mach <mach>: <column> from <quantity> rests on a poor least-squares fit, sigma of the fit not below the mean change between the levels (the uncertainty is <factor> times the error estimate and the scatter, in place of the factor of safety); the row is written, check the fit in the cfd-gci result
+
+意味
+    ``cfd-uncertainty`` が書く行の列が、当てはめの悪い最小二乗の不確かさから作られた。当てはめの標準偏差が段の間の平均の変化以上で（``poor_fit``）、不確かさは安全係数の代わりに :math:`3\sigma/\Delta_\phi` 倍で大きくしてある。行はその値のまま書く。終了コードには影響しない。
+
+主な原因
+    段の値のばらつきが大きく、誤差の式が列を表していない。
+
+対処
+    ``cfd-gci`` の結果（JSON の ``least_squares``）で当てはめを確かめる。段を作り直してばらつきを減らすか、その行の値を手で見直す。
+
+関連
+    :ref:`sec-cfd-uncertainty`、:ref:`sec-cfd-gci-ls`
+
+.. _IY-O564:
+
+IY-O564
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O564]: <n> lookups outside the calibrated Mach range <lo>..<hi>: the edge correction is held
+
+意味
+    校正の Mach 範囲外を飛翔または分散が参照した。端の補正値を保持する。
+
+対処
+    参照と校正の適用範囲を確認する。範囲外の補正を精度の根拠にしない。
+
+関連
+    :ref:`sec-aero-calibration`
+
+.. _IY-O565:
+
+IY-O565
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O565]: calibration does not reduce the default cn_scale/ca_scale spread
+
+意味
+    校正してもスカラーの既定の不確かさの幅は縮まらない。
+
+対処
+    参照に適した不確かさの表を指定する。ignisyeet calibrate を参照する。
+
+関連
+    :ref:`sec-aero-calibration`
+
+.. _IY-O063:
+
+IY-O063
+-------
+
+重大度: エラー
+
+参照 CSV を読み込めない、又は形式が不正である。列名、数値の有限性、正の σ、use の値と行を確認する。 詳細は :ref:`calibration` を参照する。
+
+.. _IY-O064:
+
+IY-O064
+-------
+
+重大度: エラー
+
+quantity 又は unit が未知である。cna、ca0、xcp、cma と、それぞれに許された単位を指定する。 詳細は :ref:`calibration` を参照する。
+
+.. _IY-O065:
+
+IY-O065
+-------
+
+重大度: エラー
+
+校正に必要な直径又は機体長が無い、又は正の有限値でない。--table 又は --diameter と --length で寸法を指定する。 詳細は :ref:`calibration` を参照する。
+
+.. _IY-O066:
+
+IY-O066
+-------
+
+重大度: エラー
+
+model の無い参照行に --table が無い。未校正の表又はモデル値を与える。 詳細は :ref:`calibration` を参照する。
+
+.. _IY-O067:
+
+IY-O067
+-------
+
+重大度: エラー
+
+参照行の Mach が未校正の表の範囲外である。範囲を含む表を用意する。 詳細は :ref:`calibration` を参照する。
+
+.. _IY-O068:
+
+IY-O068
+-------
+
+重大度: エラー
+
+指定の適合モデル又は出力を計算できない。重みや適合結果が有限でない場合は、測定値、モデル値及び sigma_rel の大きさを確認する。校正する量の Mach 範囲の共通部分には 2 点以上が必要である。モデル名、異なる Mach の数、Cma に必要な CNa と xcp、及び不確かさの三つの量の LOO を確認する。 詳細は :ref:`calibration` を参照する。
+
+.. _IY-O069:
+
+IY-O069
+-------
+
+重大度: エラー
+
+適用条件の scope が空である。機体、空力設定、参照値と適用範囲を記述する。 詳細は :ref:`calibration` を参照する。
+
+.. _IY-O566:
+
+IY-O566
+-------
+
+重大度: ワーニング
+
+LOO RMS が未校正 RMS の 0.7 倍を超える、又は pointwise を指定した。過適合のリスクがある。未知の条件の精度と解釈せず、独立な測定で確かめる。 詳細は :ref:`calibration` を参照する。
+
+.. _IY-O567:
+
+IY-O567
+-------
+
+重大度: ワーニング
+
+使用する異なる Mach が適合の最小点数に達しない。その量は校正せず倍率 1 又は移動量 0 とする。点数を増やすか、適用可能な単純なモデルを選ぶ。 詳細は :ref:`calibration` を参照する。
+
+.. _IY-O568:
+
+IY-O568
+-------
+
+重大度: ワーニング
+
+使用する異なる Mach が 5 点未満である。少数点の LOO には大きな変動があり得る。適用範囲を限定し、測定を追加する。 詳細は :ref:`calibration` を参照する。
+
+.. _IY-O569:
+
+IY-O569
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O569]: a thrust-line tilt of <tilt_deg> deg changes the apogee by <min> to <max> % (pitch up, pitch down and both sides), more than <warn_percent> %: the flight is sensitive to the thrust line and to other disturbances near the rail exit, which the simulation does not fly; check the motor mount, raise the rail exit speed or the static margin, or spread dispersion.monte_carlo.thrust_misalignment_deg
+
+意味
+    設定した推力軸に ``sim.thrust_line_check.tilt_deg``\ （既定 0.5°）の傾きを四つの向きに加えた飛翔で、頂点高度の変化の大きいほうが ``sim.thrust_line_check.warn_percent``\ （既定 10 %）を超える。離脱速度や静安定余裕が小さく、推力軸の誤差と離脱直後の乱れで頂点高度が大きく変わる機体である。計算した頂点高度は、その乱れを含まない。
+
+対処
+    モータの取り付けの精度を確かめる。レールを長くするか推力重量比を上げて離脱速度を上げるか、静安定余裕を増やす。推力軸のばらつきを含めた幅は、モンテカルロ解析の ``thrust_misalignment_deg`` で見る。傾きとしきい値は ``[sim.thrust_line_check]`` で変えられ、``enabled = false`` で確かめなくなる（:ref:`cfg-sim-thrust_line_check-enabled`）。
+
+関連
+    :ref:`sec-thrust-line-check`
+
+.. _IY-O570:
+
+IY-O570
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O570]: research mode ([research]): <n> force(s), <m> moment(s), the roll-rate tracking act on the flight; the results are a study of these disturbances, not a prediction of the configured rocket
+
+意味
+    設定に ``[research]`` があり、研究用の外乱（力、モーメント、ロールの追従）を入れて飛ばした。外乱は機体のモデルにないもので、その大きさと向きは設定に書いた値である。結果は外乱の研究であり、設定した機体の予測ではない。終了ステータスは変えない。HTML レポートの見出しの下にも同じ注記が出る。
+
+対処
+    予測として使う結果は、``[research]`` を消すか ``research.enabled = false`` にして計算し直す。外乱が実際に働いた時刻と大きさは ``summary.json`` の ``research`` で確かめる。
+
+関連
+    :ref:`sec-research`、:ref:`cfg-research`
+
+.. _IY-O571:
+
+IY-O571
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O571]: <reason>, but <study> and the disturbances near the rail exit: the landing dispersion comes out too narrow; <fix> (dispersion.monte_carlo.thrust_misalignment_deg, of the order of 1 deg for a slow rail exit)
+
+意味
+    ``dispersion`` の名目の飛翔が離脱直後の乱れに敏感なのに、計算する落下分散が推力軸の誤差を含まない。
+    敏感とみなすのは、推力軸の誤差への感度の確かめ（:ref:`sec-thrust-line-check`）がしきい値を超えたとき、または名目の飛翔の離脱速度が 25 m/s より小さいときである。
+    ``<reason>`` は、成り立つほうを書く。感度の確かめなら ``a thrust-line tilt of <tilt_deg> deg changes the nominal apogee by <min> to <max> %, more than <warn_percent> %``、離脱速度なら ``the nominal rail exit speed <value> m/s is below 25 m/s`` である。両方が成り立つときは ``, and`` でつなぐ。
+    ``<study>`` は、風の格子では「名目の機体だけを飛ばし、推力軸の誤差を含まない」、モンテカルロ解析では「``thrust_misalignment_deg = 0`` で推力軸の誤差を含まない」である。離脱直後の乱れで着地点が大きく変わる機体なので、着地点の広がりが小さく出る。終了ステータスは変えない。
+
+対処
+    モンテカルロ解析で ``dispersion.monte_carlo.thrust_misalignment_deg`` を与えて計算する（``<fix>``。風の格子では ``dispersion.mode = "monte_carlo"`` に替える）。目安は、離脱の遅い機体で 1° 程度である。保安域は、推力軸の誤差を含めた結果で考える。感度の確かめを ``sim.thrust_line_check.enabled = false`` で切ると、離脱速度による場合も含めて、この警告は出ない。
+
+関連
+    :ref:`sec-thrust-line-check`、:ref:`IY-O569`、:ref:`IY-O515`、:ref:`cfg-dispersion-monte_carlo-thrust_misalignment_deg`

@@ -7,6 +7,7 @@ import pytest
 
 from nasa_vv.cases import existing_data as ed
 from nasa_vv.cases.existing_data import (
+    frozen_input,
     read_basic_finner_mesh_check,
     read_flatplate,
     read_rans_mesh_study,
@@ -16,7 +17,7 @@ from nasa_vv.gci import grid_convergence
 ROOT = pathlib.Path(__file__).resolve().parents[4]
 RANS = ROOT / "doc/data/cfd/rans_mesh_study.csv"
 RANS_JSON = ROOT / "doc/data/cfd/rans_mesh_study.json"
-PLATE = ROOT / "doc/data/cfd/rans_flatplate.csv"
+PLATE = frozen_input("doc/data/cfd/rans_flatplate.csv")  # the table as it was at INPUTS_REV, which the report reads
 FINNER = ROOT / "doc/data/validation/basic_finner/mesh_check.csv"
 
 

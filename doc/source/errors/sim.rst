@@ -959,6 +959,29 @@ IY-S064
 関連
     :ref:`sec-mc-rail`
 
+.. _IY-S065:
+
+IY-S065
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-S065]: dispersion.monte_carlo.aero_uncertainty = "table" needs the uncertainty table, but the simulation has none
+
+意味
+    ``aero_uncertainty = "table"`` のモンテカルロ解析が、不確かさの表が与えられないまま始まった。``ignisyeet dispersion`` は計算の前に必ず表を読み込む（表がなければ :ref:`IY-O062`）ので、このエラーはコマンドラインからは出ない。
+
+主な原因
+    不確かさの表を与えない計算で、``aero_uncertainty = "table"`` を指定した。
+
+対処
+    表を与えるか、``aero_uncertainty = "scalar"`` にする。
+
+関連
+    :ref:`sec-dispersion-aero-uncertainty`
+
 .. _IY-S070:
 
 IY-S070

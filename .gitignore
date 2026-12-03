@@ -4,6 +4,7 @@
 /examples/out/
 /examples/out_cfd/
 /examples/out_rans/
+/examples/out_step/
 /runs/
 .venv/
 __pycache__/
@@ -11,3 +12,9 @@ __pycache__/
 .serena/
 /dist/
 /examples/basic_finner/out*/
+
+# Local scratch files at the repository root (never committed)
+/tmp/
+
+# Merged website (scripts/build_site.sh)
+/site/

@@ -7,7 +7,8 @@
 //! Written in a case directory (`<workdir>/m0.800_a04.00/`) when the case has finished; the same input hash makes the
 //! case a no-op on the next run. Fields:
 //!
-//! * `input_hash`: hash of the SU2 configuration (warm-start lines excluded) and of the mesh hash.
+//! * `input_hash`: hash of the SU2 configuration (warm-start lines excluded, the work directory written as `<work>`) and of
+//!   the mesh hash.
 //! * `mach`, `alpha_deg`, `beta_deg`, `roll_hat`: the case.
 //! * `coeffs` (`cn`, `ca`, `mom`) and `coeffs6` (`cx`, `cy`, `cz`, `cl`, `cm`, `cn`): body-axis coefficients; for a
 //!   half-model case `cy`, `cl`, `cn` are 0.
@@ -24,8 +25,18 @@
 //!   force), `markers_missing` (the history had no per-marker columns).
 //! * `warnings`: warnings of an accepted case (wall `y+`, limit cycle or stall, restart after a warm-start failure or a
 //!   divergence), each starting with its code (`[IY-F5nn] ...`); absent when empty.
+//! * `convergence`: the classification of the case ([`crate::convergence::Classification`]): `status`, `reason`, the
+//!   evidence per equation (`equations`) and per coefficient (`coefficients`) cut at the judged row (`rows_judged`).
+//!   Absent in a result written before it existed, which reads as `unknown`.
+//!
+//! # `failed.json`
+//!
+//! A case that fails leaves no `done.json` (the table builder bridges it) but a record of why, `failed.json` ([`FailedRecord`]):
+//! the error and the classification of the history it left. The resume check reads `done.json` only, so the record never makes
+//! a case a no-op: a failed case is solved again on the next run, and the record is removed when it starts.
 
 use crate::config::{AlphaMode, CfdOptions, ShapeSymmetry};
+use crate::convergence::Classification;
 use crate::forces::BodyCoeffs;
 use crate::forces::BodyCoeffs6;
 use anyhow::{Context, Result};
@@ -184,18 +195,55 @@ pub fn hash_parts(parts: &[&[u8]]) -> String {
     format!("{h:016x}")
 }
 
+/// Significant digits kept of every floating-point number of the computed values that enter a hash (the extracted geometry and
+/// the settings made from it). Such a number comes out of floating-point sums and trigonometry whose last digit depends on the
+/// machine (the maths library, the instruction set); 12 digits are far below any change of the input that matters and far above
+/// that noise.
+pub const HASH_DIGITS: usize = 12;
+
+/// `value` with every floating-point number rounded to `digits` significant digits (integers, strings and the structure are
+/// unchanged).
+pub fn round_floats(value: &mut serde_json::Value, digits: usize) {
+    match value {
+        serde_json::Value::Number(n) if n.is_f64() => {
+            let x = n.as_f64().unwrap_or_default();
+            let rounded = format!("{:.*e}", digits.saturating_sub(1), x).parse::<f64>().unwrap_or(x);
+            if let Some(r) = serde_json::Number::from_f64(rounded) {
+                *n = r;
+            }
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(|v| round_floats(v, digits)),
+        serde_json::Value::Object(o) => o.values_mut().for_each(|v| round_floats(v, digits)),
+        _ => {}
+    }
+}
+
+/// The JSON of `value` with its floating-point numbers rounded to [`HASH_DIGITS`] significant digits: the form in which computed
+/// values enter a hash, so that a hash made on one machine is the hash of another.
+pub fn hash_json<T: Serialize>(value: &T) -> String {
+    let mut v = serde_json::to_value(value).unwrap_or_default();
+    round_floats(&mut v, HASH_DIGITS);
+    v.to_string()
+}
+
 /// Hash of everything that determines a case result: its SU2 configuration text and the mesh hash.
 pub fn case_hash(cfg_text: &str, mesh_hash: &str) -> String {
     hash_parts(&[cfg_text.as_bytes(), mesh_hash.as_bytes()])
 }
 
-/// log10 RMS residual peaks of the cold start of a RANS case: the reference of its acceptance (see `runner`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct ResidualPeak {
-    /// Density residual.
-    pub rho: f64,
-    /// Residual of the SA variable.
-    pub nu: f64,
+pub use crate::history::ResidualPeak;
+
+impl crate::history::StabilityKind {
+    /// The coefficients a case is judged on: roll cases add `CMx`, sideslip cases `CFy` and `CMz`.
+    pub fn of(spec: &CaseSpec) -> Self {
+        if spec.is_roll() {
+            Self::Roll
+        } else if spec.beta_deg != 0.0 {
+            Self::Sideslip
+        } else {
+            Self::Pitch
+        }
+    }
 }
 
 /// RANS: the per-marker axial coefficients of the row selection the case coefficients come from.
@@ -272,9 +320,46 @@ pub struct CaseResult {
     /// Remarks on an accepted result (e.g. a first cell above the target y+).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Convergence classification of the history the result was taken from (`unknown` when the result was written
+    /// without one).
+    #[serde(default, skip_serializing_if = "Classification::is_blank")]
+    pub convergence: Classification,
 }
 
 const DONE: &str = "done.json";
+
+/// File name of the record of a failed case.
+pub const FAILED: &str = "failed.json";
+
+/// The record a failed case leaves in its directory, `failed.json`: the case, why it failed and how the history it left
+/// classifies. It is a record, not a result: the resume check reads `done.json` only, so a failed case runs again on the
+/// next run, and the record is removed when it starts. `cfd_cases.csv` and `cfd_report.json` list the failed case from the same
+/// classification.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FailedRecord {
+    pub input_hash: String,
+    pub mach: f64,
+    pub alpha_deg: f64,
+    #[serde(default)]
+    pub beta_deg: f64,
+    #[serde(default)]
+    pub roll_hat: f64,
+    /// The error that ended the case (with its code).
+    pub error: String,
+    /// The classification of the history the case left (`unknown` without a history).
+    #[serde(default)]
+    pub convergence: Classification,
+}
+
+pub fn write_failed(dir: &Path, r: &FailedRecord) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    std::fs::write(dir.join(FAILED), serde_json::to_string_pretty(r)?).with_context(|| format!("cannot write {}", dir.join(FAILED).display()))
+}
+
+/// The record of a failed case, when there is one.
+pub fn read_failed(dir: &Path) -> Option<FailedRecord> {
+    serde_json::from_str(&std::fs::read_to_string(dir.join(FAILED)).ok()?).ok()
+}
 
 pub fn write_done(dir: &Path, r: &CaseResult) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
@@ -405,8 +490,9 @@ mod tests {
             yplus_p95: None,
             axial: None,
             warnings: vec![],
+            convergence: Default::default(),
         };
-        // Euler results keep their file layout (no RANS fields).
+        // Euler results keep their file layout (no RANS fields, no empty classification).
         let euler = serde_json::to_string(&r).unwrap();
         assert!(
             !euler.contains("reference_peak")
@@ -416,6 +502,7 @@ mod tests {
                 && !euler.contains("yplus")
                 && !euler.contains("axial")
                 && !euler.contains("warnings")
+                && !euler.contains("convergence")
         );
         write_done(&dir, &r).unwrap();
         let back = read_done(&dir, &h).unwrap();
@@ -437,5 +524,96 @@ mod tests {
         assert_eq!((back.reference_peak, back.limit_cycle, back.yplus_p95, back.warnings), (rans.reference_peak, true, Some(1.2), vec!["w".to_string()]));
         assert_eq!(back.axial, rans.axial);
         assert!(back.stalled && back.residual_drop == Some(0.9));
+    }
+
+    #[test]
+    fn the_classification_is_stored_and_a_result_without_one_reads_as_unknown() {
+        use crate::convergence::{EquationEvidence, Status};
+        let dir = TempDir::new("cfd_case_convergence");
+        let h = case_hash("a", "m");
+        let r = CaseResult {
+            input_hash: h.clone(),
+            mach: 2.0,
+            alpha_deg: 4.0,
+            coeffs: BodyCoeffs { cn: 0.1, ca: 0.3, mom: 0.08 },
+            coeffs6: None,
+            beta_deg: 0.0,
+            roll_hat: 0.0,
+            iterations: 120,
+            converged: false,
+            residual_first: Some(-2.0),
+            residual_last: Some(-6.1),
+            wall_seconds: 12.5,
+            reference_peak: None,
+            limit_cycle: false,
+            stalled: false,
+            residual_drop: None,
+            yplus_p95: None,
+            axial: None,
+            warnings: vec![],
+            convergence: Classification {
+                status: Status::Stalled,
+                reason: "stuck".into(),
+                rows_judged: 120,
+                window: 60,
+                equations: vec![EquationEvidence { name: "rms[nu]".into(), peak: Some(-7.0), drop: Some(0.9), need: 2.0, ..Default::default() }],
+                coefficients: vec![],
+                ..Default::default()
+            },
+        };
+        write_done(&dir, &r).unwrap();
+        let back = read_done(&dir, &h).unwrap();
+        assert_eq!((back.convergence.status, back.convergence.rows_judged), (Status::Stalled, 120));
+        assert_eq!(back.convergence.equations[0].drop, Some(0.9));
+        // A result written before the classification existed: the field is absent and reads as unknown, not as an error.
+        let mut v = serde_json::to_value(&r).unwrap();
+        v.as_object_mut().unwrap().remove("convergence");
+        std::fs::write(dir.join("done.json"), v.to_string()).unwrap();
+        let old = read_done(&dir, &h).expect("an old done.json still loads");
+        assert_eq!(old.convergence.status, Status::Unknown);
+        assert!(old.convergence.is_blank());
+        // A value that is not finite inside the evidence does not make the file unreadable (the case would be solved again).
+        let mut nan = r.clone();
+        nan.convergence.equations[0].drop = Some(f64::NAN);
+        write_done(&dir, &nan).unwrap();
+        assert_eq!(read_done(&dir, &h).unwrap().convergence.equations[0].drop, None);
+    }
+
+    #[test]
+    fn a_result_read_and_written_again_keeps_every_digit_of_its_numbers() {
+        // A result is read and written again when a stall is judged again or a record moves to another hash. Its numbers
+        // must come back with the same bits: 0.40333766842150004 (the axial coefficient of a real case) read one unit in the
+        // last place off would be written back as 0.4033376684215.
+        let dir = TempDir::new("cfd_case_roundtrip");
+        let h = case_hash("a", "m");
+        let r = CaseResult {
+            input_hash: h.clone(),
+            mach: 0.4,
+            alpha_deg: 0.0,
+            coeffs: BodyCoeffs { cn: -2.7755575615628914e-17, ca: 0.40333766842150004, mom: 1.0000000000000002 },
+            coeffs6: None,
+            beta_deg: 0.0,
+            roll_hat: 0.0,
+            iterations: 1100,
+            converged: false,
+            residual_first: Some(-1.2345678901234567),
+            residual_last: Some(-6.789012345678901),
+            wall_seconds: 1234.5678901234567,
+            reference_peak: None,
+            limit_cycle: false,
+            stalled: false,
+            residual_drop: None,
+            yplus_p95: None,
+            axial: None,
+            warnings: vec![],
+            convergence: Default::default(),
+        };
+        write_done(&dir, &r).unwrap();
+        let first = std::fs::read_to_string(dir.join("done.json")).unwrap();
+        assert!(first.contains("0.40333766842150004"), "{first}");
+        let back = read_done(&dir, &h).unwrap();
+        assert_eq!(back.coeffs.ca.to_bits(), r.coeffs.ca.to_bits());
+        write_done(&dir, &back).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("done.json")).unwrap(), first);
     }
 }

@@ -49,6 +49,10 @@
 //!
 //! # Files written for `surface = "step"` (below `<workdir>/mesh/`)
 //!
+//! The import files below are shared by all Mach numbers. The mesh itself (`mesh.su2`, `mesh_stats.json`, `params.json`,
+//! `mesh.json`, `mesh.log`) is in `<workdir>/mesh/` for Euler and, for RANS, in `<workdir>/mesh-M<mach>/` of each Mach
+//! number: the prism layer follows the freestream of the Mach number ([`crate::mesh::bl_params`]).
+//!
 //! * `step_prepared.brep`: the unit-converted solid in the CFD frame, with the cone fused for Euler `"fairing"`
 //!   (OpenCASCADE BREP, metres); the volume mesh is made from it.
 //! * `step_surface.stl`: its triangulation (binary STL grouped by face, CFD frame, metres), used by the registration.
@@ -61,6 +65,8 @@
 //!   same hash skips the stage.
 //! * `step_quarter_failed.json`: the hash of the prepared shape when the quarter domain could not be cut; the same
 //!   shape then meshes the half domain from the start.
+//! * `step_half_failed.json`: the same for the half domain (the full domain is meshed from the start; the shape symmetry
+//!   in effect stays, so both signs of the angles are solved in the full SU2 domain).
 //!
 //! `ignisyeet cfd-check <config> --mesh` prints after the mesh statistics a report starting with
 //! `CAD surface (surface = "step", base treatment: ...):` with the lines `file`, `shape`, `details`, `domain` (two
@@ -81,7 +87,9 @@ use crate::config::{BaseTreatment, CfdOptions, FlowModel, StepUnit};
 use crate::fidelity::{self, Distances};
 use crate::mesh::{self, run_python, BlParams, MeshResult, MeshStats};
 use crate::symmetry::{self, PlaneCheck, SymmetryDecision};
+use crate::tip_edges;
 use crate::tools;
+use crate::wake_box;
 use aero::atmosphere::Atmosphere;
 use anyhow::{bail, Context, Result};
 use geom::stl::Triangle;
@@ -92,12 +100,12 @@ use std::path::Path;
 
 pub const SCRIPT: &str = include_str!("mesh_step.py");
 
-/// Curvature refinement of the wall: elements per full circle (`Mesh.MeshSizeFromCurvature`).
-pub const CURVATURE_ELEMENTS: usize = 24;
+/// Curvature refinement of the wall: elements per full circle (`Mesh.MeshSizeFromCurvature`) of the unscaled mesh.
+pub const CURVATURE_ELEMENTS: usize = mesh::CURVATURE_ELEMENTS;
 /// The smallest feature of the shape gets this many cells across (see [`min_size`]).
 pub const FEATURE_CELLS: f64 = 4.0;
 /// Lower bound of the smallest mesh size in wall sizes.
-pub const MIN_SIZE_DIVISOR: f64 = 8.0;
+pub const MIN_SIZE_DIVISOR: f64 = mesh::MIN_SIZE_DIVISOR;
 /// Interior surface points mirrored per symmetry plane.
 pub const SYMMETRY_POINTS: usize = 6000;
 /// Sample points of the STL in the registration.
@@ -130,14 +138,16 @@ pub fn is_base_face(centroid_x: f64, planar: bool, normal_x: f64, length: f64, t
     centroid_x > length + tol || ((centroid_x - length).abs() <= tol && planar && normal_x.abs() > 0.9)
 }
 
-/// The smallest mesh size: a quarter of the smallest feature (so it gets [`FEATURE_CELLS`] cells across), at most
-/// `wall_size` and at least `wall_size / MIN_SIZE_DIVISOR`.
+/// The smallest mesh size of the unscaled mesh: a quarter of the smallest feature (so it gets [`FEATURE_CELLS`] cells
+/// across), at most `wall_size` and at least `wall_size / MIN_SIZE_DIVISOR`. On the level of `size_factor` it is this
+/// value times the factor ([`CfdOptions::level_length`]).
 pub fn min_size(smallest_feature: f64, wall_size: f64) -> f64 {
     let f = if smallest_feature.is_finite() && smallest_feature > 0.0 { smallest_feature / FEATURE_CELLS } else { wall_size };
     f.clamp(wall_size / MIN_SIZE_DIVISOR, wall_size)
 }
 
-/// Largest allowed distance of the STL from the STEP surface: `max(2 wall_size, 1 % of the length)`.
+/// Largest allowed distance of the STL from the STEP surface: `max(2 wall_size, 1 % of the length)`. `wall_size` is the
+/// one of the options, not scaled by `size_factor`, so that every level passes or fails the same gate.
 pub fn registration_threshold(wall_size: f64, length: f64) -> f64 {
     (2.0 * wall_size).max(0.01 * length)
 }
@@ -624,12 +634,13 @@ pub struct FinRefine {
     pub profile: Vec<[f64; 2]>,
 }
 
-/// The fin refinement of `opt` for `geom`: `None` without fins or when the fin size is the wall size (RANS default).
+/// The fin refinement of `opt` for `geom`: `None` without fins or when the fin size is the wall size (RANS default). The
+/// size is that of the level of `size_factor`.
 pub fn fin_refine(opt: &CfdOptions, geom: &Geometry) -> Option<FinRefine> {
     let (profile, fins) = mesh::cad_description(geom);
     let f = fins?;
-    let fin_size = opt.fin_size_for(Some(f.thickness));
-    (fin_size < opt.wall_size).then_some(FinRefine { fin_size, span: f.span, profile })
+    let fin_size = opt.level_fin_size(Some(f.thickness));
+    (fin_size < opt.level_wall_size()).then_some(FinRefine { fin_size, span: f.span, profile })
 }
 
 /// Everything `mesh_step.py` reads (`params.json`); the prepare mode uses the first group only.
@@ -671,6 +682,13 @@ pub struct StepParams {
     /// extracted body profile `(x, r)` that tell the fin faces from the body; `None` = no fin refinement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fin_refine: Option<FinRefine>,
+    /// Fin-tip edge refinement of the RANS mesh ([`crate::tip_edges`]): the tip faces and the edge size of their boundary
+    /// curves; `None` = the mesh of the wall size alone (and `mesh_step.py` as it is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip_refine: Option<crate::tip_edges::TipRefine>,
+    /// Near-wake box of the RANS mesh ([`crate::wake_box`]); `None` = the mesh without it (and `bl_layer.py` as it is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<crate::wake_box::WakeBox>,
     pub out_su2: String,
     pub stats_json: String,
     pub threads: usize,
@@ -690,8 +708,19 @@ struct PrepareKey<'a> {
     fairing: &'a Option<FairingParams>,
 }
 
-/// Cache key of the prepare mode: the file bytes, the prepare parameters and the script.
+/// Cache key of the prepare mode: the file bytes, the prepare parameters and the script. The numbers enter rounded to
+/// [`crate::case::HASH_DIGITS`] significant digits ([`crate::case::hash_json`]), so that a machine whose floating-point sums
+/// differ in the last digit has the same key.
 pub fn prepare_hash(p: &StepParams, file_bytes: &[u8]) -> String {
+    prepare_hash_of(p, file_bytes, |k| crate::case::hash_json(k))
+}
+
+/// [`prepare_hash`] with the numbers as they are: the stamp of a shape prepared before the numbers were rounded.
+fn unrounded_prepare_hash(p: &StepParams, file_bytes: &[u8]) -> String {
+    prepare_hash_of(p, file_bytes, |k| serde_json::to_string(k).unwrap_or_default())
+}
+
+fn prepare_hash_of(p: &StepParams, file_bytes: &[u8], json_of: impl Fn(&PrepareKey<'_>) -> String) -> String {
     let k = PrepareKey {
         unit_scale: p.unit_scale,
         affine: &p.affine,
@@ -703,17 +732,50 @@ pub fn prepare_hash(p: &StepParams, file_bytes: &[u8]) -> String {
         sym_points: p.sym_points,
         fairing: &p.fairing,
     };
-    hash_parts(&[file_bytes, serde_json::to_string(&k).unwrap_or_default().as_bytes(), SCRIPT.as_bytes()])
+    hash_parts(&[file_bytes, json_of(&k).as_bytes(), SCRIPT.as_bytes()])
 }
 
-/// Mesh hash: the file bytes, every parameter (paths, mode and thread count excluded) and the scripts.
+/// Mesh hash: the file bytes, every parameter (paths, mode and thread count excluded) and the scripts. With the fin-tip edge
+/// refinement (`tip_refine`) the script is the extended `mesh_step.py`, and `tip_edges.py` and the quality rule with the
+/// attempts ([`tip_edges::rule_key`]) enter as well; without it the hash is that of the unrefined mesh. With the near-wake
+/// box (`wake`) `bl_layer.py` is the extended one and `wake_box.py` enters last; without it the hash is that of the mesh
+/// without the box. The numbers enter rounded, as in [`prepare_hash`].
 pub fn step_mesh_hash(p: &StepParams, file_bytes: &[u8]) -> String {
+    step_mesh_hash_of(p, file_bytes, crate::case::hash_json)
+}
+
+/// [`step_mesh_hash`] with the numbers as they are: the stamp of a mesh made before the numbers were rounded.
+fn unrounded_step_mesh_hash(p: &StepParams, file_bytes: &[u8]) -> String {
+    step_mesh_hash_of(p, file_bytes, |q| serde_json::to_string(q).unwrap_or_default())
+}
+
+fn step_mesh_hash_of(p: &StepParams, file_bytes: &[u8], json_of: impl Fn(&StepParams) -> String) -> String {
     let mut q = p.clone();
     for s in [&mut q.mode, &mut q.step_file, &mut q.prepared_brep, &mut q.tess_stl, &mut q.report_json, &mut q.out_su2, &mut q.stats_json] {
         s.clear();
     }
     q.threads = 0;
-    hash_parts(&[file_bytes, serde_json::to_string(&q).unwrap_or_default().as_bytes(), SCRIPT.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes()])
+    let json = json_of(&q);
+    let bl_layer = wake_box::bl_layer_script(q.wake.as_ref());
+    let (script, rule) = if q.tip_refine.is_some() { (tip_edges::mesh_script(SCRIPT), tip_edges::rule_key()) } else { (String::new(), String::new()) };
+    let mut parts: Vec<&[u8]> = Vec::with_capacity(8);
+    if q.tip_refine.is_some() {
+        parts.extend([
+            file_bytes,
+            json.as_bytes(),
+            script.as_bytes(),
+            bl_layer.as_bytes(),
+            mesh::WRITER.as_bytes(),
+            tip_edges::SCRIPT.as_bytes(),
+            rule.as_bytes(),
+        ]);
+    } else {
+        parts.extend([file_bytes, json.as_bytes(), SCRIPT.as_bytes(), bl_layer.as_bytes(), mesh::WRITER.as_bytes()]);
+    }
+    if q.wake.is_some() {
+        parts.push(wake_box::SCRIPT.as_bytes());
+    }
+    hash_parts(&parts)
 }
 
 /// One face of the B-rep (`step_report.json`).
@@ -826,10 +888,37 @@ impl StepMeshInfo {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct Stamp {
-    hash: String,
-    stats: MeshStats,
+/// Whether the stamp file `stamp` holds the key `hash`, or the unrounded key `unrounded` of the same parameters (a stamp written on
+/// this machine before the numbers of the key were rounded, which is written again with `hash`).
+fn under_key(stamp: &Path, hash: &str, unrounded: &str) -> bool {
+    let stamped = std::fs::read_to_string(stamp).map(|t| t.trim().to_string()).unwrap_or_default();
+    if stamped != hash && stamped == unrounded {
+        let _ = std::fs::write(stamp, hash);
+        return true;
+    }
+    stamped == hash
+}
+
+/// A mesh of [`run_mesh`] or [`run_tip_mesh`]: its statistics, the hash of the mesh in the directory, whether it was there
+/// before, and the unrounded hash it was stamped with before ([`mesh::Stamp::previous`]).
+type Meshed = (MeshStats, String, bool, Option<String>);
+
+/// The statistics and the unrounded hash of the mesh stamped in `stamp_path`, whose file `su2` is there, when `fits` takes its
+/// statistics and the stamp is of the hash `hash`, or of the unrounded hash `unrounded` of the same parameters (a mesh made on
+/// this machine before the numbers of the hash were rounded: it is stamped again with `hash`, the unrounded hash kept).
+fn stored_mesh(stamp_path: &Path, su2: &Path, hash: &str, unrounded: &str, fits: impl Fn(&MeshStats) -> bool) -> Option<(MeshStats, Option<String>)> {
+    let st = std::fs::read_to_string(stamp_path).ok().and_then(|t| serde_json::from_str::<mesh::Stamp>(&t).ok())?;
+    if !su2.exists() || !fits(&st.stats) {
+        return None;
+    }
+    if st.hash == hash {
+        return Some((st.stats, st.previous));
+    }
+    if st.hash != unrounded {
+        return None;
+    }
+    let _ = mesh::write_stamp(stamp_path, hash, &st.stats, Some(unrounded));
+    Some((st.stats, Some(st.hash)))
 }
 
 /// The base treatment in effect and the warnings it implies.
@@ -858,6 +947,7 @@ fn base_params(opt: &CfdOptions, geom: &Geometry, dir: &Path, threads: usize, un
     let l = geom.length;
     let r = opt.farfield * l;
     let p = |n: &str| dir.join(n).display().to_string();
+    let sizes = mesh::LevelSizes::new(opt, None, r, CURVATURE_ELEMENTS);
     StepParams {
         mode: "prepare".into(),
         step_file: std::path::absolute(&opt.step_file).unwrap_or_else(|_| opt.step_file.clone()).display().to_string(),
@@ -866,7 +956,7 @@ fn base_params(opt: &CfdOptions, geom: &Geometry, dir: &Path, threads: usize, un
         length: l,
         base_tol: 1e-4 * l,
         heal_tol: 1e-6 * l,
-        tess_size: (2.0 * opt.wall_size).clamp(l / 1000.0, l / 300.0),
+        tess_size: (2.0 * sizes.wall_size).clamp(l / 1000.0, l / 300.0),
         sym_tol: symmetry::SYMMETRY_TOL * l,
         sym_points: SYMMETRY_POINTS,
         fairing: (treatment == "fairing").then_some(FairingParams { tail_fairing: opt.tail_fairing, base_radius: geom.base_radius }),
@@ -875,16 +965,18 @@ fn base_params(opt: &CfdOptions, geom: &Geometry, dir: &Path, threads: usize, un
         report_json: p("step_report.json"),
         farfield_radius: r,
         center_x: 0.5 * l,
-        wall_size: opt.wall_size,
-        max_size: r / 10.0,
-        growth: 1.2,
-        min_size: opt.wall_size / MIN_SIZE_DIVISOR,
-        curvature_elements: CURVATURE_ELEMENTS,
+        wall_size: sizes.wall_size,
+        max_size: sizes.max_size,
+        growth: sizes.growth,
+        min_size: sizes.wall_size / MIN_SIZE_DIVISOR,
+        curvature_elements: sizes.curvature_elements,
         meshed: "full".into(),
         y_mirror: false,
         algorithm3d: 10,
         bl: None,
         fin_refine: fin_refine(opt, geom),
+        tip_refine: None,
+        wake: None,
         out_su2: p("mesh.su2"),
         stats_json: p("mesh_stats.json"),
         threads: threads.max(1),
@@ -914,7 +1006,7 @@ fn ensure_prepared(opt: &CfdOptions, dir: &Path, params: &StepParams, bytes: &[u
     let hash = prepare_hash(params, bytes);
     let stamp = dir.join("step_prepare.json");
     let have = [&params.prepared_brep, &params.tess_stl, &params.report_json].iter().all(|f| Path::new(f.as_str()).exists());
-    if !(have && std::fs::read_to_string(&stamp).is_ok_and(|t| t.trim() == hash)) {
+    if !(have && under_key(&stamp, &hash, &unrounded_prepare_hash(params, bytes))) {
         let _ = std::fs::remove_file(&stamp);
         let (py, prefix) = python(opt)?;
         std::fs::write(dir.join("mesh_step.py"), SCRIPT)?;
@@ -953,18 +1045,55 @@ fn decide(opt: &CfdOptions, report: &StepReport) -> Result<SymmetryDecision> {
         .map_err(|e| anyhow::anyhow!("{}", e.to_string().replace("the united STL is not", "the CAD shape is not")))
 }
 
-/// Meshes the CAD file (see the module documentation). `raw` is the STL in metres (the registration reference) and
-/// `atm` the freestream of the cases (RANS prism layer). Returns the mesh and the options with the symmetry of the shape
-/// resolved: the case matrix and the SU2 configuration must be made from them.
+/// The prism layer of the RANS mesh of the Mach number `mach` as the CAD mesh uses it: [`mesh::bl_params`] with the CAD edges
+/// left as they are (no blunting). A function of the geometry, the options and `mach` only.
+pub fn step_bl(ropt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, mach: f64) -> BlParams {
+    let mut bl = mesh::bl_params(ropt, geom, atm, mach);
+    let mut b = Some(&mut bl);
+    while let Some(x) = b {
+        x.edge_blunt = 0.0;
+        b = x.retry.as_deref_mut();
+    }
+    bl
+}
+
+/// The parameters of the mesh mode for the Mach number `mach`: `params` (the options, the shape and the domain) with the
+/// output below `mdir` and, for RANS, the prism layer of `mach` ([`step_bl`]) and, when `wake` (the options ask for the
+/// near-wake box and the shape has a base plane for it), the box of that layer ([`wake_box::request`]). The hash of the result
+/// ([`step_mesh_hash`]) is a function of the options, the shape and `mach` only: the other Mach numbers of the run do not
+/// enter.
+fn mach_params(params: &StepParams, mdir: &Path, ropt: &CfdOptions, geom: &Geometry, atm: &Atmosphere, mach: f64, wake: bool) -> StepParams {
+    let bl = (ropt.model == FlowModel::Rans).then(|| step_bl(ropt, geom, atm, mach));
+    let wake = bl.as_ref().filter(|_| wake).map(|b| wake_box::request(geom, b, params.wall_size, params.growth));
+    StepParams {
+        out_su2: mdir.join("mesh.su2").display().to_string(),
+        stats_json: mdir.join("mesh_stats.json").display().to_string(),
+        bl,
+        wake,
+        ..params.clone()
+    }
+}
+
+/// Meshes the CAD file (see the module documentation), one mesh per entry of `machs`: RANS builds the prism layer for each
+/// Mach number into `<workdir>/mesh-M<mach>/` ([`mesh::mesh_dir`]), the import (prepare stage) being shared in
+/// `<workdir>/mesh/`; Euler has one mesh for all Mach numbers (pass its single entry, see [`mesh::mesh_machs`]). `raw` is
+/// the STL in metres (the registration reference) and `atm` the freestream of the cases (RANS prism layer). Returns the
+/// meshes in the order of `machs` and the options with the symmetry of the shape resolved: the case matrix and the SU2
+/// configuration must be made from them.
 pub fn ensure_mesh_step(
     opt: &CfdOptions,
     geom: &Geometry,
     raw: &[Triangle],
     atm: &Atmosphere,
+    machs: &[f64],
     workdir: &Path,
     threads: usize,
-) -> Result<(MeshResult, CfdOptions)> {
+) -> Result<(Vec<MeshResult>, CfdOptions)> {
     opt.validate()?;
+    if machs.is_empty() {
+        bail!("[IY-C100] aero.cfd.machs must be a non-empty list of positive Mach numbers");
+    }
+    // The import (prepare stage) is shared; the meshes of the Mach numbers are in their own directories (`mesh::mesh_dir`).
     let dir = workdir.join("mesh");
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let (treatment, mut warnings) = base_treatment_notes(opt);
@@ -994,16 +1123,34 @@ pub fn ensure_mesh_step(
     // half mesh is not exactly z-symmetric, so -alpha is solved). The failure is remembered per prepared shape.
     let quarter_stamp = dir.join("step_quarter_failed.json");
     let prep_hash = prepare_hash(&params, &bytes);
-    if decision.meshed == "quarter" && std::fs::read_to_string(&quarter_stamp).is_ok_and(|t| t.trim() == prep_hash) {
+    let unrounded_prep = unrounded_prepare_hash(&params, &bytes);
+    if decision.meshed == "quarter" && under_key(&quarter_stamp, &prep_hash, &unrounded_prep) {
         half_instead_of_quarter(&mut decision);
+    }
+    // The same for the half (y >= 0): when its boolean fails on the imported shape, the full domain is meshed (the mesh needs no
+    // cut). The case matrix is that of the shape symmetry in effect; only the SU2 domain and the cost change.
+    let half_stamp = dir.join("step_half_failed.json");
+    if decision.meshed == "half" && under_key(&half_stamp, &prep_hash, &unrounded_prep) {
+        full_instead_of_half(&mut decision);
     }
     if report.solids > 1 {
         warnings.push(format!("[IY-F512] the CAD file holds {} disjoint solids; all of them are walls of the CFD mesh", report.solids));
     }
     let feature = report.smallest_face_width;
     params.mode = "mesh".into();
-    params.min_size = min_size(feature, opt.wall_size);
-    loop {
+    params.min_size = opt.level_length(min_size(feature, opt.wall_size));
+    // The fin tip faces of the shape for the edge refinement of the RANS meshes (the same for every Mach number).
+    let tips = tip_selection(opt, &report.faces, geom);
+    if let Some(tip_edges::Selection::NoTipFace(why)) = &tips {
+        eprintln!("note: aero.cfd: the fin-tip edge refinement is not applied: {why}");
+    }
+    // The near-wake box: asked for, and a base plane of the shape to start it at (the same for every Mach number).
+    let coverage = wake_box::base_coverage(&report.faces, geom.length, geom.base_radius, params.base_tol);
+    let wake_applies = opt.refines_wake() && wake_box::applicability(geom, Some(coverage)) == wake_box::Applicability::Applicable;
+    if let Some(w) = mesh::wake_record(opt, geom, Some(coverage), None).filter(|_| !wake_applies) {
+        eprintln!("note: aero.cfd: the near-wake refinement is not applied: {}", w.reason.as_deref().unwrap_or(""));
+    }
+    'meshes: loop {
         // `apply` takes the quarter mesh (z_mirror_mesh) from the decision.
         let ropt = symmetry::apply(&symmetry_options(opt), &decision);
         let domain = match (decision.meshed.as_str(), ropt.symmetry) {
@@ -1015,26 +1162,62 @@ pub fn ensure_mesh_step(
         };
         params.meshed = decision.meshed.clone();
         params.y_mirror = decision.meshed != "full" && !ropt.symmetry;
-        params.bl = (opt.model == FlowModel::Rans).then(|| {
-            let mut bl = mesh::bl_params(&ropt, geom, atm);
-            // The CAD edges are meshed as they are (no blunting).
-            let mut b = Some(&mut bl);
-            while let Some(x) = b {
-                x.edge_blunt = 0.0;
-                b = x.retry.as_deref_mut();
+        // One mesh per Mach number for RANS (the prism layer follows its freestream); the import above is shared.
+        let mut built = Vec::new();
+        for (i, &mach) in machs.iter().enumerate() {
+            let mdir = mesh::mesh_dir(opt, workdir, mach);
+            std::fs::create_dir_all(&mdir).with_context(|| format!("cannot create {}", mdir.display()))?;
+            let p = mach_params(&params, &mdir, &ropt, geom, atm, mach, wake_applies);
+            let result = match &tips {
+                Some(tip_edges::Selection::Faces(f)) => run_tip_mesh(opt, &mdir, &p, &tip_edges::request(f.clone(), opt.level_wall_size()), &bytes),
+                _ => run_mesh(opt, &mdir, &p, &bytes),
+            };
+            match result {
+                Ok((mut stats, hash, was_cached, previous)) => {
+                    match &tips {
+                        Some(tip_edges::Selection::NoFins) => stats.tip_refinement = Some(tip_edges::TipRecord::not_applicable("the rocket has no fins")),
+                        Some(tip_edges::Selection::NoTipFace(why)) => {
+                            stats.tip_refinement = Some(tip_edges::TipRecord::not_applicable(format!("no fin tip face: {why}")))
+                        }
+                        _ => {}
+                    }
+                    match stats.tip_refinement.as_ref() {
+                        Some(t) if t.status == tip_edges::TipStatus::Fallback => {
+                            let w = tip_edges::fallback_warning(mach, t);
+                            eprintln!("{}", crate::coded_line("warning", "aero.cfd:", &w));
+                            warnings.push(w);
+                        }
+                        Some(t) if t.applied() => eprintln!("note: aero.cfd: RANS mesh of M = {mach}: {}", t.summary()),
+                        _ => {}
+                    }
+                    stats.wake_refinement = mesh::wake_record(opt, geom, Some(coverage), p.wake.as_ref());
+                    if let Some(w) = stats.wake_refinement.as_ref() {
+                        wake_box::record_in_stats_file(Path::new(&p.stats_json), w);
+                        if w.is_applied() {
+                            eprintln!("note: aero.cfd: RANS mesh of M = {mach}: {}", w.summary());
+                        }
+                    }
+                    if opt.model == FlowModel::Rans && machs.len() > 1 {
+                        eprintln!("{}", mesh::mach_mesh_note(mach, i, machs.len(), &stats, was_cached));
+                    }
+                    built.push((mach, mdir, stats, hash, was_cached, previous))
+                }
+                Err(e) if decision.meshed == "quarter" && e.to_string().contains(QUARTER_FAILED) => {
+                    eprintln!("note: aero.cfd: the quarter domain cannot be cut from the CAD shape; meshing the half domain");
+                    std::fs::write(&quarter_stamp, &prep_hash)?;
+                    half_instead_of_quarter(&mut decision);
+                    continue 'meshes;
+                }
+                Err(e) if decision.meshed == "half" && e.to_string().contains(HALF_FAILED) => {
+                    eprintln!("note: aero.cfd: the half domain cannot be cut from the CAD shape; meshing the full domain");
+                    std::fs::write(&half_stamp, &prep_hash)?;
+                    full_instead_of_half(&mut decision);
+                    continue 'meshes;
+                }
+                Err(e) if opt.model == FlowModel::Rans => return Err(mesh::mesh_error_at(e, mach)),
+                Err(e) => return Err(e),
             }
-            bl
-        });
-        let (stats, hash, was_cached) = match run_mesh(opt, &dir, &params, &bytes) {
-            Ok(r) => r,
-            Err(e) if decision.meshed == "quarter" && e.to_string().contains(QUARTER_FAILED) => {
-                eprintln!("note: aero.cfd: the quarter domain cannot be cut from the CAD shape; meshing the half domain");
-                std::fs::write(&quarter_stamp, &prep_hash)?;
-                half_instead_of_quarter(&mut decision);
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
+        }
         let info = StepMeshInfo {
             file: opt.step_file.display().to_string(),
             format: format.into(),
@@ -1057,12 +1240,43 @@ pub fn ensure_mesh_step(
             min_size: params.min_size,
             warnings,
         };
-        return Ok((MeshResult { su2: dir.join("mesh.su2"), hash, stats, cached: was_cached, stl: None, step: Some(info) }, ropt));
+        let rans = opt.model == FlowModel::Rans;
+        let meshes = built
+            .into_iter()
+            .map(|(mach, mdir, stats, hash, was_cached, previous)| MeshResult {
+                mach: rans.then_some(mach),
+                su2: mdir.join("mesh.su2"),
+                hash,
+                stats,
+                cached: was_cached,
+                stl: None,
+                step: Some(info.clone()),
+                previous,
+            })
+            .collect();
+        return Ok((meshes, ropt));
     }
+}
+
+/// The fin-tip edge refinement the RANS meshes of `opt` ask for on the faces `faces` of the prepared shape: `None` for Euler
+/// and for `tip_refinement = false` (the meshes are those without the key), otherwise what [`tip_edges::select`] finds.
+pub fn tip_selection(opt: &CfdOptions, faces: &[FaceInfo], geom: &Geometry) -> Option<tip_edges::Selection> {
+    (opt.model == FlowModel::Rans && opt.tip_refinement_enabled()).then(|| tip_edges::select(faces, geom.fins.as_ref(), opt.wall_size))
 }
 
 /// Marker of `mesh_step.py` when the quarter domain cannot be cut from the shape.
 const QUARTER_FAILED: &str = "QUARTER_FAILED";
+
+/// Marker of `mesh_step.py` when the half domain cannot be cut from the shape.
+const HALF_FAILED: &str = "HALF_FAILED";
+
+/// The decision when the half domain cannot be cut: the shape symmetry in effect stays (it was verified on the surface), the mesh
+/// is the full domain, so the SU2 domain is the full one ([`symmetry::apply`]) and both signs of the angles are solved as for
+/// any symmetry without the quarter mesh.
+fn full_instead_of_half(d: &mut SymmetryDecision) {
+    d.meshed = "full".into();
+    d.reason += "; the half domain cannot be cut from the CAD shape (OpenCASCADE boolean), so the full domain is meshed";
+}
 
 fn half_instead_of_quarter(d: &mut SymmetryDecision) {
     d.meshed = "half".into();
@@ -1071,25 +1285,26 @@ fn half_instead_of_quarter(d: &mut SymmetryDecision) {
 
 /// Runs the mesh mode unless the mesh of this hash exists (HXT, then a Delaunay retry for Euler). Returns the statistics,
 /// the mesh hash and whether the mesh was cached.
-fn run_mesh(opt: &CfdOptions, dir: &Path, params: &StepParams, bytes: &[u8]) -> Result<(MeshStats, String, bool)> {
+fn run_mesh(opt: &CfdOptions, dir: &Path, params: &StepParams, bytes: &[u8]) -> Result<Meshed> {
     let hash = step_mesh_hash(params, bytes);
     let su2 = dir.join("mesh.su2");
     let stamp_path = dir.join("mesh.json");
-    if let Some(st) =
-        std::fs::read_to_string(&stamp_path).ok().and_then(|t| serde_json::from_str::<Stamp>(&t).ok()).filter(|st| st.hash == hash && su2.exists())
-    {
-        return Ok((st.stats, hash, true));
+    if let Some((mut stats, previous)) = stored_mesh(&stamp_path, &su2, &hash, &unrounded_step_mesh_hash(params, bytes), |_| true) {
+        if mesh::record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length) {
+            mesh::write_stamp(&stamp_path, &hash, &stats, previous.as_deref())?;
+        }
+        return Ok((stats, hash, true, previous));
     }
     let _ = std::fs::remove_file(&stamp_path);
     let (py, prefix) = python(opt)?;
     std::fs::write(dir.join("mesh_step.py"), SCRIPT)?;
     std::fs::write(dir.join("su2_writer.py"), mesh::WRITER)?;
-    std::fs::write(dir.join("bl_layer.py"), mesh::BL_LAYER)?;
+    wake_box::write_scripts(dir, params.wake.as_ref())?;
     let _ = std::fs::remove_file(dir.join("params_retry.json"));
     std::fs::write(dir.join("params.json"), serde_json::to_string_pretty(params)?)?;
     let what = "gmsh meshing of the CAD surface";
     if let Err(e) = run_python(&py, prefix.as_deref(), dir, "mesh_step.py", "params.json", "mesh.log", "MESH_OK", what) {
-        if params.bl.is_some() || e.to_string().contains(QUARTER_FAILED) {
+        if params.bl.is_some() || e.to_string().contains(QUARTER_FAILED) || e.to_string().contains(HALF_FAILED) {
             return Err(e);
         }
         // HXT can fail on a surface mesh it cannot recover; Delaunay (a fresh process) is slower but more tolerant.
@@ -1099,9 +1314,198 @@ fn run_mesh(opt: &CfdOptions, dir: &Path, params: &StepParams, bytes: &[u8]) -> 
         run_python(&py, prefix.as_deref(), dir, "mesh_step.py", "params.json", "mesh.log", "MESH_OK", "gmsh meshing of the CAD surface (Delaunay retry)")
             .map_err(|e2| anyhow::anyhow!("{e}\n{e2}"))?;
     }
-    let stats: MeshStats = serde_json::from_str(&std::fs::read_to_string(&params.stats_json)?).context("bad mesh_stats.json")?;
-    std::fs::write(&stamp_path, serde_json::to_string(&Stamp { hash: hash.clone(), stats: stats.clone() })?)?;
-    Ok((stats, hash, false))
+    let mut stats: MeshStats = serde_json::from_str(&std::fs::read_to_string(&params.stats_json)?).context("bad mesh_stats.json")?;
+    mesh::record_level(&mut stats, &su2, Path::new(&params.stats_json), opt.size_factor, params.length);
+    mesh::write_stamp(&stamp_path, &hash, &stats, None)?;
+    Ok((stats, hash, false, None))
+}
+
+/// The record, in the mesh directory of a Mach number, of a request of the fin-tip edge refinement that fell back to the
+/// unrefined mesh: the same request (hash) is not tried again with the same gmsh and the same classification of the failures
+/// ([`tip_edges::CLASSIFIER_VERSION`]); another gmsh version or classification tries it again.
+const TIP_FALLBACK: &str = "tip_fallback.json";
+
+#[derive(Serialize, Deserialize)]
+struct TipFallback {
+    hash: String,
+    /// The version line of the gmsh python the attempts ran with.
+    #[serde(default)]
+    gmsh: Option<String>,
+    #[serde(default)]
+    classifier: u32,
+    record: tip_edges::TipRecord,
+}
+
+impl TipFallback {
+    /// Whether this record decides the request of the hash `hashes[0]` (or of its unrounded hash `hashes[1]`, a record made before
+    /// the numbers of the hash were rounded) meshed with the gmsh of `gmsh`.
+    fn decides(&self, hashes: [&str; 2], gmsh: Option<&str>) -> bool {
+        hashes.contains(&self.hash.as_str()) && self.gmsh.as_deref() == gmsh && self.classifier == tip_edges::CLASSIFIER_VERSION
+    }
+}
+
+/// What `tip_edges.py` found in the meshed domain (`tip_edges.json`).
+#[derive(Debug, Clone, Default, Deserialize)]
+struct TipFound {
+    #[serde(default)]
+    faces: Vec<i64>,
+    #[serde(default)]
+    curves: Vec<i64>,
+}
+
+/// The RANS mesh of `base` (the unrefined parameters of one Mach number) with the fin-tip edge refinement `req` (see
+/// [`crate::tip_edges`]): the refined mesh when it was made before for the same request or one of the attempts gives a mesh
+/// that passes the quality rule, otherwise the unrefined mesh of [`run_mesh`] (also when that was decided before for the same
+/// request). The attempts run in `<dir>/tip/`; an accepted mesh is moved into `dir`. Returns the statistics with the record
+/// of the refinement, the hash of the mesh that is in `dir` (of the request for a refined mesh, of the unrefined parameters
+/// otherwise, so that cases solved on the unrefined mesh are shared) and whether it was cached.
+fn run_tip_mesh(opt: &CfdOptions, dir: &Path, base: &StepParams, req: &tip_edges::TipRefine, bytes: &[u8]) -> Result<Meshed> {
+    let requested = StepParams { tip_refine: Some(req.clone()), ..base.clone() };
+    let (hash, unrounded) = (step_mesh_hash(&requested, bytes), unrounded_step_mesh_hash(&requested, bytes));
+    let su2 = dir.join("mesh.su2");
+    let stamp_path = dir.join("mesh.json");
+    let refined = |s: &MeshStats| s.tip_refinement.as_ref().is_some_and(|t| t.applied());
+    if let Some((mut stats, previous)) = stored_mesh(&stamp_path, &su2, &hash, &unrounded, refined) {
+        if mesh::record_level(&mut stats, &su2, Path::new(&base.stats_json), opt.size_factor, base.length) {
+            mesh::write_stamp(&stamp_path, &hash, &stats, previous.as_deref())?;
+        }
+        return Ok((stats, hash, true, previous));
+    }
+    // A remembered fallback decides only for the gmsh it was made with, so the gmsh python is probed, and that probe alone: the
+    // other tools are probed only when a mesh is built (the attempts below, or `run_mesh` when the unrefined mesh is missing).
+    let fallback_path = dir.join(TIP_FALLBACK);
+    if let Some(fb) = std::fs::read_to_string(&fallback_path).ok().and_then(|t| serde_json::from_str::<TipFallback>(&t).ok()) {
+        let gmsh = tools::probe_gmsh(tools::resolve_prefix(opt).as_deref(), &[]);
+        if gmsh.ok() && fb.decides([&hash, &unrounded], gmsh.version.as_deref()) {
+            let (mut stats, h0, cached, previous) = run_mesh(opt, dir, base, bytes)?;
+            stats.tip_refinement = Some(fb.record);
+            return Ok((stats, h0, cached, previous));
+        }
+    }
+    let tools = tools::check_tools(opt, &[]);
+    if !tools.gmsh.ok() {
+        bail!("{}", crate::not_installed_message(&tools, opt));
+    }
+    let gmsh = tools.gmsh.version.clone();
+    let tdir = dir.join("tip");
+    std::fs::create_dir_all(&tdir).with_context(|| format!("cannot create {}", tdir.display()))?;
+    let (py, prefix) = (tools.gmsh.path.clone().context("no python with gmsh")?, tools.prefix.clone());
+    std::fs::write(tdir.join("mesh_step.py"), tip_edges::mesh_script(SCRIPT))?;
+    std::fs::write(tdir.join("su2_writer.py"), mesh::WRITER)?;
+    wake_box::write_scripts(&tdir, base.wake.as_ref())?;
+    std::fs::write(tdir.join("tip_edges.py"), tip_edges::SCRIPT)?;
+    let path = |n: &str| tdir.join(n).display().to_string();
+    let attempt_params = |a: &tip_edges::Attempt| StepParams {
+        tip_refine: Some(tip_edges::TipRefine { size: a.size, ..req.clone() }),
+        algorithm3d: a.algorithm3d,
+        out_su2: path("mesh.su2"),
+        stats_json: path("mesh_stats.json"),
+        ..base.clone()
+    };
+    // The boxes of the SICN criterion, from the layer of the refined mesh (the unrefined mesh is judged in the same boxes).
+    let top_size = base.bl.as_ref().map_or(base.wall_size, |b| b.top_size);
+    let zone = |stats: &MeshStats| tip_edges::zone_boxes(req, stats.bl_thickness, base.wall_size, base.growth, top_size);
+    type Attempted = (MeshStats, TipFound, (f64, usize));
+    let run = |a: &tip_edges::Attempt| -> std::result::Result<Attempted, (String, tip_edges::Failure)> {
+        let other = |e: String| (e, tip_edges::Failure::Other);
+        let p = attempt_params(a);
+        for n in ["params_retry.json", "mesh.su2", "mesh_stats.json", "tip_edges.json"] {
+            let _ = std::fs::remove_file(tdir.join(n));
+        }
+        let pj = serde_json::to_string_pretty(&p).map_err(|e| other(e.to_string()))?;
+        std::fs::write(tdir.join("params.json"), pj).map_err(|e| other(e.to_string()))?;
+        let what = "gmsh meshing of the CAD surface with the fin-tip edge refinement";
+        run_python(&py, prefix.as_deref(), &tdir, "mesh_step.py", "params.json", "mesh.log", "MESH_OK", what).map_err(|e| {
+            let msg = format!("{e:#}");
+            let log = std::fs::read_to_string(tdir.join("mesh.log")).unwrap_or_default();
+            let kind = tip_edges::classify_failure(&msg, &log);
+            (msg, kind)
+        })?;
+        let text = std::fs::read_to_string(&p.stats_json).map_err(|e| other(format!("cannot read {}: {e}", p.stats_json)))?;
+        let mut stats: MeshStats = serde_json::from_str(&text).map_err(|e| other(format!("bad mesh_stats.json: {e}")))?;
+        mesh::record_level(&mut stats, &tdir.join("mesh.su2"), Path::new(&p.stats_json), opt.size_factor, p.length);
+        let found = std::fs::read_to_string(tdir.join("tip_edges.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let tips =
+            crate::size_bands::tet_sicn_min_in(&tdir.join("mesh.su2"), &zone(&stats)).map_err(|e| other(format!("cannot read the refined mesh: {e:#}")))?;
+        Ok((stats, found, tips))
+    };
+    // The unrefined mesh, when the SICN comparison needs it, and the rule metrics of the refined mesh that came out.
+    let mut unrefined: Option<Meshed> = None;
+    let mut judged: Option<(Option<tip_edges::RuleMetrics>, usize, TipFound)> = None;
+    let judge = |(stats, found, tips): &Attempted| -> std::result::Result<(), String> {
+        judged = Some((None, stats.cells, found.clone()));
+        if found.curves.is_empty() {
+            return Err("the tip faces of the shape are not found in the meshed domain".into());
+        }
+        let (mut metrics, mut verdict) = tip_edges::judge(stats, *tips, None);
+        if verdict == tip_edges::Verdict::NeedsUnrefined {
+            if unrefined.is_none() {
+                let u = run_mesh(opt, dir, base, bytes).map_err(|e| format!("the mesh without the refinement (for the SICN comparison) failed: {e:#}"))?;
+                unrefined = Some(u);
+            }
+            let sicn = crate::size_bands::tet_sicn_min_in(&dir.join("mesh.su2"), &zone(stats))
+                .map_err(|e| format!("cannot read the mesh without the refinement: {e:#}"))?;
+            (metrics, verdict) = tip_edges::judge(stats, *tips, (sicn.1 > 0).then_some(sicn.0));
+        }
+        judged = Some((metrics, stats.cells, found.clone()));
+        match verdict {
+            tip_edges::Verdict::Pass => Ok(()),
+            tip_edges::Verdict::Fail(why) => Err(why),
+            tip_edges::Verdict::NeedsUnrefined => {
+                Err("the SICN near the tips is below the floor and the mesh without the refinement has no tetrahedron there to compare with".into())
+            }
+        }
+    };
+    let mut log = Vec::new();
+    let end = tip_edges::run_chain(req.size, run, judge, &mut log);
+    let (metrics, cells, found) = judged.map_or((None, None, TipFound::default()), |(m, c, f)| (m, Some(c), f));
+    let mut record = tip_edges::TipRecord {
+        requested_size: Some(req.size),
+        tip_faces: req.faces.len(),
+        faces_meshed: found.faces.len(),
+        curves: found.curves.len(),
+        attempts: log,
+        rule: metrics,
+        cells_refined: cells,
+        cells_unrefined: unrefined.as_ref().map(|u| u.0.cells),
+        ..Default::default()
+    };
+    match end {
+        tip_edges::ChainEnd::Accepted { attempt, mesh: (mut stats, _, _) } => {
+            record.status = tip_edges::TipStatus::Applied;
+            record.size = Some(attempt.size);
+            stats.tip_refinement = Some(record);
+            let _ = std::fs::remove_file(&stamp_path);
+            std::fs::rename(tdir.join("mesh.su2"), &su2).with_context(|| format!("cannot move the refined mesh to {}", su2.display()))?;
+            for n in ["mesh.log", "tip_edges.json"] {
+                let _ = std::fs::copy(tdir.join(n), dir.join(n));
+            }
+            let used = StepParams { out_su2: base.out_su2.clone(), stats_json: base.stats_json.clone(), ..attempt_params(&attempt) };
+            std::fs::write(dir.join("params.json"), serde_json::to_string_pretty(&used)?)?;
+            let mut written =
+                std::fs::read_to_string(tdir.join("mesh_stats.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).unwrap_or_default();
+            if let Some(o) = written.as_object_mut() {
+                o.insert("tip_refinement".into(), serde_json::to_value(&stats.tip_refinement)?);
+            }
+            std::fs::write(&base.stats_json, serde_json::to_string_pretty(&written)?)?;
+            mesh::write_stamp(&stamp_path, &hash, &stats, None)?;
+            Ok((stats, hash, false, None))
+        }
+        tip_edges::ChainEnd::Fallback(reason) => {
+            record.status = tip_edges::TipStatus::Fallback;
+            record.reason = Some(reason);
+            let _ = std::fs::remove_file(tdir.join("mesh.su2"));
+            let (mut stats, h0, cached, previous) = match unrefined {
+                Some(u) => u,
+                None => run_mesh(opt, dir, base, bytes)?,
+            };
+            record.cells_unrefined = Some(stats.cells);
+            let fb = TipFallback { hash, gmsh, classifier: tip_edges::CLASSIFIER_VERSION, record: record.clone() };
+            std::fs::write(&fallback_path, serde_json::to_string_pretty(&fb)?)?;
+            stats.tip_refinement = Some(record);
+            Ok((stats, h0, cached, previous))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1311,6 +1715,176 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
         base_params(&o, &sample_geom(), Path::new("/w"), 4, 1.0, "flat")
     }
 
+    /// Parameters of the default options and of a RANS run at the sample rocket, as the scripts read them: the digest of the
+    /// serialised parameters of both modes and the mesh hash. Update the values only when a change of the CAD mesh of an
+    /// existing configuration is intended.
+    #[test]
+    fn step_inputs_of_the_default_options_are_pinned() {
+        let g = sample_geom();
+        let atm = aero::atmosphere::AtmosphereModel::default().at(0.0);
+        // The path of the CAD file is made absolute against the working directory, so it is left out of the digest.
+        let digest = |p: &StepParams| hash_parts(&[serde_json::to_string(&StepParams { step_file: String::new(), ..p.clone() }).unwrap().as_bytes()]);
+        let euler = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), base_treatment: Some(BaseTreatment::Fairing), ..Default::default() };
+        let rans = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), ..CfdOptions::rans() };
+        let mut cases = Vec::new();
+        for (name, o) in [
+            ("euler", euler.clone()),
+            ("euler_wall4", CfdOptions { wall_size: 0.004, ..euler }),
+            ("rans", rans.clone()),
+            ("rans_wall3", CfdOptions { wall_size: 0.003, ..rans }),
+        ] {
+            let mut p = base_params(&o, &g, Path::new("/w"), 4, 1.0, "fairing");
+            let prepare = digest(&p);
+            // The mesh mode as `ensure_mesh_step` fills it in.
+            p.mode = "mesh".into();
+            p.min_size = min_size(0.001, o.wall_size);
+            if o.model == FlowModel::Rans {
+                p.bl = Some(step_bl(&o, &g, &atm, 2.0));
+            }
+            let hashes = [step_mesh_hash(&p, b"x"), prepare_hash(&p, b"x"), unrounded_step_mesh_hash(&p, b"x"), unrounded_prepare_hash(&p, b"x")];
+            cases.push((name, prepare, digest(&p), hashes));
+        }
+        // The digests of both modes, the mesh and prepare hashes, and their unrounded hashes: the stamps the versions before the
+        // rounding wrote, which a stored mesh or prepared shape of this machine is taken under.
+        let want = [
+            ("euler", "3b0b009d2b7a2f41", "8e0d68a28cd2eb01", ["7d27acac84df2ff4", "f9102132afbc6cf7", "313943c8bb94827d", "5de98d47ca2a186d"]),
+            ("euler_wall4", "069108e4f9196478", "95fb9efb3c7038b8", ["042628cbc6ac0b29", "de64de3c4ec47c3c", "066a73f022c6332c", "8d4b49f83a63f506"]),
+            ("rans", "8508ff33c42620cc", "0edb1a853bf3d19d", ["eef494df3ca0f587", "de64de3c4ec47c3c", "b94471738cce08b3", "8d4b49f83a63f506"]),
+            ("rans_wall3", "5d138314e4caaa94", "7decb82a6918131b", ["624f5329d0d782c9", "de64de3c4ec47c3c", "21d3ddf5bf649afd", "8d4b49f83a63f506"]),
+        ];
+        assert_eq!(cases.len(), want.len());
+        for ((n, a, b, h), (wn, wa, wb, wh)) in cases.iter().zip(want) {
+            assert_eq!((*n, a.as_str(), b.as_str(), h.each_ref().map(|s| s.as_str())), (wn, wa, wb, wh), "{n}");
+        }
+    }
+
+    #[test]
+    fn a_step_rans_mesh_depends_on_its_own_mach_number_and_not_on_the_others_of_the_run() {
+        let g = sample_geom();
+        let atm = aero::atmosphere::AtmosphereModel::default().at(0.0);
+        let rans = |machs: &[f64]| CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), machs: machs.to_vec(), ..CfdOptions::rans() };
+        // The mesh mode as `ensure_mesh_step` fills it in, for the Mach number `m` into the directory `mdir`.
+        let mesh_mode = |o: &CfdOptions, mdir: &str, m: f64| {
+            let mut p = base_params(o, &g, Path::new("/w/mesh"), 4, 1.0, "none");
+            p.mode = "mesh".into();
+            p.min_size = min_size(0.001, o.wall_size);
+            p.meshed = "half".into();
+            mach_params(&p, Path::new(mdir), o, &g, &atm, m, false)
+        };
+        let (alone, three) = (rans(&[1.832]), rans(&[1.832, 2.375, 3.147]));
+        let a = mesh_mode(&alone, "/w/mesh-M1.832", 1.832);
+        let b = mesh_mode(&three, "/w/mesh-M1.832", 1.832);
+        assert_eq!(step_mesh_hash(&a, b"x"), step_mesh_hash(&b, b"x"));
+        assert_eq!(serde_json::to_string(&a).unwrap(), serde_json::to_string(&b).unwrap());
+        // Another Mach number of the run: its own layer, hash and output; the shared import is the same.
+        let c = mesh_mode(&three, "/w/mesh-M2.375", 2.375);
+        assert_ne!(step_mesh_hash(&a, b"x"), step_mesh_hash(&c, b"x"));
+        assert!(c.bl.as_ref().unwrap().first_height < a.bl.as_ref().unwrap().first_height);
+        assert!(c.out_su2 == "/w/mesh-M2.375/mesh.su2" && c.stats_json == "/w/mesh-M2.375/mesh_stats.json", "{} {}", c.out_su2, c.stats_json);
+        assert!(c.prepared_brep == a.prepared_brep && c.prepared_brep == "/w/mesh/step_prepared.brep");
+        assert_eq!(prepare_hash(&a, b"x"), prepare_hash(&c, b"x"));
+        // The layer is that of `step_bl` (CAD edges not blunted), at the Mach number of the mesh.
+        assert_eq!(serde_json::to_string(c.bl.as_ref().unwrap()).unwrap(), serde_json::to_string(&step_bl(&three, &g, &atm, 2.375)).unwrap());
+        assert!(step_bl(&three, &g, &atm, 2.375).edge_blunt == 0.0 && step_bl(&three, &g, &atm, 2.375).retry.as_ref().unwrap().edge_blunt == 0.0);
+        // Euler: no layer, and the Mach number plays no part.
+        let euler = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), base_treatment: Some(BaseTreatment::Flat), ..Default::default() };
+        let (e1, e2) = (mesh_mode(&euler, "/w/mesh", 0.8), mesh_mode(&euler, "/w/mesh", 2.0));
+        assert!(e1.bl.is_none() && step_mesh_hash(&e1, b"x") == step_mesh_hash(&e2, b"x") && e1.out_su2 == "/w/mesh/mesh.su2");
+    }
+
+    #[test]
+    fn size_factor_scales_the_cad_mesh_sizes_and_not_the_gates() {
+        let g = sample_geom();
+        let o = |f: f64| CfdOptions {
+            surface: SurfaceKind::Step,
+            step_file: "r.step".into(),
+            base_treatment: Some(BaseTreatment::Flat),
+            size_factor: f,
+            ..Default::default()
+        };
+        let base = base_params(&o(1.0), &g, Path::new("/w"), 4, 1.0, "flat");
+        for f in [0.5, 0.794, 2.0] {
+            let p = base_params(&o(f), &g, Path::new("/w"), 4, 1.0, "flat");
+            assert!((p.wall_size / (f * base.wall_size) - 1.0).abs() < 1e-12);
+            assert!((p.max_size / (f * base.max_size) - 1.0).abs() < 1e-12);
+            assert!(((p.growth - 1.0) / (f * (base.growth - 1.0)) - 1.0).abs() < 1e-12);
+            assert!((p.min_size / (f * base.min_size) - 1.0).abs() < 1e-12);
+            assert_eq!(p.curvature_elements, mesh::scaled_curvature_elements(24, f));
+            assert_eq!((p.farfield_radius, p.center_x, p.length), (base.farfield_radius, base.center_x, base.length));
+            // The fin refinement scales with the wall size, so it is on or off for every level together.
+            let (fr, fb) = (p.fin_refine.clone().unwrap(), base.fin_refine.clone().unwrap());
+            assert!((fr.fin_size / (f * fb.fin_size) - 1.0).abs() < 1e-12 && fr.span == fb.span && fr.profile == fb.profile);
+            // The tessellation of the import is as fine as the finest level needs, clamped as before.
+            let l = g.length;
+            assert_eq!(p.tess_size, (2.0 * p.wall_size).clamp(l / 1000.0, l / 300.0));
+        }
+        // The smallest size of the import: the unscaled value times the factor, whichever of the three terms decides it.
+        let w = 0.004;
+        for feature in [1e-4, 0.01, f64::NAN] {
+            let m = min_size(feature, w);
+            assert!(m >= w / MIN_SIZE_DIVISOR && m <= w);
+            assert!((CfdOptions { wall_size: w, size_factor: 0.63, ..Default::default() }.level_length(m) / (0.63 * m) - 1.0).abs() < 1e-15);
+        }
+        // The registration and detail thresholds are functions of the wall size of the options.
+        assert_eq!(registration_threshold(w, 1.6), (2.0 * w).max(0.016));
+        assert_eq!(detail_threshold(w, 1.6), w.max(0.0032));
+    }
+
+    #[test]
+    fn the_hashes_do_not_see_the_last_digits_of_the_geometry() {
+        // The length, the transform and the sizes come out of the extraction, whose last bit depends on the machine.
+        let p = params();
+        let up = |x: f64| f64::from_bits(x.to_bits() + 1);
+        let mut q = StepParams { length: up(p.length), center_x: up(p.center_x), base_tol: up(p.base_tol), ..p.clone() };
+        q.affine[0] = up(q.affine[0]);
+        assert!(q.length != p.length && q.affine[0] != p.affine[0]);
+        assert_eq!(prepare_hash(&p, b"a"), prepare_hash(&q, b"a"));
+        assert_eq!(step_mesh_hash(&p, b"a"), step_mesh_hash(&q, b"a"));
+        // A difference in the tenth digit is another shape.
+        let r = StepParams { length: p.length * (1.0 + 1e-9), ..p.clone() };
+        assert_ne!(prepare_hash(&p, b"a"), prepare_hash(&r, b"a"));
+        assert_ne!(step_mesh_hash(&p, b"a"), step_mesh_hash(&r, b"a"));
+    }
+
+    #[test]
+    fn a_stamp_written_with_the_unrounded_key_on_this_machine_is_taken_and_written_again() {
+        let dir = TempDir::new("step_unrounded_key");
+        let p = params();
+        let (hash, unrounded) = (prepare_hash(&p, b"a"), unrounded_prepare_hash(&p, b"a"));
+        assert_ne!(hash, unrounded);
+        let stamp = dir.join("step_prepare.json");
+        std::fs::write(&stamp, &unrounded).unwrap();
+        assert!(under_key(&stamp, &hash, &unrounded));
+        assert_eq!(std::fs::read_to_string(&stamp).unwrap(), hash);
+        assert!(under_key(&stamp, &hash, &unrounded));
+        std::fs::write(&stamp, "0123456789abcdef").unwrap();
+        assert!(!under_key(&stamp, &hash, &unrounded) && !under_key(&dir.join("missing.json"), &hash, &unrounded));
+    }
+
+    #[test]
+    fn a_mesh_stamped_with_the_unrounded_hash_on_this_machine_is_taken_and_stamped_again() {
+        let dir = TempDir::new("step_unrounded_stamp");
+        let p = params();
+        let (hash, unrounded) = (step_mesh_hash(&p, b"x"), unrounded_step_mesh_hash(&p, b"x"));
+        assert_ne!(hash, unrounded);
+        let (stamp, su2) = (dir.join("mesh.json"), dir.join("mesh.su2"));
+        let stats = MeshStats { nodes: 7, ..Default::default() };
+        mesh::write_stamp(&stamp, &unrounded, &stats, None).unwrap();
+        // No mesh file: nothing to take.
+        assert!(stored_mesh(&stamp, &su2, &hash, &unrounded, |_| true).is_none());
+        std::fs::write(&su2, "fake").unwrap();
+        let (s, previous) = stored_mesh(&stamp, &su2, &hash, &unrounded, |_| true).expect("taken");
+        assert_eq!((s.nodes, previous.as_deref()), (7, Some(unrounded.as_str())));
+        let st: mesh::Stamp = serde_json::from_str(&std::fs::read_to_string(&stamp).unwrap()).unwrap();
+        assert_eq!((st.hash.as_str(), st.previous.as_deref()), (hash.as_str(), Some(unrounded.as_str())));
+        // Taken again from the new stamp, the unrounded hash still known; a mesh the caller does not take, or a stamp of another
+        // hash, is not.
+        assert_eq!(stored_mesh(&stamp, &su2, &hash, &unrounded, |_| true).unwrap().1.as_deref(), Some(unrounded.as_str()));
+        assert!(stored_mesh(&stamp, &su2, &hash, &unrounded, |_| false).is_none());
+        mesh::write_stamp(&stamp, "0123456789abcdef", &stats, None).unwrap();
+        assert!(stored_mesh(&stamp, &su2, &hash, &unrounded, |_| true).is_none());
+    }
+
     #[test]
     fn hashes_include_the_file_bytes_and_the_parameters_but_not_the_paths() {
         let p = params();
@@ -1335,7 +1909,7 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
     #[test]
     fn params_and_script_agree() {
         let atm = aero::atmosphere::AtmosphereModel::default().at(0.0);
-        let j = serde_json::to_value(StepParams { bl: Some(mesh::bl_params(&CfdOptions::rans(), &sample_geom(), &atm)), ..params() }).unwrap();
+        let j = serde_json::to_value(StepParams { bl: Some(mesh::bl_params(&CfdOptions::rans(), &sample_geom(), &atm, 2.0)), ..params() }).unwrap();
         // Every key the scripts read from params.json (`p["..."]`) and from the layer parameters (`bl["..."]`).
         let blk = j["bl"].as_object().unwrap();
         // The extract mode (cad_input.rs) has its own parameters.
@@ -1364,6 +1938,170 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
         for k in ["layers", "first_height", "thickness", "smoothing", "corner_smoothing", "junction", "fan", "retry"] {
             assert!(blk.contains_key(k), "{k}");
         }
+    }
+
+    #[test]
+    fn the_tip_refinement_extends_the_script_and_the_hash_only_when_asked_for() {
+        let atm = aero::atmosphere::AtmosphereModel::default().at(0.0);
+        let p = StepParams { bl: Some(step_bl(&CfdOptions::rans(), &sample_geom(), &atm, 2.0)), mode: "mesh".into(), ..params() };
+        // Without a request: no key in params.json and the hash of the script as it is.
+        assert!(p.tip_refine.is_none() && !serde_json::to_string(&p).unwrap().contains("tip_refine"));
+        let mut q = p.clone();
+        for s in [&mut q.mode, &mut q.step_file, &mut q.prepared_brep, &mut q.tess_stl, &mut q.report_json, &mut q.out_su2, &mut q.stats_json] {
+            s.clear();
+        }
+        q.threads = 0;
+        let unrefined = hash_parts(&[b"x", crate::case::hash_json(&q).as_bytes(), SCRIPT.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes()]);
+        assert_eq!(step_mesh_hash(&p, b"x"), unrefined);
+        // A request: its own hash, which follows the edge size and the faces; the prepared shape does not depend on it.
+        let face = tip_edges::TipFace {
+            tag: 5,
+            normal: [0.0, 1.0, 0.0],
+            point: [0.289, 0.045, 0.0],
+            bbox: [0.27, 0.045, -0.0012, 0.3, 0.045, 0.0012],
+            width: 1.26e-3,
+        };
+        let req = tip_edges::request(vec![face.clone()], 0.0015);
+        let t = StepParams { tip_refine: Some(req.clone()), ..p.clone() };
+        let ht = step_mesh_hash(&t, b"x");
+        assert_ne!(ht, unrefined);
+        assert_ne!(ht, step_mesh_hash(&StepParams { tip_refine: Some(tip_edges::TipRefine { size: 1.4000014e-4, ..req.clone() }), ..p.clone() }, b"x"));
+        assert_ne!(
+            ht,
+            step_mesh_hash(&StepParams { tip_refine: Some(tip_edges::TipRefine { faces: vec![face.clone(), face], ..req.clone() }), ..p.clone() }, b"x")
+        );
+        assert_eq!(prepare_hash(&p, b"x"), prepare_hash(&t, b"x"));
+        // The script of the request is the script with the tip field; every key the module reads is in the parameters.
+        assert_eq!(SCRIPT.matches(tip_edges::ANCHOR).count(), 1);
+        let j = serde_json::to_value(&t).unwrap();
+        let mut keys = 0;
+        for line in tip_edges::SCRIPT.lines() {
+            let mut rest = line;
+            while let Some(i) = rest.find("p[\"") {
+                rest = &rest[i + 3..];
+                let key = &rest[..rest.find('"').unwrap()];
+                assert!(j.get(key).is_some(), "tip_edges.py reads missing key {key}");
+                keys += 1;
+            }
+        }
+        assert!(keys >= 5, "{keys}");
+        assert_eq!(j["tip_refine"]["size"], serde_json::json!(0.00014));
+    }
+
+    #[test]
+    fn the_wake_box_extends_the_parameters_the_script_and_the_hash_only_when_asked_for() {
+        let g = sample_geom();
+        let atm = aero::atmosphere::AtmosphereModel::default().at(0.0);
+        let o = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), ..CfdOptions::rans() };
+        let mut base = base_params(&o, &g, Path::new("/w/mesh"), 4, 1.0, "none");
+        base.mode = "mesh".into();
+        base.meshed = "half".into();
+        let plain = mach_params(&base, Path::new("/w/mesh-M2"), &o, &g, &atm, 2.0, false);
+        let boxed = mach_params(&base, Path::new("/w/mesh-M2"), &o, &g, &atm, 2.0, true);
+        // Without the box: no key, and the hash is that of the scripts as they are (the formula of the mesh without the key).
+        assert!(plain.wake.is_none() && !serde_json::to_string(&plain).unwrap().contains("\"wake\""));
+        let mut q = plain.clone();
+        for s in [&mut q.mode, &mut q.step_file, &mut q.prepared_brep, &mut q.tess_stl, &mut q.report_json, &mut q.out_su2, &mut q.stats_json] {
+            s.clear();
+        }
+        q.threads = 0;
+        let today = hash_parts(&[b"x", crate::case::hash_json(&q).as_bytes(), SCRIPT.as_bytes(), mesh::BL_LAYER.as_bytes(), mesh::WRITER.as_bytes()]);
+        assert_eq!(step_mesh_hash(&plain, b"x"), today);
+        // With the box: the box of the layer of the Mach number, its own hash; the rest of the parameters is the same.
+        let w = boxed.wake.as_ref().unwrap();
+        assert_eq!(w, &wake_box::request(&g, boxed.bl.as_ref().unwrap(), boxed.wall_size, boxed.growth));
+        assert!((w.x0 - g.length).abs() < 1e-9 && (w.radius - 3.0 * g.ref_radius).abs() < 1e-9);
+        assert_ne!(step_mesh_hash(&boxed, b"x"), today);
+        assert_eq!(StepParams { wake: None, ..boxed.clone() }.bl, plain.bl);
+        assert_eq!(step_mesh_hash(&StepParams { wake: None, ..boxed.clone() }, b"x"), today);
+        assert_eq!(prepare_hash(&plain, b"x"), prepare_hash(&boxed, b"x"));
+        // Another cap is another mesh; with the fin-tip refinement as well, the hash differs from both alone.
+        let finer = StepParams { wake: Some(wake_box::WakeBox { cap: 0.5 * w.cap, ..w.clone() }), ..boxed.clone() };
+        assert_ne!(step_mesh_hash(&finer, b"x"), step_mesh_hash(&boxed, b"x"));
+        let face = tip_edges::TipFace { tag: 5, normal: [0.0, 1.0, 0.0], point: [1.4, 0.15, 0.0], bbox: [1.3, 0.15, -0.002, 1.5, 0.15, 0.002], width: 2e-3 };
+        let req = tip_edges::request(vec![face], o.level_wall_size());
+        let tips = StepParams { tip_refine: Some(req.clone()), ..plain.clone() };
+        let both = StepParams { tip_refine: Some(req), ..boxed.clone() };
+        let hs = [today.clone(), step_mesh_hash(&boxed, b"x"), step_mesh_hash(&tips, b"x"), step_mesh_hash(&both, b"x")];
+        assert_eq!(hs.iter().collect::<std::collections::BTreeSet<_>>().len(), 4, "{hs:?}");
+        // Euler: never a box.
+        let euler = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), base_treatment: Some(BaseTreatment::Flat), ..Default::default() };
+        assert!(mach_params(&base, Path::new("/w/mesh"), &euler, &g, &atm, 2.0, true).wake.is_none());
+    }
+
+    #[test]
+    fn only_rans_without_false_asks_for_the_tip_refinement() {
+        let g = sample_geom();
+        let f = g.fins.as_ref().unwrap();
+        // A planar face at the tip radius of the sample's fins, facing radially outward, along the tip chord, 2.7 mm wide.
+        let r_tip = f.body_radius + f.span;
+        let tip = FaceInfo {
+            tag: 21,
+            kind: "BSpline surface".into(),
+            area: 2.7e-4,
+            centroid: [1.43, r_tip, 0.0],
+            normal: [0.0, 1.0, 0.0],
+            planar: true,
+            width: 2.7e-3,
+            bbox: [1.43 - 0.5 * f.tip_chord, r_tip, -0.002, 1.43 + 0.5 * f.tip_chord, r_tip, 0.002],
+            base: false,
+        };
+        let step = |o: CfdOptions| CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), ..o };
+        let rans = step(CfdOptions::rans());
+        assert!(matches!(tip_selection(&rans, std::slice::from_ref(&tip), &g), Some(tip_edges::Selection::Faces(v)) if v.len() == 1 && v[0].tag == 21));
+        assert!(matches!(
+            tip_selection(&step(CfdOptions { tip_refinement: Some(true), ..CfdOptions::rans() }), std::slice::from_ref(&tip), &g),
+            Some(tip_edges::Selection::Faces(_))
+        ));
+        // `false` and Euler: no request, so the parameters, the script and the hash stay those of a configuration without the key.
+        assert_eq!(tip_selection(&step(CfdOptions { tip_refinement: Some(false), ..CfdOptions::rans() }), std::slice::from_ref(&tip), &g), None);
+        assert_eq!(tip_selection(&step(CfdOptions { base_treatment: Some(BaseTreatment::Flat), ..Default::default() }), std::slice::from_ref(&tip), &g), None);
+        // RANS on a shape without a tip face: asked for, nothing found.
+        assert!(matches!(tip_selection(&rans, &[], &g), Some(tip_edges::Selection::NoTipFace(_))));
+    }
+
+    /// A mirror check that passed (`ok`) or failed.
+    fn plane_check(name: &str, ok: bool) -> crate::symmetry::PlaneCheck {
+        crate::symmetry::PlaneCheck {
+            plane: name.into(),
+            symmetric: ok,
+            max_mismatch: if ok { 1e-9 } else { 0.007 },
+            vertices: 10,
+            vertices_matched: if ok { 10 } else { 6 },
+            triangulation_identical: ok,
+            tolerance: 1e-6,
+            reason: (!ok).then(|| "feature not mirrored".to_string()),
+        }
+    }
+
+    #[test]
+    fn a_half_domain_that_cannot_be_cut_is_meshed_as_the_full_domain() {
+        // A shape symmetric about y = 0 only: the half domain (pitch plane), then the fallback to the full domain.
+        let opt = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), alphas_deg: vec![0.0, 4.0], ..Default::default() };
+        let mut d = crate::symmetry::decide(&opt, &plane_check("y", true), &plane_check("z", false)).unwrap();
+        assert_eq!((d.chosen.as_str(), d.meshed.as_str()), ("pitch_plane", "half"));
+        full_instead_of_half(&mut d);
+        assert_eq!((d.chosen.as_str(), d.meshed.as_str()), ("pitch_plane", "full"));
+        assert!(d.reason.contains("the half domain cannot be cut from the CAD shape"), "{}", d.reason);
+        // The options to run with: the full SU2 domain, the shape symmetry of the verified surface, both signs of the angles.
+        let ropt = crate::symmetry::apply(&opt, &d);
+        assert!(!ropt.symmetry && !ropt.z_mirror_mesh);
+        assert_eq!(ropt.shape(), crate::config::ShapeSymmetry::PitchPlane);
+        let a: Vec<f64> = crate::case::case_list(&ropt).iter().map(|c| c.alpha_deg).collect();
+        assert!(a.contains(&-4.0) && a.contains(&4.0) && a.contains(&0.0), "{a:?}");
+        // After the quarter fallback the chain continues: quarter -> half -> full.
+        let mut q = crate::symmetry::decide(&opt, &plane_check("y", true), &plane_check("z", true)).unwrap();
+        assert_eq!(q.meshed, "quarter");
+        half_instead_of_quarter(&mut q);
+        assert_eq!(q.meshed, "half");
+        full_instead_of_half(&mut q);
+        assert_eq!((q.chosen.as_str(), q.meshed.as_str()), ("axisymmetric", "full"));
+        assert!(q.reason.contains("quarter domain cannot be cut") && q.reason.contains("half domain cannot be cut"), "{}", q.reason);
+        // The script names the marker where the cut of the half domain fails (volume count, no wall, no symmetry face) and not
+        // for a shape without a base, which the full domain would not cure.
+        assert!(SCRIPT.contains(&format!("HALF_FAILED = \"{HALF_FAILED}\"")));
+        assert!(SCRIPT.matches("HALF_FAILED").count() >= 6, "{}", SCRIPT.matches("HALF_FAILED").count());
+        assert!(SCRIPT.contains("(not wall or not symm)") && SCRIPT.contains("(not wall or not cut)"));
     }
 
     #[test]

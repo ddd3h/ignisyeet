@@ -183,8 +183,8 @@ def _level(work, name, nodes, cells, *, peak=-3.0, final=-9.0, converged=True, c
     _history(case / "history.csv", peak, final)
     _surface(case, **(surface or {}))
     (run / "done.json").write_text(json.dumps(
-        {"state": "done", "exit_code": 0, "wall_seconds": 12.5, "node": "virgo02", "ppn": 32,
-         "jobid": "1.virgo", "binary": "ignisyeet-glibc-a8dff9c"}))
+        {"state": "done", "exit_code": 0, "wall_seconds": 12.5, "node": "node02", "ppn": 32,
+         "jobid": "1.cluster", "binary": "ignisyeet-glibc-a8dff9c"}))
     if converged is True:
         (case / "done.json").write_text(json.dumps({"converged": True, "iterations": 39, "residual_last": final}))
         (run / "job.log").write_text("Aero table: CFD, 2 cases (0 failed, 0 unconverged)\n")
@@ -454,6 +454,8 @@ def test_the_header_states_the_scope_wording_and_the_versions(tmp_path):
     assert "remote: IgnisYeet 0.4.0 (commit 2f31ab9)" in head
     assert "fin_size" in head and "mesh_gmsh.py:156" in head
     assert "binary ignisyeet-glibc-a8dff9c)" in head
+    assert "a cluster job on the 1 x EPYC 7742 node (32 cores, 12.5 s, binary ignisyeet-glibc-a8dff9c)" in head
+    assert "node02" not in head and "1.cluster" not in head  # neither the host name nor the job number of the job record is copied
 
 
 def test_paths_are_resolved_from_the_module_and_not_from_the_working_directory(tmp_path, monkeypatch):

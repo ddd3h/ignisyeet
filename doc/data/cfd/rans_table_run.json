@@ -1,150 +1,185 @@
 {
  "cases": 20,
- "converged": 15,
- "unconverged": 5,
+ "converged": 20,
+ "unconverged": 0,
  "accepted": 0,
  "failed": 0,
- "converged_fraction": 0.75,
+ "converged_fraction": 1.0,
  "threshold": 0.9,
- "pass": false,
- "run_wall_h": 4.44040334575706,
+ "pass": true,
+ "run_wall_h": 1.096638888888889,
+ "machine": "one node with 2 x AMD EPYC 7742 64-Core Processor (128 logical CPUs, 126 GB), PBS job of 32 cores (no other job ran on the node during the run), 8 ranks per case, 4 cases at a time, SU2 8.3.0 (conda-forge), Open MPI; IgnisYeet commit ef0e028",
+ "settings": {
+  "scheme": "roe",
+  "limiter": "venkatakrishnan",
+  "nondimensional": true,
+  "ranks_per_case": 8,
+  "parallel_cases": 4
+ },
  "mesh_nodes": 735366,
+ "mesh_cells": 1676099,
+ "meshes": [
+  {
+   "mach": 0.3,
+   "nodes": 611433,
+   "cells": 1422882,
+   "seconds_mesh": 18.3
+  },
+  {
+   "mach": 0.8,
+   "nodes": 677894,
+   "cells": 1549960,
+   "seconds_mesh": 18.4
+  },
+  {
+   "mach": 1.2,
+   "nodes": 705459,
+   "cells": 1606162,
+   "seconds_mesh": 18.3
+  },
+  {
+   "mach": 2.0,
+   "nodes": 735366,
+   "cells": 1676099,
+   "seconds_mesh": 19.7
+  }
+ ],
+ "bytes_per_case_estimate": 9144392000,
+ "unconverged_cases": [],
  "comparison": [
   {
    "mach": 0.3,
    "alpha_deg": 0.0,
-   "rans_ca_off": 0.409561947583,
-   "euler_ca_off": 0.4174,
-   "ca_off_diff_percent": -1.8778276034978392
+   "rans_ca_off": 0.5407911745075364,
+   "euler_ca_off": 0.4618,
+   "ca_off_diff_percent": 17.10506160838814
   },
   {
    "mach": 0.3,
    "alpha_deg": 4.0,
-   "rans_cn": 1.20385631,
-   "euler_cn": 1.1646,
-   "rans_xcp_m": 1.20682698,
-   "euler_xcp_m": 1.1942,
-   "rans_ca_off": 0.40656517102627765,
-   "euler_ca_off": 0.4312,
-   "cn_diff_percent": 3.370797698780681,
-   "xcp_diff_m": 0.012626980000000065,
-   "ca_off_diff_percent": -5.713086496688858
+   "rans_cn": 1.16829989,
+   "euler_cn": 1.1791,
+   "rans_xcp_m": 1.20633735,
+   "euler_xcp_m": 1.2105,
+   "rans_ca_off": 0.5435525781011301,
+   "euler_ca_off": 0.4756,
+   "cn_diff_percent": -0.9159621745399193,
+   "xcp_diff_m": -0.0041626499999998234,
+   "ca_off_diff_percent": 14.28775822143189
   },
   {
    "mach": 0.3,
    "alpha_deg": 8.0,
-   "rans_cn": 2.49717675,
-   "euler_cn": 2.4872,
-   "rans_xcp_m": 1.20629735,
-   "euler_xcp_m": 1.2049,
-   "rans_ca_off": 0.40400206777493297,
-   "euler_ca_off": 0.4627,
-   "cn_diff_percent": 0.40112375361851527,
-   "xcp_diff_m": 0.001397349999999964,
-   "ca_off_diff_percent": -12.685958985318136
+   "rans_cn": 2.46347015,
+   "euler_cn": 2.4826,
+   "rans_xcp_m": 1.20772935,
+   "euler_xcp_m": 1.22,
+   "rans_ca_off": 0.5538263425948181,
+   "euler_ca_off": 0.5079,
+   "cn_diff_percent": -0.7705570772577164,
+   "xcp_diff_m": -0.01227065000000005,
+   "ca_off_diff_percent": 9.042398620755687
   },
   {
    "mach": 0.8,
    "alpha_deg": 0.0,
-   "rans_ca_off": 0.435401421161,
-   "euler_ca_off": 0.5714,
-   "ca_off_diff_percent": -23.8009413438922
+   "rans_ca_off": 0.6592451192589915,
+   "euler_ca_off": 0.6091,
+   "ca_off_diff_percent": 8.232657898373263
   },
   {
    "mach": 0.8,
    "alpha_deg": 4.0,
-   "rans_cn": 1.27763536,
-   "euler_cn": 1.2183,
-   "rans_xcp_m": 1.223407,
-   "euler_xcp_m": 1.2203,
-   "rans_ca_off": 0.43192771589648893,
-   "euler_ca_off": 0.5901,
-   "cn_diff_percent": 4.870340638594772,
-   "xcp_diff_m": 0.003106999999999971,
-   "ca_off_diff_percent": -26.804318607610757
+   "rans_cn": 1.26604369,
+   "euler_cn": 1.2022,
+   "rans_xcp_m": 1.22151289,
+   "euler_xcp_m": 1.2206,
+   "rans_ca_off": 0.6653352798558765,
+   "euler_ca_off": 0.6272,
+   "cn_diff_percent": 5.310571452337398,
+   "xcp_diff_m": 0.0009128900000001661,
+   "ca_off_diff_percent": 6.080242323959895
   },
   {
    "mach": 0.8,
    "alpha_deg": 8.0,
-   "rans_cn": 2.73605185,
-   "euler_cn": 2.6058,
-   "rans_xcp_m": 1.2272962,
-   "euler_xcp_m": 1.2343,
-   "rans_ca_off": 0.4361703076397313,
-   "euler_ca_off": 0.6322,
-   "cn_diff_percent": 4.998535958246997,
-   "xcp_diff_m": -0.0070037999999998934,
-   "ca_off_diff_percent": -31.007543872234844
+   "rans_cn": 2.72716158,
+   "euler_cn": 2.619,
+   "rans_xcp_m": 1.22518902,
+   "euler_xcp_m": 1.2349,
+   "rans_ca_off": 0.6907732838279192,
+   "euler_ca_off": 0.6672,
+   "cn_diff_percent": 4.1298808705612755,
+   "xcp_diff_m": -0.009710980000000147,
+   "ca_off_diff_percent": 3.533166041354807
   },
   {
    "mach": 1.2,
    "alpha_deg": 0.0,
-   "rans_ca_off": 0.5451209322333334,
-   "euler_ca_off": 0.7158,
-   "ca_off_diff_percent": -23.844519106826855
+   "rans_ca_off": 0.7870075143504189,
+   "euler_ca_off": 0.7515,
+   "ca_off_diff_percent": 4.72488547577099
   },
   {
    "mach": 1.2,
    "alpha_deg": 4.0,
-   "rans_cn": 1.4067241,
-   "euler_cn": 1.3147,
-   "rans_xcp_m": 1.24384477,
-   "euler_xcp_m": 1.2388,
-   "rans_ca_off": 0.5515049375015605,
-   "euler_ca_off": 0.7415,
-   "cn_diff_percent": 6.99962729139727,
-   "xcp_diff_m": 0.005044770000000032,
-   "ca_off_diff_percent": -25.623069790753817
+   "rans_cn": 1.41199482,
+   "euler_cn": 1.3291,
+   "rans_xcp_m": 1.2441285,
+   "euler_xcp_m": 1.2396,
+   "rans_ca_off": 0.8045504437597364,
+   "euler_ca_off": 0.777,
+   "cn_diff_percent": 6.236913701000679,
+   "xcp_diff_m": 0.004528499999999935,
+   "ca_off_diff_percent": 3.5457456576237334
   },
   {
    "mach": 1.2,
    "alpha_deg": 8.0,
-   "rans_cn": 2.88193702,
-   "euler_cn": 2.7243,
-   "rans_xcp_m": 1.2389565,
-   "euler_xcp_m": 1.245,
-   "rans_ca_off": 0.5715359601601194,
-   "euler_ca_off": 0.7982,
-   "cn_diff_percent": 5.7863311676394025,
-   "xcp_diff_m": -0.0060435000000000905,
-   "ca_off_diff_percent": -28.39689800048617
+   "rans_cn": 2.87981468,
+   "euler_cn": 2.7849,
+   "rans_xcp_m": 1.23678448,
+   "euler_xcp_m": 1.248,
+   "rans_ca_off": 0.8464404206481966,
+   "euler_ca_off": 0.8349,
+   "cn_diff_percent": 3.408189881144752,
+   "xcp_diff_m": -0.011215519999999923,
+   "ca_off_diff_percent": 1.3822518443162846
   },
   {
    "mach": 2.0,
    "alpha_deg": 0.0,
-   "rans_ca_off": 0.39836234285874994,
-   "euler_ca_off": 0.573,
-   "ca_off_diff_percent": -30.4777761154014
+   "rans_ca_off": 0.6090444273614253,
+   "euler_ca_off": 0.5992,
+   "ca_off_diff_percent": 1.6429284648573628
   },
   {
    "mach": 2.0,
    "alpha_deg": 4.0,
-   "rans_cn": 0.971866901,
-   "euler_cn": 0.9188,
-   "rans_xcp_m": 1.15661178,
-   "euler_xcp_m": 1.1537,
-   "rans_ca_off": 0.4064726164309179,
-   "euler_ca_off": 0.5934,
-   "cn_diff_percent": 5.775674902046157,
-   "xcp_diff_m": 0.0029117800000000305,
-   "ca_off_diff_percent": -31.501075761557484
+   "rans_cn": 0.974672065,
+   "euler_cn": 0.9348,
+   "rans_xcp_m": 1.15411101,
+   "euler_xcp_m": 1.157,
+   "rans_ca_off": 0.6257388007811786,
+   "euler_ca_off": 0.6205,
+   "cn_diff_percent": 4.265304343175025,
+   "xcp_diff_m": -0.00288898999999998,
+   "ca_off_diff_percent": 0.8442869913261264
   },
   {
    "mach": 2.0,
    "alpha_deg": 8.0,
-   "rans_cn": 2.02687268,
-   "euler_cn": 1.8786,
-   "rans_xcp_m": 1.13318388,
-   "euler_xcp_m": 1.1384,
-   "rans_ca_off": 0.424391800518105,
-   "euler_ca_off": 0.6399,
-   "cn_diff_percent": 7.8927222399659325,
-   "xcp_diff_m": -0.005216120000000046,
-   "ca_off_diff_percent": -33.678418421924526
+   "rans_cn": 2.03387726,
+   "euler_cn": 1.9143,
+   "rans_xcp_m": 1.13040518,
+   "euler_xcp_m": 1.1428,
+   "rans_ca_off": 0.6635930160536455,
+   "euler_ca_off": 0.6691,
+   "cn_diff_percent": 6.246526667711438,
+   "xcp_diff_m": -0.01239482000000014,
+   "ca_off_diff_percent": -0.8230434832393496
   }
  ],
- "note": "examples/sample_cfd.toml with model rans, wall_size 5 mm, machs [0.3, 0.8, 1.2, 2.0], alphas [0, 4, 8] (+ -4, -8 solved), RANS defaults, 4 ranks x 2 cases, release daa8b2f (worktree 6568e81), SU2 8.3.0, 2026-10-07. Euler: 2 mm, sample_euler_vs_models.csv.",
- "provenance": "rans_table.csv",
- "ca_note": "ca_off of RANS is 24-34 % below the Euler table at M >= 0.8: the Euler table adds the Barrowman friction of the configured 60 um roughness (0.2925 at M 0.8, 0.1817 at M 2), the RANS wall is hydraulically smooth (its friction agrees with the smooth-wall Barrowman term within 10 %, rans_vs_euler.csv) and the configured roughness is not applied in RANS mode.",
- "unconverged_cases": "M0.3 alpha 0, -4, -8 (limit cycle), M0.8 alpha 0 (limit cycle), M2 alpha 0 (stalled); all accepted, coefficients averaged over the last 200 iterations"
+ "note": "examples/sample_rans.toml (model rans, wall_size 5 mm by the RANS default, machs [0.3, 0.8, 1.2, 2.0], alphas [0, 4, 8] (+ -4, -8 solved), the RANS defaults: scheme roe, limiter venkatakrishnan, nondimensional true), solved in one run from an empty work directory, IgnisYeet commit ef0e028, SU2 8.3.0, 8 ranks x 4 cases on one 2 x AMD EPYC 7742 node of which the job held 32 cores while no other job ran on the node, 2026-11-10. The alpha 0 cases at M 0.3, 0.8 and 2 stalled from the freestream and were solved again from the converged alpha 4 case (IY-F535); their wall_seconds and iterations are those of the re-solve (the stalled solves from the freestream took 1220, 673 and 701 s more). The warm start of M 1.2 alpha 8 was killed by the divergence rule and solved again from the same restart with the CFL of the SA equation at 0.2 of the flow CFL (IY-F551); its wall_seconds includes the killed attempt. Euler: 2 mm, sample_euler_vs_models.csv (the slope limiter active in every iteration; ignisyeet commit 05e8ffd, 4 ranks, one case at a time, one 2 x AMD EPYC 7742 node).",
+ "provenance": "rans_table.csv"
 }

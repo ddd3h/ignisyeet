@@ -3,6 +3,7 @@
 | Study | Status | Report | Paper |
 |---|---|---|---|
 | NASA WIND V&V of the aerodynamic methods | written; what it did not obtain is listed below | `IY-TR-2026-01/nasa_vv/report/ja/report.md` (Japanese, not published) | `IY-TR-2026-01/paper/en/`, `IY-TR-2026-01/paper/ja/`; web page `/research/IY-TR-2026-01/` (English) and `/research/IY-TR-2026-01/ja/` (Japanese) |
+| Validation against launch records of CORE | written | none (the launch data of CORE are not published) | `IY-TR-2026-02/paper/en/`, `IY-TR-2026-02/paper/ja/`; web page `/research/IY-TR-2026-02/` (English) and `/research/IY-TR-2026-02/ja/` (Japanese) |
 
 ## IY-TR-2026-01 (NASA V&V)
 
@@ -75,8 +76,13 @@ that read CFD output take `--work <directory>`.
 when it is given the layer 0 runs to compare with:
 `python -m nasa_vv.cases.massflux --reference ~/.cache/nasa_vv_layer0`.
 
-The Basic Finner measurements and the product's comparison table are read from
-`../doc/data/validation/basic_finner/measured.csv` and `summary_vs_measured.csv`.
+The product's tables that the report rests on (the Basic Finner tables `summary_vs_measured.csv`, `cfd_rans.csv`,
+`cfd_euler.csv`, `mesh_check.csv` of `../doc/data/validation/basic_finner/`; `rans_vs_euler.csv`, `rans_flatplate.csv`,
+`asymmetry_study.csv` and `sample_euler_cases.csv` of `../doc/data/cfd/`; and `provenance.json` with the three histories
+`history_m0.800_a00.00.csv`, `history_m2.000_a00.00.csv` and `history_m2.000_a04.00.csv` of `../doc/data/cfd/fields/`)
+are read from their copies in `IY-TR-2026-01/nasa_vv/inputs/`: the inputs of the report as they were at its release
+(commit 5408664), not the current data of the product, which moved on after it. The results keep the `doc/data` paths as
+labels.
 
 ### Build and run
 
@@ -85,9 +91,9 @@ Tests:
     cd research/IY-TR-2026-01 && uv run --project nasa_vv --group dev python -m pytest nasa_vv/tests/ -q
 
 The Japanese report `IY-TR-2026-01/nasa_vv/report/ja/report.md` is the study's long-form record
-and is not published. The papers are published on the R&D page of the documentation, in English
+and is not published. The papers are published on the R&D page of the website, in English
 at `/research/IY-TR-2026-01/` and in Japanese at `/research/IY-TR-2026-01/ja/`; those pages, their
-PDFs and figures are written by `../doc/scripts/make_tr_page.py` (see its docstring).
+PDFs and figures are written by `../web/scripts/make_tr_page.py` (see its docstring).
 
 The papers (`IY-TR-2026-01/paper/en/main.pdf` in English, `IY-TR-2026-01/paper/ja/main.pdf` in Japanese; two-column
 format of `IY-TR-2026-01/paper/labreport.cls`; need `latexmk` with LuaLaTeX and `rsvg-convert` or `inkscape`,
@@ -103,3 +109,25 @@ The two figures (`IY-TR-2026-01/nasa_vv/figures/`; `make_tr_page.py` crops them 
 SU2 output, meshes and the CFD work directories are not committed. The layer 0 producers
 run SU2 under `~/.cache`; the layer 1 and layer 2 producers collect CFD that was run
 separately (on the lab cluster for the three-dimensional cases).
+
+## IY-TR-2026-02 (validation against launch records of CORE)
+
+The technical report IY-TR-2026-02 compares the apogees and landing points computed by IgnisYeet 0.5.0 with six past
+launches of the student rocket club CORE (Challengers of Rocket Engineering), with the four aerodynamic methods.
+The launch records, the thrust records and the drawings of the rockets belong to CORE and are not published; so are the
+configurations and scripts that read them. This directory holds the paper only:
+
+- `IY-TR-2026-02/paper/ja/paper.typ`: the Japanese paper; `IY-TR-2026-02/paper/en/paper.typ`: the same paper in English.
+- Beside each: `tab_results.typ` (the cells of the results table of appendix B), `refs.bib`, `apj-linked.csl` (the
+  bibliography style) and `fig/*.pdf` (the figures). The figures and the table cells were made from the launch records
+  and are kept as they are.
+
+The papers need typst 0.15 and the fonts Nimbus Roman, Nimbus Sans, IPAexMincho and Noto Sans CJK JP:
+
+    cd research/IY-TR-2026-02/paper/ja && typst compile paper.typ
+    cd research/IY-TR-2026-02/paper/en && typst compile paper.typ
+
+The web pages, their PDFs and the SVG figures are written by `../web/scripts/make_typst_tr_page.py` (see its docstring):
+
+    python3 web/scripts/make_typst_tr_page.py --lang en
+    python3 web/scripts/make_typst_tr_page.py --lang ja

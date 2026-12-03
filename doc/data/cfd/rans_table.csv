@@ -1,14 +1,14 @@
-# RANS table of the sample rocket vs the Euler CFD table (doc/scripts/rans_table.py). examples/sample_cfd.toml with model rans, wall_size 5 mm, machs [0.3, 0.8, 1.2, 2.0], alphas [0, 4, 8] (+ -4, -8 solved), RANS defaults, 4 ranks x 2 cases, release daa8b2f (worktree 6568e81), SU2 8.3.0, 2026-10-07. Euler: 2 mm, sample_euler_vs_models.csv. Cases: 20 solved, 15 converged, 5 unconverged (accepted), 0 failed; run wall time 4.44 h; mesh 735366 nodes. ca_off: RANS = CFx(wall) of a smooth wall + Barrowman base + extra; Euler = pressure CA + Barrowman friction of the configured 60 um roughness + base + fin terms, so the ca_off difference is mostly the roughness, which the RANS mode does not apply. Euler columns: sample_euler_vs_models.csv and mesh_convergence.csv of the current Euler default (fin_size auto, coefficient-trend acceptance; ignisyeet commit b6a9bf5, 2026-10-08); the RANS columns are unchanged.
+# RANS table of the sample rocket vs the Euler CFD table (doc/scripts/rans_table.py). examples/sample_rans.toml (model rans, wall_size 5 mm by the RANS default, machs [0.3, 0.8, 1.2, 2.0], alphas [0, 4, 8] (+ -4, -8 solved), the RANS defaults: scheme roe, limiter venkatakrishnan, nondimensional true), solved in one run from an empty work directory, IgnisYeet commit ef0e028, SU2 8.3.0, 8 ranks x 4 cases on one 2 x AMD EPYC 7742 node of which the job held 32 cores while no other job ran on the node, 2026-11-10. The alpha 0 cases at M 0.3, 0.8 and 2 stalled from the freestream and were solved again from the converged alpha 4 case (IY-F535); their wall_seconds and iterations are those of the re-solve (the stalled solves from the freestream took 1220, 673 and 701 s more). The warm start of M 1.2 alpha 8 was killed by the divergence rule and solved again from the same restart with the CFL of the SA equation at 0.2 of the flow CFL (IY-F551); its wall_seconds includes the killed attempt. Euler: 2 mm, sample_euler_vs_models.csv (the slope limiter active in every iteration; ignisyeet commit 05e8ffd, 4 ranks, one case at a time, one 2 x AMD EPYC 7742 node). Cases: 20 solved, 20 converged, 0 unconverged (accepted), 0 failed; run wall time 1.10 h; mesh 735366 nodes.
 mach,alpha_deg,rans_ca_off,euler_ca_off,ca_off_diff_percent,rans_cn,euler_cn,rans_xcp_m,euler_xcp_m,cn_diff_percent,xcp_diff_m
-0.3,0,0.40956,0.4618,-11.3123,,,,,,
-0.3,4,0.40657,0.4756,-14.5143,1.2039,1.1791,1.2068,1.2102,2.1033,-0.0034
-0.3,8,0.404,0.5078,-20.4411,2.4972,2.4797,1.2063,1.2194,0.705731,-0.0131
-0.8,0,0.4354,0.6093,-28.5409,,,,,,
-0.8,4,0.43193,0.6272,-31.1336,1.2776,1.2021,1.2234,1.2206,6.28068,0.0028
-0.8,8,0.43617,0.6672,-34.6268,2.7361,2.6194,1.2273,1.2349,4.45522,-0.0076
-1.2,0,0.54512,0.7515,-27.4624,,,,,,
-1.2,4,0.5515,0.777,-29.0219,1.4067,1.3291,1.2438,1.2396,5.83854,0.0042
-1.2,8,0.57154,0.8349,-31.5439,2.8819,2.7849,1.239,1.248,3.48307,-0.009
-2,0,0.39836,0.5992,-33.518,,,,,,
-2,4,0.40647,0.6205,-34.4932,0.97187,0.9347,1.1566,1.157,3.97668,-0.0004
-2,8,0.42439,0.6692,-36.5825,2.0269,1.9143,1.1332,1.1428,5.88205,-0.0096
+0.3,0,0.54079,0.4618,17.105,,,,,,
+0.3,4,0.54355,0.4756,14.288,1.1683,1.1791,1.2063,1.2105,-0.91596,-0.0041626
+0.3,8,0.55383,0.5079,9.0424,2.4635,2.4826,1.2077,1.22,-0.77056,-0.012271
+0.8,0,0.65925,0.6091,8.2327,,,,,,
+0.8,4,0.66534,0.6272,6.0802,1.266,1.2022,1.2215,1.2206,5.3106,0.00091289
+0.8,8,0.69077,0.6672,3.5332,2.7272,2.619,1.2252,1.2349,4.1299,-0.009711
+1.2,0,0.78701,0.7515,4.7249,,,,,,
+1.2,4,0.80455,0.777,3.5457,1.412,1.3291,1.2441,1.2396,6.2369,0.0045285
+1.2,8,0.84644,0.8349,1.3823,2.8798,2.7849,1.2368,1.248,3.4082,-0.011216
+2,0,0.60904,0.5992,1.6429,,,,,,
+2,4,0.62574,0.6205,0.84429,0.97467,0.9348,1.1541,1.157,4.2653,-0.002889
+2,8,0.66359,0.6691,-0.82304,2.0339,1.9143,1.1304,1.1428,6.2465,-0.012395

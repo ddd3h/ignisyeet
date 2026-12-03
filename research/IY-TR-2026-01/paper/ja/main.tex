@@ -557,7 +557,7 @@ R3のあとに帯はほとんど残らないので、比較になお何が言え
 \subsubsection{自由飛翔の実測との比較}
 \label{sec:validation}
 
-% source: doc/data/validation/basic_finner/summary_vs_measured.csv (the 2.9 to 10.5 % range)
+% source: research/IY-TR-2026-01/nasa_vv/inputs/basic_finner/summary_vs_measured.csv (doc/data/validation/basic_finner/summary_vs_measured.csv as of 5408664) (the 2.9 to 10.5 % range)
 Basic FinnerのEulerの$\CNa$は自由飛翔のデータより2.9から10.5~\%低く、それがモデルの誤差かどうかは決められない。
 % source: figures/validation_bands.svg (the plotted measured and CFD values are read from the Basic Finner data files of the product's documentation, which are not copied into results/)
 データは\citet{dupuis1997}の自由飛翔の実測である（図\ref{fig:validation}、表\ref{tab:validation}）。これは空力弾道射場の試験で、係数は、1.077から4.300までの8つのMach数での発射の組に対する6自由度の最尤の当てはめから得られている。
@@ -579,7 +579,7 @@ $\CXzero$にも、RANSの点にも（Mach~1.832ではRANSのGCIが得られな�
 \centering
 \caption{Basic Finner。\citet{dupuis1997}（Table IX）の実測の係数と表の確率誤差、CFDの値、差$(\text{CFD}-\text{実測})/|\text{実測}|$（\%）。誤差の欄のダッシュは誤差が表にない（不明）ことを、$<$0.5は表の0、すなわち誤差0ではなく0.5~\%未満の誤差を表す。RANSの値は数値不確かさを持たない一つの格子の値で、$\CXzero$の二つの値は底面の項の二つの扱い（モデル、およびCFDの底面圧力）である。}
 \label{tab:validation}
-% source: doc/data/validation/basic_finner/summary_vs_measured.csv
+% source: research/IY-TR-2026-01/nasa_vv/inputs/basic_finner/summary_vs_measured.csv (doc/data/validation/basic_finner/summary_vs_measured.csv as of 5408664)
 \begin{tabular}{@{}rrrrrrrrr@{}}
 \toprule
  & \multicolumn{4}{c}{$\CNa$（1/rad）} & \multicolumn{4}{c}{$\CXzero$} \\
@@ -600,19 +600,19 @@ Mach数 & 実測 & 誤差（\%） & Euler & 差（\%） & 実測 & 誤差（\%�
 \end{tabular}
 \end{table*}
 
-% source: doc/data/validation/basic_finner/summary_vs_measured.csv (measured values, probable errors and CFD values; a committed data file outside results/)
+% source: research/IY-TR-2026-01/nasa_vv/inputs/basic_finner/summary_vs_measured.csv (doc/data/validation/basic_finner/summary_vs_measured.csv as of 5408664) (measured values, probable errors and CFD values; a committed data file outside results/)
 Eulerの$\CNa$はどのMach数でも実測より低く、Eulerの$\CXzero$は15.4から28.3~\%低い。
 $\CNa$では、差は八つのMach数のすべてで表の確率誤差より大きい（Mach~1.832ではわずかで、4.4~\%に対し4~\%。Mach~2.718では2.9~\%に対し2~\%で、確率誤差を50~\%の幅と読めば標準偏差の約1個分である）。当てはめの統計量を超えることは、実測の不確かさを超えることを意味しない。
 $\CXzero$では、Eulerの値は軸力の圧力成分にモデル化した摩擦、底面、フィンの後縁の項を足したものなので、比較はCFDだけでなくモデル化した項を含む。
 
-% source: results/gci_existing.csv (basic_finner_mesh_check, fairing: the 0.17 % coarse GCI and the L2-to-L4 change); doc/data/validation/basic_finner/summary_vs_measured.csv (the -10.5 % difference)
+% source: results/gci_existing.csv (basic_finner_mesh_check, fairing: the 0.17 % coarse GCI and the L2-to-L4 change); research/IY-TR-2026-01/nasa_vv/inputs/basic_finner/summary_vs_measured.csv (doc/data as of 5408664; the -10.5 % difference)
 Eulerの差が数値誤差ではなくモデルの形によるものかを決められないのは、Eulerの係数に確立した数値の帯がないからである。
 描ける唯一の帯、Mach~2.375の$\CNa$の$\pm0.17$~\%は、旗の立つ3段の粗いGCIであってGCIではなく、二つの格子の間で観測した0.47~\%の変化より小さい。
 その変化はそのMach数での$-10.5$~\%の差の20分の1より小さいので、既存の段の間で観測した大きさの格子の変化では埋まらない。これはその4段についての観測であり、不確かさの見積もりではない。
 Eulerの結果はモデルの形の差（非粘性の流れ、モデル化した底面と摩擦の項）と整合するが、実証されていない。
 $\CXzero$に帯を描かないのは、格子の研究がある軸力の圧力成分は、$\CXzero$の項の一つにすぎないからである。
 
-% source: doc/data/validation/basic_finner/summary_vs_measured.csv (RANS values), results/basic_finner_rans_levels.csv (2 deg solves)
+% source: research/IY-TR-2026-01/nasa_vv/inputs/basic_finner/summary_vs_measured.csv (doc/data/validation/basic_finner/summary_vs_measured.csv as of 5408664) (RANS values), results/basic_finner_rans_levels.csv (2 deg solves)
 Mach~1.832の唯一のRANSの点は$\CNa$で$-2.7$~\%であり、表の4~\%の内にあるが、上に述べた理由で一致の強い証拠ではない。その$\CXzero$は底面の扱いによって$-25.8$~\%か$+10.7$~\%であり、その比較の符号を決めるのは流れの解ではなく底面の項である。
 この点にも数値の帯はない。RANSの$\CNa$ 11.46は既存のRANSの計算の一つの格子の値であり、新しいRANSの族の$2^\circ$の解は収束しなかった（\ref{sec:grid}節）。
 数値不確かさがないのでCFDの帯と実測の棒の重なりは判断できず、CFDと実測が不確かさの範囲で合うか、差が数値誤差で説明されるかについては、何も述べない。
@@ -632,7 +632,7 @@ RANSの帯は、サンプル機体ではその調査のすべての3段が拒否
 製品の乱流モデルは一つだけなので、第6段階が求めるモデルの比較は製品の外で、SU2を直接動かした平板で行った。二つのモデルは細格子の表面摩擦で$-0.79$~\%違い、この差はSST自身のGCI 1.14~\%と分けられない（付録\ref{sec:model}）。
 これは二つのモデルの比較であり、妥当性確認ではない。
 
-% source: doc/data/validation/basic_finner/summary_vs_measured.csv, results/model_uncertainty.csv, results/turbulence_models.csv
+% source: research/IY-TR-2026-01/nasa_vv/inputs/basic_finner/summary_vs_measured.csv (doc/data/validation/basic_finner/summary_vs_measured.csv as of 5408664), results/model_uncertainty.csv, results/turbulence_models.csv
 \paragraph{R4が示すこと}
 Basic FinnerのEulerの$\CNa$は自由飛翔のデータより2.9から10.5~\%低く、EulerとRANSの結果は最大$+54$~\%違い、二つの乱流モデルは表面摩擦で$-0.79$~\%違う。どの場合も、差をモデルの差と呼ぶのに必要な数値の帯がないか旗付きであるか、差がその帯を超えない。
 数値の帯がなければ、手順の最後の段階は差の大きさを報告できても、どちらが誤りかは言えない。

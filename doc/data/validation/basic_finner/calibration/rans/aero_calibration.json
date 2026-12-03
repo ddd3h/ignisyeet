@@ -1,0 +1,163 @@
+{
+  "cma_check": [
+    {
+      "calibrated_error_pct": -2.232011180892585,
+      "calibrated_implied": -53.82310924651633,
+      "mach": 1.077,
+      "model_raw": -50.03,
+      "raw_error_pct": 4.937585473332302,
+      "raw_implied": -50.04846000000001,
+      "reference": -52.648,
+      "report_only": true
+    },
+    {
+      "calibrated_error_pct": -3.133941067941727,
+      "calibrated_implied": -52.56530708350854,
+      "mach": 1.293,
+      "model_raw": -48.87,
+      "raw_error_pct": 4.079343902056223,
+      "raw_implied": -48.88883999999999,
+      "reference": -50.968,
+      "report_only": true
+    },
+    {
+      "calibrated_error_pct": -1.5045729457879762,
+      "calibrated_implied": -28.396919327313643,
+      "mach": 1.832,
+      "model_raw": -26.34,
+      "raw_error_pct": 5.824814126394046,
+      "raw_implied": -26.34645,
+      "reference": -27.976,
+      "report_only": true
+    },
+    {
+      "calibrated_error_pct": 1.7809721858570036,
+      "calibrated_implied": -18.567325017985592,
+      "mach": 2.375,
+      "model_raw": -17.17,
+      "raw_error_pct": 9.160230639018188,
+      "raw_implied": -17.17235,
+      "reference": -18.904,
+      "report_only": true
+    },
+    {
+      "calibrated_error_pct": 0.737371773393799,
+      "calibrated_implied": -15.086926864161876,
+      "mach": 2.718,
+      "model_raw": -13.92,
+      "raw_error_pct": 8.396335285216132,
+      "raw_implied": -13.922841,
+      "reference": -15.199,
+      "report_only": true
+    },
+    {
+      "calibrated_error_pct": 2.728382052457868,
+      "calibrated_implied": -12.116152731545847,
+      "mach": 3.147,
+      "model_raw": -11.15,
+      "raw_error_pct": 10.482153179190725,
+      "raw_implied": -11.150343000000003,
+      "reference": -12.456,
+      "report_only": true
+    },
+    {
+      "calibrated_error_pct": 0.12945844966471853,
+      "calibrated_implied": -9.520658725993462,
+      "mach": 3.734,
+      "model_raw": -8.722,
+      "raw_error_pct": 8.469359068498889,
+      "raw_implied": -8.725616,
+      "reference": -9.533,
+      "report_only": true
+    },
+    {
+      "calibrated_error_pct": 3.4551482139200416,
+      "calibrated_implied": -7.581667210760859,
+      "mach": 4.3,
+      "model_raw": -6.92,
+      "raw_error_pct": 11.903234432700856,
+      "raw_implied": -6.918239000000002,
+      "reference": -7.853,
+      "report_only": true
+    }
+  ],
+  "diameter_m": 0.03,
+  "dropped_machs": [
+    4.3
+  ],
+  "families": [
+    {
+      "distinct_machs": 5,
+      "error_unit": "relative",
+      "in_sample_rms": 0.0193894493806816,
+      "loo_max": 0.038168508953555766,
+      "loo_rms": 0.022101801714343894,
+      "mach_max": 4.3,
+      "mach_min": 1.077,
+      "mean_correction": 0.05893167240551116,
+      "model": "constant",
+      "n": 5,
+      "need": "needed",
+      "quantity": "cna",
+      "raw_mean": -0.0553367767472893,
+      "raw_rms": 0.05798755306545411,
+      "standard_error": 0.009630249124734125,
+      "warnings": []
+    },
+    {
+      "distinct_machs": 4,
+      "error_unit": "relative",
+      "in_sample_rms": 0.01636882237804818,
+      "loo_max": 0.052333977843283884,
+      "loo_rms": 0.033936632875165296,
+      "mach_max": 3.147,
+      "mach_min": 1.077,
+      "mean_correction": 0.21495845228425436,
+      "model": "linear",
+      "n": 4,
+      "need": "needed",
+      "quantity": "ca0",
+      "raw_mean": -0.1763748364118019,
+      "raw_rms": 0.17769082247868145,
+      "standard_error": 0.017931577574683825,
+      "warnings": [
+        "[IY-O568] ca0: fewer than 5 distinct used Machs"
+      ]
+    },
+    {
+      "distinct_machs": 5,
+      "error_unit": "m",
+      "in_sample_rms": 0.00198308850029443,
+      "loo_max": 0.0046499999999999875,
+      "loo_rms": 0.0024788606253680233,
+      "mach_max": 4.3,
+      "mach_min": 1.077,
+      "mean_correction": 0.0008399999999999907,
+      "model": "constant",
+      "n": 5,
+      "need": "not_significant",
+      "quantity": "xcp",
+      "raw_mean": -0.0008399999999999907,
+      "raw_rms": 0.002153657354362563,
+      "standard_error": 0.0009915442501472096,
+      "warnings": [
+        "[IY-O566] xcp: over-fit risk"
+      ]
+    }
+  ],
+  "length_m": 0.3,
+  "overlay_machs": [
+    1.077,
+    1.293,
+    2.718,
+    3.147
+  ],
+  "reference": "reference.csv",
+  "scope": "Basic Finner (Army-Navy finner, DREV-TM-9703 model), aero.method = cfd, model = rans, IgnisYeet 0.5.0, fitted to the multiple-fit values of Table IX on the development data; valid only for this configuration",
+  "statement": "Fitted to the reference, not a validation. Leave-one-Mach-out is not an independent test.",
+  "uncertainty_statement": "Leave-one-Mach-out residual RMS is a residual scale, not a statistical standard deviation. Using these values as 1-sigma widths in dispersion is a modelling choice of the user.",
+  "warnings": [
+    "[IY-O568] ca0: fewer than 5 distinct used Machs",
+    "[IY-O566] xcp: over-fit risk"
+  ]
+}

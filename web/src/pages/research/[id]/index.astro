@@ -1,0 +1,9 @@
+---
+import { getCollection } from "astro:content";
+import Report from "../../../components/Report.astro";
+export async function getStaticPaths() {
+  return (await getCollection("research")).map((e) => ({ params: { id: e.data.id }, props: { r: e.data } }));
+}
+const { r } = Astro.props;
+---
+<Report r={r} lang="en" />

@@ -27,6 +27,17 @@ def main():
     fric = rows(f("rans_body_friction.csv"))
     mem = rows(f("rans_memory.csv"))
 
+    def num(s):
+        return float(s) if s not in ("", None) else None
+
+    def reach(data, m):
+        """Where the verification runs of Mach number m stopped: the cases that did not reach 8 orders below the startup peak."""
+        short = [x for x in data if abs(float(x["mach"]) - m) < 1e-9 and float(x["rho_drop_orders"]) < 7.95]
+        if not short:
+            return "all three runs stopped 8 orders below the startup peak"
+        return "; ".join(f"{x['grid']} stopped after {x['iterations_final']} iterations, {float(x['rho_drop_orders']):.1f} orders below the "
+                         f"startup peak" for x in short) + " (the other runs 8 orders)"
+
     def plate(data, m):
         r = sorted((x for x in data if abs(float(x["mach"]) - m) < 1e-9), key=lambda x: int(x["cells"]))
         cf = [float(x["cf_x097"]) for x in r]
@@ -41,7 +52,7 @@ def main():
         "vs_karman_schoenherr_percent": float(r[-1]["err_vs_correlation_percent"]),
         "grid_convergence": "monotone" if mono else "non-monotone", "cf_by_grid": dict(zip((x["grid"] for x in r), cf)),
         "pass": abs(float(r[-1]["err_vs_tmr_percent"])) <= 2.0 and mono,
-        "note": "cf rises for x > 1.5 because of the farfield outflow at the plate end; plate CD not compared",
+        "note": "cf rises for x > 1.5 because of the farfield outflow at the plate end; plate CD not compared; " + reach(fp, 0.2),
         "provenance": "rans_flatplate.csv, rans_flatplate_cf.csv (doc/scripts/rans_flatplate.py; SU2 settings of the CFD mode, header names the commit)"}
     r, cf, mono = plate(fp, 2.0)
     g["V2_flat_plate_M2_adiabatic"] = {
@@ -49,13 +60,15 @@ def main():
         "value_percent": float(r[-1]["err_vs_correlation_percent"]), "threshold_percent": 5.0,
         "grid_convergence": "monotone" if mono else "non-monotone", "cf_by_grid": dict(zip((x["grid"] for x in r), cf)),
         "pass": abs(float(r[-1]["err_vs_correlation_percent"])) <= 5.0 and mono,
-        "note": "137x97 stopped at the 20000-iteration cap 5.8 orders below the startup peak (the others 8 orders)",
+        "note": reach(fp, 2.0),
         "provenance": "rans_flatplate.csv"}
     g["acceptance_rule_replay_flat_plate"] = {
         "quantity": "plate CD at the iteration an acceptance rule would stop vs the run to 8 orders",
-        "old_rule_percent": {f"M{x['mach']} {x['grid']}": float(x["cd_at_stop_vs_final_percent"]) for x in fp},
-        "trend_rule_percent": {f"M{x['mach']} {x['grid']}": float(x["cd_at_trend_stop_vs_final_percent"]) for x in fp},
-        "note": "old rule = 3/2 orders + flat window; trend rule = 73d22f8 (rans_replay.py); the shipped rule adds the worst-of-20-rows drop",
+        "flatness_only_percent": {f"M{x['mach']} {x['grid']}": num(x["cd_at_stop_vs_final_percent"]) for x in fp},
+        "acceptance_percent": {f"M{x['mach']} {x['grid']}": num(x["cd_at_trend_stop_vs_final_percent"]) for x in fp},
+        "note": "flatness only = 3/2 orders + flat window; acceptance = the RANS acceptance of crates/cfd replayed by rans_replay.py "
+                "(flatness, the change still to come over the time constant of the slowest falling residual, stop on a stall); "
+                "null: no stop before the end of the run",
         "provenance": "rans_flatplate.csv"}
     whole = next(x for x in cone if x["x_over_lc_from"] == "0.2" and x["x_over_lc_to"] == "0.9")
     bins = [x for x in cone if x is not whole]
@@ -102,8 +115,8 @@ def main():
         "model": "40 MB per rank + bytes_per_node x nodes (summed over ranks)",
         "provenance": "rans_memory.csv, rans_before_memory.csv, rans_mesh_sweep.csv (mesher)"}
     out = {"description": "RANS (SA-neg) verification of the ignisyeet CFD mode; model-vs-model and model-vs-correlation comparisons "
-                          "(verification), no measured data", "date": "2026-10-07",
-           "tools": "SU2 8.3.0, Open MPI 5.0.11, gmsh 4.15.2", "machine": "i7-12700 (20 threads, 30 GB), shared with other jobs",
+                          "(verification), no measured data", "date": "2026-10-07 (V1, V2: 2026-11-10; V8: 2026-11-10)",
+           "tools": "SU2 8.3.0, Open MPI 5.0.11, gmsh 4.15.2", "machine": "i7-12700 (20 threads, 30 GB), shared with other jobs (V1, V2: one AMD EPYC 7742 node; V8: the machine of its entry)",
            "commits": "each data file header names its commit", "gates": g}
     path = os.path.join(d, "rans_verification.json")
     open(path, "w").write(json.dumps(out, indent=1) + "\n")

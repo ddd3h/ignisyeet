@@ -1,0 +1,29 @@
+---
+// One entry of the R&D list: its id, title, meta line, summary, thumbnail and links.
+// Links are relative to the research/ directory, so `${r.id}/` is the report page.
+interface Props {
+  r: {
+    id: string;
+    title: { en: string; ja: string };
+    authors: { en: string; ja: string };
+    kind: { en: string; ja: string };
+    date: { en: string; ja: string };
+    summary: string;
+    thumbnail: string;
+    pdf: { en: string; ja: string };
+  };
+}
+const { r } = Astro.props;
+---
+<li class="iy-entry">
+  <p class="iy-entry-id">{r.id}</p>
+  <h3><a href={`${r.id}/`}>{r.title.en}</a></h3>
+  <div class="iy-entry-body">
+    <div class="iy-entry-text">
+      <p class="iy-meta">{r.authors.en} ／ {r.kind.en} ／ {r.date.en} ／ <span class="iy-langs"><a href={`${r.id}/`} hreflang="en">English</a> · <a href={`${r.id}/ja/`} hreflang="ja" lang="ja">日本語</a></span></p>
+      <p>{r.summary}</p>
+    </div>
+    <a class="iy-entry-thumb" href={`${r.id}/`} tabindex="-1" aria-hidden="true"><img src={`${r.id}/${r.thumbnail}`} alt="" loading="lazy"></a>
+  </div>
+  <p class="iy-links"><a href={`${r.id}/`}>Read</a><a href={`${r.id}/${r.pdf.en}`}>PDF</a></p>
+</li>

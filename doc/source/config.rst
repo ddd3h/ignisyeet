@@ -210,7 +210,7 @@ STL の読み方と形状の抽出は :ref:`page-theory-geometry` にある。
 
        ``rocket.fin_te``
           文字列、``"square"``
-     - フィンの後縁形状。切り落とし（底面抗力あり）、またはテーパ。選べる値は ``"square"``、``"tapered"``。
+     - フィンの後縁形状。切り落とし（後縁の面に底面抗力あり。面の幅は検出した後縁の厚さで、``rocket.fin_override.te_thickness`` で変えられる）、またはテーパ。選べる値は ``"square"``、``"tapered"``。
    * - .. _cfg-rocket-extra_cd:
 
        ``rocket.extra_cd``
@@ -268,7 +268,12 @@ CAD モデルから検出したフィンの寸法を上書きする。書いた�
 
        ``rocket.fin_override.thickness``
           数値、検出値
-     - フィンの厚さ [m]。``aero.method = "panel"`` と、``aero.method = "cfd"`` で ``aero.cfd.surface = "panel_mesh"`` のときは正。部品積み上げ法では抗力にだけ使う。0 以上。
+     - フィンの厚さ [m]（断面全体の厚さ。検出値は周方向の幅の中央値）。``aero.method = "panel"`` と、``aero.method = "cfd"`` で ``aero.cfd.surface = "panel_mesh"`` のときは正。部品積み上げ法では抗力にだけ使う。0 以上。
+   * - .. _cfg-rocket-fin_override-te_thickness:
+
+       ``rocket.fin_override.te_thickness``
+          数値、検出値
+     - フィンの後縁の厚さ [m]。後縁の面（後ろ向きの面）の周方向の幅で、``rocket.fin_te = "square"`` の底面抗力の面積 :math:`n\,b\,t_{te}` に使う。くさび断面では厚さの約 2 倍、とがった後縁では 0 に近い。書かないと検出値（厚さを上書きしたときも検出値のまま）。0 以上。
    * - .. _cfg-rocket-fin_override-x_le_root:
 
        ``rocket.fin_override.x_le_root``
@@ -480,6 +485,11 @@ CAD モデルから検出したフィンの寸法を上書きする。書いた�
        ``aero.method``
           文字列、``"barrowman"``
      - 空力係数の求め方。``"barrowman"`` は CAD モデルから抽出した形状に対する部品積み上げ法、``"panel"`` はパネル法、``"cfd"`` は SU2 による CFD、``"table"`` は外部の係数表の読み込みである。
+   * - .. _cfg-aero-calibration:
+
+       ``aero.calibration``
+          パス、未指定
+     - 自分の機体の参照に適合させた校正 CSV。設定ファイルからの相対パスで指定する。未指定なら校正しない。手法によらず使え、係数表のファイルには適用しない（:ref:`sec-aero-calibration`）。
    * - .. _cfg-aero-table:
 
        ``aero.table``
@@ -646,7 +656,7 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 
        ``aero.cfd.machs``
           数値の配列、``[0.3, 0.6, 0.8, 0.95, 1.1, 1.3, 1.6, 2.0, 2.5, 3.0]``
-     - 解く Mach 数。空でない、各要素は正、昇順、重複なし。
+     - 解く Mach 数。空でない、各要素は正、昇順、重複なし。RANS は Mach 数ごとにメッシュを作る（:ref:`sec-cfd-prism-per-mach`）ので、メッシュの生成の時間とディスクが個数に比例して増える。
    * - .. _cfg-aero-cfd-alphas_deg:
 
        ``aero.cfd.alphas_deg``
@@ -747,16 +757,31 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
        ``aero.cfd.fin_size``
           数値または文字列、``"auto"``
      - フィンの面の要素の大きさ [m]。``"auto"`` は Euler で ``wall_size`` とフィンの厚さの 1/4 の小さいほう、RANS で ``wall_size``。数値を書くと両方のモデルでその大きさにする。値は ``"auto"``、または ``wall_size``/50 以上 ``wall_size`` 以下の長さ [m]（:ref:`sec-cfd-val-asym-cause`）。
+   * - .. _cfg-aero-cfd-size_factor:
+
+       ``aero.cfd.size_factor``
+          数値、``1.0``
+     - メッシュ全体の細かさの倍率。メッシュの長さの目標値（``wall_size``、``fin_size``、壁から離れるときの大きさの増え方、最大の大きさ、曲率に応じた細分化、RANS では最初の層の高さと層の上面の大きさ）にすべて掛けるので、``0.5`` は全方向に 2 倍細かい。遠方境界、形状、RANS のプリズム層の全体の厚さは変わらない。0.2 以上で、上限は Euler が 5、RANS が 3。RANS では ``yplus`` に掛けた値が ``yplus`` の扱いの範囲に収まること（:ref:`sec-cfd-size-factor`）。
    * - .. _cfg-aero-cfd-yplus:
 
        ``aero.cfd.yplus``
           数値、``1.0``
-     - RANS の最初の層の目標 :math:`y^+`\ （全長の 5 % の位置、最大の Mach 数で決める）。その間と 150 を超える値はエラーである。5 以下（壁面まで解像）、または 30 以上 150 以下（標準の壁関数）（:ref:`sec-cfd-prism`）。
+     - RANS の最初の層の目標 :math:`y^+`\ （全長の 5 % の位置、Mach 数ごとのメッシュで、その Mach 数の流れで決める）。その間と 150 を超える値はエラーである。5 以下（壁面まで解像）、または 30 以上 150 以下（標準の壁関数）（:ref:`sec-cfd-prism`）。
    * - .. _cfg-aero-cfd-rans_base:
 
        ``aero.cfd.rans_base``
           文字列、``"model"``
-     - RANS の底面抗力の出どころ。``"model"`` は部品積み上げ法の底面抗力、``"cfd"`` は RANS が平らな底面に積分した力。RANS だけで ``"cfd"`` を指定できる（:ref:`sec-cfd-post`）。
+     - RANS の底面抗力の出どころ。``"model"`` は部品積み上げ法の底面抗力、``"cfd"`` は RANS が平らな底面に積分した力。RANS だけで ``"cfd"`` を指定できる。``"cfd"`` の底面抗力は適格性を確認していない相互比較の値のラベル（``CFD base: unqualified cross-check``）が付き、表を作るときに :ref:`IY-F548 <IY-F548>` を出す。どちらでも、CFD の底面の力はモデルの底面抗力と並べて記録する（:ref:`sec-cfd-post`、:ref:`sec-cfd-base-check`）。
+   * - .. _cfg-aero-cfd-recheck_stalls:
+
+       ``aero.cfd.recheck_stalls``
+          文字列、``"cold"``
+     - RANS で、停滞と判定されたケースのうち、実行の最後に同じ Mach 数の収束した隣のケースの解から解き直すものを選ぶ。``"cold"`` は、一様流から始めたケースのうち、密度の残差の下がりが必要な 3 桁に届かずに停滞したものだけを解き直す。``"any"`` は、横滑り 0 でロールのない停滞したケースをすべて解き直す（隣のケースの解から始めて停滞したケースも含む）。解き直しは 1 ケースにつき 1 回で、採るかどうかの判定は :ref:`sec-cfd-int-rans-accept` にある。RANS だけで ``"any"`` を指定できる（:ref:`IY-C150 <IY-C150>`）。
+   * - .. _cfg-aero-cfd-recheck_match:
+
+       ``aero.cfd.recheck_match``
+          文字列、``"table"``
+     - RANS で、停滞したケースの解き直しを採るときに、停滞した結果と一致していなければならない係数を選ぶ。``"table"`` は、軸力、法線力、モーメントのうち、表がそのケースから使うものだけを比べる。``alpha_mode = "mirror"`` で、形状が :math:`y=0` と :math:`z=0` について対称で、その Mach 数のどの迎角にも正負の両方の結果があるとき、迎角 0 のケースの法線力とモーメントは表に入らない（:ref:`sec-cfd-alpha-mode`）。そのケースでは軸力だけを比べる。ほかのケースでは、軸力、法線力、モーメントを比べる。``"full"`` は、いつも三つを比べる。許容の大きさはどちらでも同じである。値を変えると、前の実行の解き直しもその値で判定し直す。解き直した結果が残っていれば、計算はしない。RANS だけで ``"full"`` を指定できる（:ref:`IY-C151 <IY-C151>`）。
    * - .. _cfg-aero-cfd-iterations:
 
        ``aero.cfd.iterations``
@@ -766,7 +791,7 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 
        ``aero.cfd.min_iterations``
           整数、``100``\ （RANS は ``400``）
-     - 早期終了の最小反復数。これより前にはケースを止めない。Euler の Roe の制限関数もこの反復で固定する（RANS の制限関数は固定しない）。``stable_window`` 以上（:ref:`sec-cfd-int-convergence`）。
+     - 早期終了の最小反復数。これより前には、ケースを止めず、停滞でも止めない。判断そのものは解の状態（残差と係数）で決まり、この値は下限にすぎない（:ref:`sec-cfd-int-convergence`）。``stable_window`` 以上。``iterations`` 以上にすると、どの判断も下されず、すべてのケースが反復の上限まで解かれる（:ref:`IY-C513 <IY-C513>`）。
    * - .. _cfg-aero-cfd-stable_window:
 
        ``aero.cfd.stable_window``
@@ -796,7 +821,27 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 
        ``aero.cfd.scheme``
           文字列、``"roe"``
-     - 対流フラックスの離散化。選べる値は ``"roe"``、``"jst"``\ （:ref:`sec-cfd-int-discretization`）。
+     - 対流フラックスの離散化。選べる値は ``"roe"``、``"hllc"``、``"jst"``\ （:ref:`sec-cfd-int-discretization`）。
+   * - .. _cfg-aero-cfd-limiter:
+
+       ``aero.cfd.limiter``
+          文字列、なし（RANS は ``"venkatakrishnan"``、Euler は常に Venkatakrishnan）
+     - 2 次精度の再構成の制限関数。選べる値は ``"venkatakrishnan"``、``"van_albada_edge"``。RANS では、2 次精度の段の制限関数をこの値にし、書かなければ ``"venkatakrishnan"`` である。``"van_albada_edge"`` は RANS だけで指定できる。Euler は常に Venkatakrishnan を使い、書かないときも ``"venkatakrishnan"`` と書くときも結果は変わらず、``"van_albada_edge"`` はエラーである。``scheme = "jst"`` は再構成を使わないので、このキーを書くとエラーである。RANS の 1 次精度の起動の段には働かない（:ref:`sec-cfd-int-discretization`）。
+   * - .. _cfg-aero-cfd-nondimensional:
+
+       ``aero.cfd.nondimensional``
+          真偽値、なし（RANS の ``"roe"`` と ``"hllc"`` は ``true``、Euler と ``scheme = "jst"`` は SI 単位）
+     - RANS を無次元の定式化で解く。書かなければ ``true`` で、1 次精度の起動の段、2 次精度の段、その解き直しのすべてで、自由流の圧力、密度、温度を 1 とした無次元の変数で解く。``false`` は SI 単位で解く。方程式は変わらず、変わるのは単位を持つ閾値の基準である。Venkatakrishnan の制限関数の閾値は、自由流の値の約 1 % になる。``limiter = "van_albada_edge"`` の閾値は ``1e-16`` と、どちらの単位でも無視できるほど小さいので、組み合わせても単位が変わるだけである。残差の値は、無次元の計算では無次元の単位になり、SI 単位の計算の値とは比べられない。Euler と ``scheme = "jst"`` は、キーを書かなければ SI 単位で解く。この二つで ``true`` を指定するとエラーである。``false`` は書いてもよい。``true`` と ``false`` の係数表は別に保存され、リスタートファイルは定式化の違うものを読まない（:ref:`sec-cfd-int-discretization`、:ref:`sec-cfd-int-rans-stages`）。
+   * - .. _cfg-aero-cfd-tip_refinement:
+
+       ``aero.cfd.tip_refinement``
+          真偽値、なし（RANS は細かくする、Euler は細かくしない）
+     - RANS で CAD のモデル（``surface = "step"``）の壁面を解くとき、フィンの翼端の面の縁を細かくする。書かなければ RANS で細かくし、Euler では細かくしない。縁の要素の大きさは ``wall_size`` の 0.14/1.5 倍で、できたメッシュが品質の条件を満たさないときは細かくしないメッシュを使う。``false`` は細かくしない。``true`` は Euler と ``surface = "step"`` 以外ではエラーである。書かないときと ``true`` の係数表は同じで、``false`` の係数表とは別に保存される（:ref:`sec-cfd-tip-edges`）。
+   * - .. _cfg-aero-cfd-wake_refinement:
+
+       ``aero.cfd.wake_refinement``
+          真偽値、``false``
+     - RANS のメッシュで、底面の後ろの近い後流を細かくする。底面の平面から基準直径の 2.5 倍後ろまで、軸から基準直径の 1.5 倍の範囲で、メッシュの大きさの目標値に上限を置く。上限は、細かくしないメッシュの底面の後ろの四面体の大きさ（メッシュの大きさの規則から見積もった値）の 1/1.5 で、できる四面体は目標値の約 1.27 倍になる。Basic Finner の RANS のメッシュでは、セル数が約 2 割、節点数が約 8 % 増える。底面の平面がない形状では細かくしない。``true`` は Euler ではエラーである。``true`` の係数表は ``false`` の係数表とは別に保存される。底面抗力の出どころは ``rans_base`` で決まり、このキーでは変わらない（:ref:`sec-cfd-wake-box`、:ref:`sec-cfd-base-check`）。
    * - .. _cfg-aero-cfd-prefix:
 
        ``aero.cfd.prefix``
@@ -1072,6 +1117,45 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 ``output_interval`` は ``max_time`` 以下で、``max_time / output_interval`` は 10\ :sup:`7` 以下である。
 ``descent = "parachute"`` は ``recovery.enabled = true`` のときだけ指定できる。コマンドラインの ``sim --descent parachute`` も同じである。
 
+.. _cfg-sim-thrust_line_check:
+
+``[sim.thrust_line_check]``
+---------------------------
+
+``sim`` が確かめる推力軸の誤差への感度を指定する（:ref:`sec-thrust-line-check`）。
+キーが既定と違うと、``sim`` の設定の一覧に ``thrust-line check`` の行が出る（オフなら ``off``、そうでなければ傾きとしきい値）。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1.35}
+
+.. list-table::
+   :class: longtable
+   :header-rows: 1
+   :widths: 40 60
+
+   * - キー　型・既定値
+     - 意味と値の範囲
+   * - .. _cfg-sim-thrust_line_check-enabled:
+
+       ``sim.thrust_line_check.enabled``
+          真偽値、``true``
+     - 推力軸の誤差への感度を確かめるか。``false`` では傾けた飛翔を計算せず、:ref:`IY-O569` も出さず、``summary.json`` の ``thrust_line_check`` は ``null`` になる。
+   * - .. _cfg-sim-thrust_line_check-tilt_deg:
+
+       ``sim.thrust_line_check.tilt_deg``
+          数値、``0.5``
+     - 設定した推力軸に加える傾き [deg]。0 より大きく 10 以下。
+   * - .. _cfg-sim-thrust_line_check-warn_percent:
+
+       ``sim.thrust_line_check.warn_percent``
+          数値、``10``
+     - 頂点高度の変化の大きいほうがこの値 [%] を超えると :ref:`IY-O569` を出す。正。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1}
+
 .. _page-reference-config-dispersion:
 
 .. _cfg-dispersion:
@@ -1121,7 +1205,7 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 各ばらつきは互いに独立な正規分布 :math:`N(0,\sigma^2)` から引き、このキーの値は標準偏差 :math:`\sigma` である。
 0 はそのばらつきを無効にする。負の値や有限でない値はエラーである。
 「相対」は公称値に対する割合（0.03 は 3 %。公称値に :math:`1+\text{乱数}` を掛け、下限は 0.05）、「絶対」は公称値に加える量である。
-ばらつきのキーは乱数を引く順に並べてある。
+ばらつきのキーは乱数を引く順に並べてある。最後の 2 つ（``aero_uncertainty`` と ``aero_uncertainty_file``）はばらつきの大きさではなく、空力のばらつきを何から決めるかを選ぶキーである。
 
 .. raw:: latex
 
@@ -1168,12 +1252,12 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 
        ``dispersion.monte_carlo.cn_scale``
           数値、``0.10``
-     - 相対。法線力係数 :math:`C_N`、:math:`C_{N\alpha}`、ピッチ減衰。0 以上（:ref:`sec-mc`）。
+     - 相対。法線力係数 :math:`C_N`、:math:`C_{N\alpha}`、ピッチ減衰。0 以上。``aero_uncertainty = "table"`` では使わない（:ref:`sec-mc`）。
    * - .. _cfg-dispersion-monte_carlo-ca_scale:
 
        ``dispersion.monte_carlo.ca_scale``
           数値、``0.15``
-     - 相対。軸力（抗力）係数 :math:`C_A`\ （燃焼中・燃焼後）。0 以上（:ref:`sec-mc`）。
+     - 相対。軸力（抗力）係数 :math:`C_A`\ （燃焼中・燃焼後）。0 以上。``aero_uncertainty = "table"`` では使わない（:ref:`sec-mc`）。
    * - .. _cfg-dispersion-monte_carlo-elevation_deg:
 
        ``dispersion.monte_carlo.elevation_deg``
@@ -1203,7 +1287,7 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 
        ``dispersion.monte_carlo.thrust_misalignment_deg``
           数値、``0``
-     - 絶対 [deg]。推力の傾き。:math:`y_b`、:math:`z_b` 方向の傾き成分に独立な正規乱数を足し、傾きの角度と方位を決める。0 以上（:ref:`sec-thrust-line`）。
+     - 絶対 [deg]。推力の傾き。:math:`y_b`、:math:`z_b` 方向の傾き成分に独立な正規乱数を足し、傾きの角度と方位を決める。0 以上（:ref:`sec-thrust-line`）。推力軸の誤差への感度が大きい機体や、離脱速度が 25 m/s より小さい機体で 0 のままにすると警告が出る（:ref:`IY-O571`）。
    * - .. _cfg-dispersion-monte_carlo-thrust_offset:
 
        ``dispersion.monte_carlo.thrust_offset``
@@ -1249,6 +1333,16 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
        ``dispersion.monte_carlo.truncate_sigma``
           数値、なし
      - 指定すると、引いたすべての標準正規乱数 :math:`z` を :math:`[-k,k]`\ （:math:`k` はこの値）に切ってから標準偏差を掛ける。省略すると切らない正規分布である。有限で正（:ref:`sec-mc`）。
+   * - .. _cfg-dispersion-monte_carlo-aero_uncertainty:
+
+       ``dispersion.monte_carlo.aero_uncertainty``
+          文字列、``"scalar"``
+     - 法線力と軸力のばらつきの出どころ。``"scalar"`` は ``cn_scale`` と ``ca_scale``（マッハ数によらない一つの標準偏差）、``"table"`` は不確かさの表 ``aero_uncertainty.csv`` のマッハ数ごとの標準偏差を ``cn_scale`` と ``ca_scale`` の代わりに使い、圧力中心も動かす。``"table"`` では表が必須で、なければエラーである。ほかのキーはそのまま使う。風の格子には効かない（:ref:`sec-dispersion-aero-uncertainty`）。
+   * - .. _cfg-dispersion-monte_carlo-aero_uncertainty_file:
+
+       ``dispersion.monte_carlo.aero_uncertainty_file``
+          パス、なし
+     - ``aero_uncertainty = "table"`` で読む不確かさの表のパス。相対パスは設定ファイルからの相対である。省略すると、係数表と同じディレクトリの ``aero_uncertainty.csv`` を読む（:ref:`sec-aero-uncertainty-file`）。
 
 .. raw:: latex
 
@@ -1256,6 +1350,249 @@ RANS の既定値は ``model = "rans"`` を選んだときの値である。
 
 ``thrust_misalignment_deg`` から ``cmq_scale`` までの 9 項目は既定で無効である。
 この 9 項目のどれを有効にしても、最初の 11 項目から引く値は変わらない。また ``lag_scale`` ``magnus_scale`` ``cmq_scale`` の設定は、ほかのどの項目の値も変えない。
+
+.. _cfg-research:
+
+``[research]``
+--------------
+
+研究用の外乱を指定する。飛翔の再現や感度の研究のために、機体のモデルにない力、モーメント、ロールの角速度を飛翔に加える。式と働き方は :ref:`sec-research` にある。
+この節があると、``sim`` と落下分散の結果に :ref:`IY-O570` が付き、``summary.json`` に ``research`` が加わる。結果は外乱の研究であり、設定した機体の予測ではない。
+``enabled = false`` のときは、結果はこの節がない設定と同じである。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1.35}
+
+.. list-table::
+   :class: longtable
+   :header-rows: 1
+   :widths: 40 60
+
+   * - キー　型・既定値
+     - 意味と値の範囲
+   * - .. _cfg-research-enabled:
+
+       ``research.enabled``
+          真偽値、``true``
+     - ``false`` にすると、この節のすべてを無視する。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1}
+
+.. _cfg-research-force:
+
+``[[research.force]]``
+----------------------
+
+機体に加える力を、1 本ずつ書く（書いた順に ``force[0]``、``force[1]``、…）。大きさは一定の分、推力に比例する分、時刻の表の和に、減衰の因子を掛けたものである（:eq:`eq-research-size`）。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1.35}
+
+.. list-table::
+   :class: longtable
+   :header-rows: 1
+   :widths: 40 60
+
+   * - キー　型・既定値
+     - 意味と値の範囲
+   * - .. _cfg-research-force-frame:
+
+       ``research.force.frame``
+          文字列、``"body"``
+     - 向きを決める座標。``"body"`` は機体座標（機体と一緒に回る）、``"launch"`` は射点の東・北・上。
+   * - .. _cfg-research-force-direction:
+
+       ``research.force.direction``
+          数値の配列（3 要素）、必須
+     - 力の向き。長さは問わず、1 に正規化する。長さが 0 か有限でない値はエラー（:ref:`IY-C147`）。
+   * - .. _cfg-research-force-x:
+
+       ``research.force.x``
+          数値、必須
+     - 力が働く点の機軸方向の位置 [m]。ノーズ先端から後方へ測る。有限。
+   * - .. _cfg-research-force-offset:
+
+       ``research.force.offset``
+          数値の配列（2 要素）、``[0, 0]``
+     - 力が働く点の機軸からの横のずれ ``[y, z]`` [m]（機体座標）。有限。
+   * - .. _cfg-research-force-newtons:
+
+       ``research.force.newtons``
+          数値、``0``
+     - 大きさのうち一定の分 [N]。有限。
+   * - .. _cfg-research-force-thrust_fraction:
+
+       ``research.force.thrust_fraction``
+          数値、``0``
+     - 大きさのうち推力に比例する分の係数（``0.025`` なら推力の 2.5 %）。有限。
+   * - .. _cfg-research-force-table:
+
+       ``research.force.table``
+          ``[時刻, 値]`` の配列、なし
+     - 働き始めてからの時刻 [s] と大きさ [N] の表。時刻は厳密に増加する。表の範囲の中は直線で補間し、外は 0（:ref:`IY-C148`）。
+   * - .. _cfg-research-force-decay:
+
+       ``research.force.decay``
+          数値、``0``
+     - 大きさ全体に掛ける :math:`e^{-(t-t_s)/\tau}` の時定数 :math:`\tau` [s]。0 は減衰なし。0 以上。
+   * - .. _cfg-research-force-start:
+
+       ``research.force.start``
+          文字列または数値、``"rail_exit"``
+     - 働き始める時刻。``"ignition"``\ （点火）、``"rail_exit"``\ （レール離脱）、``"burnout"``\ （推力曲線の終わり）、または点火からの時刻 [s]。
+   * - .. _cfg-research-force-start_offset:
+
+       ``research.force.start_offset``
+          数値、``0``
+     - ``start`` に足す時間 [s]。有限。
+   * - .. _cfg-research-force-end:
+
+       ``research.force.end``
+          文字列または数値、なし
+     - 働き終わる時刻。``start`` と同じ形。書かなければ自由飛行の終わり（開傘か着地）まで。
+   * - .. _cfg-research-force-end_offset:
+
+       ``research.force.end_offset``
+          数値、``0``
+     - ``end`` に足す時間 [s]。有限。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1}
+
+働く区間は ``start + start_offset`` から ``end + end_offset`` の手前までで、レールの上と開傘の後は働かない。
+両端が飛翔の前に決まる区間（どちらも時刻、点火、推力曲線の終わりのどれか、または両端が同じ出来事）が空のときは、設定を読むときにエラーにする（:ref:`IY-C149`）。
+片方がレール離脱の区間は飛翔の中で決まり、空になればその外乱は働かない（``summary.json`` の ``start_time`` が ``null`` になる）。
+
+.. _cfg-research-moment:
+
+``[[research.moment]]``
+-----------------------
+
+機体に加える偶力のモーメントを、1 本ずつ書く（``moment[0]``、``moment[1]``、…）。大きさの形と働く区間は力と同じである。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1.35}
+
+.. list-table::
+   :class: longtable
+   :header-rows: 1
+   :widths: 40 60
+
+   * - キー　型・既定値
+     - 意味と値の範囲
+   * - .. _cfg-research-moment-frame:
+
+       ``research.moment.frame``
+          文字列、``"body"``
+     - 軸を決める座標。``"body"`` または ``"launch"``\ （力と同じ）。
+   * - .. _cfg-research-moment-axis:
+
+       ``research.moment.axis``
+          数値の配列（3 要素）、必須
+     - モーメントの軸（右ねじの向き）。長さは問わず、1 に正規化する。長さが 0 か有限でない値はエラー（:ref:`IY-C147`）。
+   * - .. _cfg-research-moment-newton_meters:
+
+       ``research.moment.newton_meters``
+          数値、``0``
+     - 大きさのうち一定の分 [N m]。有限。
+   * - .. _cfg-research-moment-thrust_arm:
+
+       ``research.moment.thrust_arm``
+          数値、``0``
+     - 大きさのうち推力に比例する分の腕の長さ [m]。推力にこの値を掛けたものが加わる。有限。
+   * - .. _cfg-research-moment-table:
+
+       ``research.moment.table``
+          ``[時刻, 値]`` の配列、なし
+     - 働き始めてからの時刻 [s] と大きさ [N m] の表。力の ``table`` と同じ扱い（:ref:`IY-C148`）。
+   * - .. _cfg-research-moment-decay:
+
+       ``research.moment.decay``
+          数値、``0``
+     - 減衰の時定数 [s]。0 は減衰なし。0 以上。
+   * - .. _cfg-research-moment-start:
+
+       ``research.moment.start``
+          文字列または数値、``"rail_exit"``
+     - 働き始める時刻。``"ignition"``\ （点火）、``"rail_exit"``\ （レール離脱）、``"burnout"``\ （推力曲線の終わり）、または点火からの時刻 [s]。
+   * - .. _cfg-research-moment-start_offset:
+
+       ``research.moment.start_offset``
+          数値、``0``
+     - ``start`` に足す時間 [s]。有限。
+   * - .. _cfg-research-moment-end:
+
+       ``research.moment.end``
+          文字列または数値、なし
+     - 働き終わる時刻。``start`` と同じ形。書かなければ自由飛行の終わり（開傘か着地）まで。
+   * - .. _cfg-research-moment-end_offset:
+
+       ``research.moment.end_offset``
+          数値、``0``
+     - ``end`` に足す時間 [s]。有限。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1}
+
+.. _cfg-research-roll:
+
+``[research.roll]``
+-------------------
+
+機体のロール角速度を表に追従させる（:ref:`sec-research`）。働く区間の中で表の時刻の範囲にある間だけ、ロールの角加速度を置き換える。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1.35}
+
+.. list-table::
+   :class: longtable
+   :header-rows: 1
+   :widths: 40 60
+
+   * - キー　型・既定値
+     - 意味と値の範囲
+   * - .. _cfg-research-roll-rate:
+
+       ``research.roll.rate``
+          ``[時刻, 値]`` の配列、必須
+     - 働き始めてからの時刻 [s] とロール角速度 [rad/s] の表。2 行以上で、時刻は厳密に増加する（:ref:`IY-C148`）。行の間は直線で補間する。
+   * - .. _cfg-research-roll-time_constant:
+
+       ``research.roll.time_constant``
+          数値、必須
+     - 追従の時定数 [s]。正。
+   * - .. _cfg-research-roll-start:
+
+       ``research.roll.start``
+          文字列または数値、``"rail_exit"``
+     - 働き始める時刻。``"ignition"``\ （点火）、``"rail_exit"``\ （レール離脱）、``"burnout"``\ （推力曲線の終わり）、または点火からの時刻 [s]。
+   * - .. _cfg-research-roll-start_offset:
+
+       ``research.roll.start_offset``
+          数値、``0``
+     - ``start`` に足す時間 [s]。有限。
+   * - .. _cfg-research-roll-end:
+
+       ``research.roll.end``
+          文字列または数値、なし
+     - 働き終わる時刻。``start`` と同じ形。書かなければ自由飛行の終わり（開傘か着地）まで。
+   * - .. _cfg-research-roll-end_offset:
+
+       ``research.roll.end_offset``
+          数値、``0``
+     - ``end`` に足す時間 [s]。有限。
+
+.. raw:: latex
+
+   \renewcommand{\arraystretch}{1}
 
 .. _sec-config-checks:
 

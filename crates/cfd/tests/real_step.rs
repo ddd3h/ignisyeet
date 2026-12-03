@@ -338,3 +338,233 @@ fn fairing_of_the_basic_finner_starts_at_the_body_radius_not_at_the_fin_tips() {
     assert!(m.stats.cells > 10_000, "{:?}", m.stats);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The Basic Finner (STEP wall, 1.5 mm, y+ 1) as a RANS run of `machs`.
+fn finner_rans(machs: &[f64]) -> CfdOptions {
+    CfdOptions {
+        surface: SurfaceKind::Step,
+        step_file: examples().join("basic_finner/basic_finner.step"),
+        model: FlowModel::Rans,
+        base_treatment: None,
+        machs: machs.to_vec(),
+        alphas_deg: vec![0.0, 2.0],
+        alpha_mode: cfd::AlphaMode::Single,
+        wall_size: 0.0015,
+        ranks_per_case: 4,
+        parallel_cases: 1,
+        ..Default::default()
+    }
+}
+
+#[test]
+#[ignore = "needs gmsh (IGNISYEET_CFD_PREFIX); about 4 minutes"]
+fn the_rans_mesh_of_a_mach_number_is_the_same_alone_and_among_other_mach_numbers() {
+    let raw: Vec<Triangle> =
+        geom::stl::read_stl(&examples().join("basic_finner/basic_finner.stl")).unwrap().into_iter().map(|t| t.map(|v| v * 0.001)).collect();
+    let g = extract(&raw, &ExtractOptions::default()).unwrap();
+    let aero = aero::AeroOptions::default();
+    let atm = aero.atmosphere.at(aero.reference_altitude);
+    let (alone_dir, three_dir) = (tmp("mach_alone"), tmp("mach_three"));
+    let (alone, ropt) = cfd::run_meshes(&g, &finner_rans(&[1.832]), &aero, &alone_dir, &budget(), Some(&raw)).unwrap();
+    let (three, _) = cfd::run_meshes(&g, &finner_rans(&[1.832, 2.375, 3.147]), &aero, &three_dir, &budget(), Some(&raw)).unwrap();
+    assert_eq!((alone.len(), three.len()), (1, 3));
+    for m in alone.iter().chain(&three) {
+        eprintln!(
+            "M {:?}: {} cells, {} nodes, {} layers, first height {:.3e} m, hash {}",
+            m.mach, m.stats.cells, m.stats.nodes, m.stats.bl_layers, m.stats.bl_first_height, m.hash
+        );
+    }
+    let (a, b) = (&alone[0], &three[0]);
+    assert_eq!((a.mach, b.mach), (Some(1.832), Some(1.832)));
+    // The same mesh hash, the same mesh file and the same statistics for M 1.832, whichever Mach numbers the run holds.
+    assert_eq!(a.hash, b.hash);
+    assert!(std::fs::read(&a.su2).unwrap() == std::fs::read(&b.su2).unwrap(), "mesh.su2 differs");
+    assert_eq!((a.stats.nodes, a.stats.cells, a.stats.bl_layers), (b.stats.nodes, b.stats.cells, b.stats.bl_layers));
+    assert_eq!((a.stats.bl_first_height, a.stats.quality_sicn_min, &a.stats.by_type), (b.stats.bl_first_height, b.stats.quality_sicn_min, &b.stats.by_type));
+    let work = |d: &Path| cfd::work_dir(&finner_rans(&[1.832]), d);
+    let params = |m: &cfd::mesh::MeshResult, d: &Path| {
+        std::fs::read_to_string(m.su2.with_file_name("params.json")).unwrap().replace(work(d).to_str().unwrap(), "<work>")
+    };
+    assert_eq!(params(a, &alone_dir), params(b, &three_dir), "params.json differs");
+    // The SU2 input of the cases of M 1.832, apart from the paths.
+    let spec = cfd::case::CaseSpec::new(1.832, 2.0);
+    let input = |m: &cfd::mesh::MeshResult, d: &Path| {
+        let files = cfd::su2cfg::CaseFiles {
+            mesh: m.su2.display().to_string(),
+            restart_from: None,
+            stage: cfd::su2cfg::Stage::Final,
+            conservative: false,
+            reduced_turb_cfl: false,
+        };
+        cfd::su2cfg::su2_config_case(&ropt, &spec, &cfd::ref_dims(&g), &atm, &files).replace(work(d).to_str().unwrap(), "<work>")
+    };
+    assert_eq!(input(a, &alone_dir), input(b, &three_dir), "case.cfg differs");
+    // The other Mach numbers of the run have meshes of their own: the first layer is thinner at the higher Mach number.
+    assert!(three[1].hash != b.hash && three[2].hash != three[1].hash);
+    assert!(three[0].stats.bl_first_height > three[1].stats.bl_first_height && three[1].stats.bl_first_height > three[2].stats.bl_first_height);
+    // A mesh made in a run of three is found by a run of that Mach number alone.
+    let again = cfd::mesh_for_mach(&g, &finner_rans(&[2.375]), &aero, &three_dir, &budget(), Some(&raw), 2.375).unwrap();
+    assert!(again.cached && again.hash == three[1].hash, "cached {} hash {} vs {}", again.cached, again.hash, three[1].hash);
+}
+
+/// The Basic Finner STL in metres times `scale`, and its geometry.
+fn finner_scaled(scale: f64) -> (Vec<Triangle>, geom::Geometry) {
+    let raw: Vec<Triangle> =
+        geom::stl::read_stl(&examples().join("basic_finner/basic_finner.stl")).unwrap().into_iter().map(|t| t.map(|v| v * (0.001 * scale))).collect();
+    let g = extract(&raw, &ExtractOptions::default()).unwrap();
+    (raw, g)
+}
+
+/// The fin tip faces of the prepared shape of `opt` (prepare stage only).
+fn tip_selection(opt: &CfdOptions, g: &geom::Geometry, raw: &[Triangle], dir: &Path) -> cfd::tip_edges::Selection {
+    let (reg, _) = cfd::step_mesh::check_step(opt, g, raw, dir).unwrap();
+    assert!(reg.ok(), "{}", reg.summary());
+    let report: cfd::step_mesh::StepReport = serde_json::from_str(&std::fs::read_to_string(dir.join("mesh/step_report.json")).unwrap()).unwrap();
+    cfd::tip_edges::select(&report.faces, g.fins.as_ref(), opt.wall_size)
+}
+
+#[test]
+#[ignore = "needs gmsh (IGNISYEET_CFD_PREFIX)"]
+fn the_tip_faces_of_the_basic_finner_are_its_four_flat_tip_faces_at_any_scale_and_the_sample_rocket_has_its_four() {
+    let dir = tmp("tips");
+    let (raw, g) = finner_scaled(1.0);
+    let faces = match tip_selection(&finner_rans(&[2.375]), &g, &raw, &dir.join("m")) {
+        cfd::tip_edges::Selection::Faces(f) => f,
+        s => panic!("{s:?}"),
+    };
+    // One flat tip face per fin, at the tip radius 45 mm, facing radially outward, 30 mm along the axis, 1.26 mm wide.
+    assert_eq!(faces.len(), 4, "{faces:?}");
+    for f in &faces {
+        let r = f.point[1].hypot(f.point[2]);
+        assert!((r - 0.045).abs() < 1e-5 && (f.bbox[3] - f.bbox[0] - 0.03).abs() < 1e-4 && (f.width - 1.2614e-3).abs() < 1e-6, "{f:?}");
+        assert!(((f.normal[1] * f.point[1] + f.normal[2] * f.point[2]) / r).abs() > 0.9999, "{f:?}");
+    }
+    let tags: Vec<i64> = faces.iter().map(|f| f.tag).collect();
+    // The same CAD ten times as large (the file read in centimetres, the STL scaled with it) and the wall size with it: the
+    // same faces, scaled, and an edge size ten times as large.
+    let (raw10, g10) = finner_scaled(10.0);
+    let opt10 = CfdOptions { step_unit: StepUnit::Cm, wall_size: 0.015, ..finner_rans(&[2.375]) };
+    match tip_selection(&opt10, &g10, &raw10, &dir.join("m10")) {
+        cfd::tip_edges::Selection::Faces(f) => {
+            assert_eq!(f.iter().map(|f| f.tag).collect::<Vec<_>>(), tags);
+            for (a, b) in f.iter().zip(&faces) {
+                assert!((a.width / b.width - 10.0).abs() < 1e-6 && (a.point[1].hypot(a.point[2]) / b.point[1].hypot(b.point[2]) - 10.0).abs() < 1e-6);
+            }
+        }
+        s => panic!("{s:?}"),
+    }
+    assert!((cfd::tip_edges::tip_size(opt10.level_wall_size()) / cfd::tip_edges::tip_size(0.0015) - 10.0).abs() < 1e-9);
+    // The sample rocket (lens fins 4 mm thick, RANS wall 5 mm): the four planar lens caps at the tip radius 150 mm; not the
+    // flange faces of the rail buttons (facing radially outward too, at 56 mm), nor the lug.
+    let (raw, g) = sample_stl();
+    let opt = CfdOptions { model: FlowModel::Rans, base_treatment: None, ..step_options() };
+    // The fixture and its symmetric copy without the lug and the buttons have the same lens caps.
+    for (name, file) in [("sample", examples().join("sample_rocket.step")), ("symmetric", symmetric_step(&dir.join("cad")))] {
+        match tip_selection(&CfdOptions { step_file: file, ..opt.clone() }, &g, &raw, &dir.join(name)) {
+            cfd::tip_edges::Selection::Faces(f) => {
+                assert_eq!(f.len(), 4, "{name}: {f:?}");
+                assert!(f.iter().all(|f| (f.point[1].hypot(f.point[2]) - 0.15).abs() < 1e-3 && f.width < 0.003), "{name}: {f:?}");
+            }
+            s => panic!("{name}: {s:?}"),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs gmsh (IGNISYEET_CFD_PREFIX); about 4 minutes"]
+fn the_rans_mesh_of_the_basic_finner_refines_the_tip_edges_and_false_gives_the_unrefined_mesh() {
+    let (raw, g) = finner_scaled(1.0);
+    let aero = aero::AeroOptions::default();
+    let dir = tmp("tip_mesh");
+    let on = cfd::mesh_for_mach(&g, &finner_rans(&[2.375]), &aero, &dir.join("on"), &budget(), Some(&raw), 2.375).unwrap();
+    let t = on.stats.tip_refinement.clone().expect("a record of the refinement");
+    eprintln!("{}", t.summary());
+    assert!(t.applied(), "{}", t.summary());
+    assert_eq!((t.tip_faces, t.faces_meshed, t.curves, t.size), (4, 3, 12, Some(0.00014)));
+    let r = t.rule.clone().unwrap();
+    assert!(
+        r.top_ratio_p99 <= 20.28
+            && r.top_faces_above_10 as f64 <= 0.0165 * r.top_faces as f64
+            && r.sicn_min_tips.is_some_and(|s| s >= cfd::tip_edges::RULE_SICN_FLOOR),
+        "{r:?}"
+    );
+    assert!(on.stats.cells > 2_000_000 && on.stats.cells < 2_500_000, "{}", on.stats.cells);
+    let params = std::fs::read_to_string(on.su2.with_file_name("params.json")).unwrap();
+    assert!(params.contains("\"tip_refine\""));
+    // Again: the refined mesh is found under the hash of the request.
+    let again = cfd::mesh_for_mach(&g, &finner_rans(&[2.375]), &aero, &dir.join("on"), &budget(), Some(&raw), 2.375).unwrap();
+    assert!(again.cached && again.hash == on.hash && again.stats.tip_refinement.as_ref().is_some_and(|t| t.applied()));
+    // `false`: the unrefined mesh with the parameters and the script of a configuration without the key.
+    let off_opt = CfdOptions { tip_refinement: Some(false), ..finner_rans(&[2.375]) };
+    let off = cfd::mesh_for_mach(&g, &off_opt, &aero, &dir.join("off"), &budget(), Some(&raw), 2.375).unwrap();
+    assert!(off.stats.tip_refinement.is_none() && off.stats.cells < 1_400_000, "{:?}", off.stats.tip_refinement);
+    assert!(!std::fs::read_to_string(off.su2.with_file_name("params.json")).unwrap().contains("tip_refine"));
+    assert_eq!(std::fs::read_to_string(off.su2.with_file_name("mesh_step.py")).unwrap(), cfd::step_mesh::SCRIPT);
+    assert_ne!(off.hash, on.hash);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A slender rocket in metres: tangent ogive of 0.28 m, tube of 2.4 m to the base, outside radius 70.5 mm, four flat plates
+/// of 2 mm (200 mm root, 100 mm tip, 90 mm span, 75 mm sweep) whose root trailing edge is flush with the base.
+fn thin_finned_rocket() -> (Vec<Triangle>, geom::Geometry) {
+    let (r, l_nose, l_total, n) = (0.0705_f64, 0.28_f64, 2.4_f64, 96_usize);
+    let rho = (r * r + l_nose * l_nose) / (2.0 * r);
+    let at = |x: f64, ang: f64| -> Vec3 {
+        let rr = if x < l_nose { (rho * rho - (l_nose - x).powi(2)).sqrt() + r - rho } else { r };
+        Vec3::new(rr * ang.cos(), rr * ang.sin(), l_total - x)
+    };
+    let mut tris: Vec<Triangle> = Vec::new();
+    let xs: Vec<f64> = (0..=60).map(|i| l_nose * i as f64 / 60.0).chain([l_total * 0.5, l_total]).collect();
+    for w in xs.windows(2) {
+        for j in 0..n {
+            let (a0, a1) = (std::f64::consts::TAU * j as f64 / n as f64, std::f64::consts::TAU * (j + 1) as f64 / n as f64);
+            let (p, q, u, v) = (at(w[0], a0), at(w[0], a1), at(w[1], a1), at(w[1], a0));
+            if w[0] > 0.0 {
+                tris.push([p, q, u]);
+            }
+            tris.push([p, u, v]);
+        }
+    }
+    let tip = Vec3::new(0.0, 0.0, l_total);
+    for j in 0..n {
+        let (a0, a1) = (std::f64::consts::TAU * j as f64 / n as f64, std::f64::consts::TAU * (j + 1) as f64 / n as f64);
+        tris.push([tip, at(xs[1], a0), at(xs[1], a1)]);
+        let c = Vec3::new(0.0, 0.0, 0.0);
+        tris.push([c, at(l_total, a1), at(l_total, a0)]);
+    }
+    for k in 0..4 {
+        let a = k as f64 * std::f64::consts::FRAC_PI_2;
+        let p = |rad: f64, t: f64, x: f64| Vec3::new(rad * a.cos() - t * a.sin(), rad * a.sin() + t * a.cos(), l_total - x);
+        let poly = [(0.0700, 2.2000), (0.1605, 2.2750), (0.1605, 2.3750), (0.0700, 2.4000)];
+        let v: Vec<Vec3> = [-0.001, 0.001].iter().flat_map(|&t| poly.iter().map(move |&(rad, x)| (rad, t, x))).map(|(rad, t, x)| p(rad, t, x)).collect();
+        let quad = |a: usize, b: usize, c: usize, d: usize, tris: &mut Vec<Triangle>| {
+            tris.push([v[a], v[b], v[c]]);
+            tris.push([v[a], v[c], v[d]]);
+        };
+        quad(0, 3, 2, 1, &mut tris);
+        quad(4, 5, 6, 7, &mut tris);
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            quad(i, j, j + 4, i + 4, &mut tris);
+        }
+    }
+    let g = extract(&tris, &ExtractOptions::default()).unwrap();
+    (tris, g)
+}
+
+#[test]
+#[ignore = "needs gmsh (IGNISYEET_CFD_PREFIX); about 1 minute"]
+fn the_rans_mesh_of_a_slender_rocket_with_thin_fins_keeps_the_blunt_edge_faces() {
+    // The blunt edge of a fin is a face about 4 % of the fin thickness wide: 0.08 mm for 2 mm plates. It must not be taken
+    // for the cut of the half model (a face within 1e-4 of the length of the plane y = 0), or the wall has an open edge.
+    let (raw, g) = thin_finned_rocket();
+    let f = g.fins.as_ref().unwrap();
+    assert!((f.thickness - 0.002).abs() < 1e-4 && f.count == 4, "{f:?}");
+    assert!(0.0392 * f.thickness < 1e-4 * g.length, "the fin edge face must be thinner than 1e-4 of the length for this test to test anything");
+    let dir = tmp("thin_fins");
+    let opt = CfdOptions { ranks_per_case: 4, parallel_cases: 1, alphas_deg: vec![0.0, 4.0], machs: vec![0.3], ..CfdOptions::rans() };
+    let m = cfd::mesh_for_mach(&g, &opt, &aero::AeroOptions::default(), &dir, &budget(), Some(&raw), 0.3).unwrap();
+    assert!(m.stats.nodes > 100_000 && m.stats.bl_layers > 10, "{:?}", m.stats);
+    let _ = std::fs::remove_dir_all(&dir);
+}

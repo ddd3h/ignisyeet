@@ -54,10 +54,10 @@ def make_level(work, name, nodes, cells, cn2, xcp_m, ca_wall, ca_base, *, conver
     cases = out / "cfd"
     out.mkdir(parents=True)
     (work / name / "done.json").write_text(json.dumps(
-        {"state": "done", "exit_code": 0, "wall_seconds": 100.0, "node": "virgoXX", "ppn": 32,
+        {"state": "done", "exit_code": 0, "wall_seconds": 100.0, "node": "nodeXX", "ppn": 32,
          "binary": "ignisyeet-glibc-a8dff9c", "ignisyeet_commit": "2f31ab9"}))
     (work / name / "job.log").write_text(
-        "binary: /home/x/bin/ignisyeet-glibc-a8dff9c\n+ /home/x/bin/ignisyeet-glibc-a8dff9c --no-progress aero case.toml --force\n")
+        "binary: /home/x/bin/ignisyeet-glibc-a8dff9c\n+ /home/x/bin/ignisyeet-glibc-a8dff9c --no-progress aero case.toml --set aero.cfd.workdir=/tmp/iy-98765 --force\n")
     rep = {"mesh_nodes": nodes, "mesh_cells": cells, "ranks_per_case": 16, "parallel_cases": 2,
            "axial_breakdown": [
                {"mach": 1.832, "alpha_deg": 0.0, "cfd_wall_ca": ca_wall, "cfd_base_ca": ca_base},
@@ -328,9 +328,13 @@ def test_both_headers_carry_provenance_the_flip_and_the_product_columns(tmp_path
         head = "\n".join(l for l in f.read_text().splitlines() if l.startswith("#"))
         for needle in ("job.log: 'binary: ~/bin/ignisyeet-glibc-a8dff9c'", "remote x --version: IgnisYeet 0.4.0",
                        "done.json's ignisyeet_commit is 2f31ab9", "not a property of ignisyeet-glibc-a8dff9c",
-                       "PBS job 1627", "follows the run setup, not the build", "t15-bf-coarse-r8-v040", "IY-F011",
-                       "VIRGO_BIN=ignisyeet-glibc-a8dff9c", "memory_gb", "aero.method = cfd"):
+                       "a cluster job built it from a8dff9c sources", "follows the run setup, not the build", "t15-bf-coarse-r8-v040", "IY-F011",
+                       "with the glibc build of a8dff9c", "memory_gb", "aero.method = cfd",
+                       "on the 2 x EPYC 7742 node with <cores> cores", "run on the 2 x EPYC 7742 node with 32 cores reserved",
+                       "--set aero.cfd.workdir=/tmp/iy-<job> --force"):
             assert needle in head, (f.name, needle)
+        # neither the host name nor a job number of the job record is copied
+        assert "nodeXX" not in head and "98765" not in head, f.name
     for f in (lv, gci):
         assert "/home/" not in f.read_text(), f.name  # the account that ran the job is not named
     head = "\n".join(l for l in lv.read_text().splitlines() if l.startswith("#"))

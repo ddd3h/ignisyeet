@@ -7,6 +7,7 @@ import pytest
 
 from nasa_vv.cases import consistency
 from nasa_vv.cases.consistency import antisymmetry
+from nasa_vv.cases.existing_data import frozen_input
 
 ROOT = pathlib.Path(__file__).resolve().parents[4]
 
@@ -62,8 +63,9 @@ def _header_text(path):
 
 
 def _source_table(rel):
-    """Read a committed data file with the csv module alone, no helper of consistency.py."""
-    lines = [ln for ln in (ROOT / rel).read_text().splitlines() if not ln.startswith("#")]
+    """Read the copy of a doc/data file that the report reads (as it was at INPUTS_REV) with the csv module alone, no
+    helper of consistency.py."""
+    lines = [ln for ln in frozen_input(rel).read_text().splitlines() if not ln.startswith("#")]
     return list(csv.DictReader(lines))
 
 

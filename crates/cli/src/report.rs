@@ -214,26 +214,52 @@ fn code_link(code: &str) -> String {
         Some(b'F') => "cfd",
         _ => "index",
     };
-    format!("<a class=\"code\" href=\"https://www.ddd3h.com/ignisyeet/errors/{area}.html#{}\">{}</a>", esc(&code.to_lowercase()), esc(code))
+    format!("<a class=\"code\" href=\"https://www.ddd3h.com/ignisyeet/docs/errors/{area}.html#{}\">{}</a>", esc(&code.to_lowercase()), esc(code))
 }
 
-/// One warning line: the leading `[IY-Xnnn]` becomes a link to the code's documentation.
+/// `text` escaped, with every `IY-Xnnn` in it a link to the code's documentation.
+fn linked(text: &str) -> String {
+    let b = text.as_bytes();
+    let (mut out, mut plain, mut i) = (String::new(), 0, 0);
+    while i + 7 <= b.len() {
+        let code = &b[i..i + 7];
+        let is_code = code.starts_with(b"IY-")
+            && code[3].is_ascii_uppercase()
+            && code[4..].iter().all(u8::is_ascii_digit)
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+            && b.get(i + 7).is_none_or(|c| !c.is_ascii_digit());
+        if is_code {
+            out += &esc(&text[plain..i]);
+            out += &code_link(&text[i..i + 7]);
+            i += 7;
+            plain = i;
+        } else {
+            i += 1;
+        }
+    }
+    out + &esc(&text[plain..])
+}
+
+/// One warning line: the leading `[IY-Xnnn]` becomes a link to the code's documentation, and so does every code named
+/// in the text (the exit code a companion warning refers to).
 fn warning_item(w: &str) -> String {
     if let Some(rest) = w.strip_prefix("[IY-") {
         if let Some(end) = rest.find(']') {
             let code = format!("IY-{}", &rest[..end]);
             if code.len() == 7 {
-                return format!("<li>{} {}</li>", code_link(&code), esc(rest[end + 1..].trim_start()));
+                return format!("<li>{} {}</li>", code_link(&code), linked(rest[end + 1..].trim_start()));
             }
         }
     }
-    format!("<li>{}</li>", esc(w))
+    format!("<li>{}</li>", linked(w))
 }
 
 // ---------------------------------------------------------------- build
 
 struct Page {
     sections: Vec<(&'static str, &'static str, String)>,
+    /// Notices shown under the header (HTML): the aerodynamics of the results are of doubtful quality.
+    notices: Vec<String>,
 }
 
 impl Page {
@@ -282,7 +308,11 @@ pub fn build(cfg: &Config, ctx: &Context) -> Result<Report> {
     let failed = summary.as_ref().is_some_and(|s| s.get("failed").and_then(Value::as_bool) == Some(true));
     let traj = if failed { None } else { Traj::load(&dir.join("trajectory.csv"))? };
 
-    let mut page = Page { sections: Vec::new() };
+    let mut page = Page { sections: Vec::new(), notices: Vec::new() };
+    for (what, v) in [("flight", &summary), ("wind-grid study", &meta), ("Monte Carlo study", &mc)] {
+        page.notices.extend(research_notice(what, v.as_ref()));
+        page.notices.extend(quality_notice(what, v.as_ref()));
+    }
     page.add("inputs", "Inputs", inputs_section(cfg, ctx));
     page.add("geometry", "Geometry", geometry_section(geometry.as_ref(), dir, traj.as_ref(), cfg)?);
     page.add("aero", "Aerodynamics", aero_section(cfg, aero_json.as_ref(), dir)?);
@@ -398,6 +428,9 @@ fn document(cfg: &Config, ctx: &Context, summary: &Option<Value>, page: &Page, g
             "<p class=\"note\">The configuration has changed since these results were computed: {}. The Inputs section shows the current configuration; run the commands again to bring the results up to date.</p>",
             esc(&mismatches.join("; "))
         );
+    }
+    for n in &page.notices {
+        let _ = write!(o, "<p class=\"note\">{n}</p>");
     }
     o.push_str("<nav class=\"toc\" aria-label=\"Sections\">");
     for (id, title, _) in &page.sections {
@@ -564,6 +597,9 @@ fn geometry_section(g: Option<&Value>, dir: &Path, traj: Option<&Traj>, cfg: &Co
         fins.push(("Span (beyond the body surface)", t(q(get(f, "span"), 4, "m"))));
         fins.push(("Leading-edge sweep", t(q(get(f, "sweep"), 4, "m"))));
         fins.push(("Thickness", t(q(get(f, "thickness"), 4, "m"))));
+        if let Some(te) = get(f, "te_thickness") {
+            fins.push(("Trailing-edge thickness", t(q(Some(te), 4, "m"))));
+        }
         fins.push(("Root leading edge, aft of the nose tip", t(q(get(f, "x_le_root"), 3, "m"))));
         if let Some(c) = get(f, "cant_deg").filter(|c| *c != 0.0) {
             fins.push(("Cant angle", t(q(Some(c), 2, "deg"))));
@@ -645,8 +681,71 @@ fn aero_section(cfg: &Config, a: Option<&Value>, dir: &Path) -> Result<String> {
         if let Some(h) = get_str(a, "source_hash") {
             rows.push(("Table hash", format!("<code>{}</code>", esc(h))));
         }
+        rows.extend(provenance_rows(a));
     }
     let mut o = kv(&rows);
+    if let Some(file) = &cfg.aero.calibration {
+        let path = cfg.aero.table.as_deref().map(|p| cfg.resolve(p)).unwrap_or_else(|| dir.join("aero_table.csv"));
+        let mut table = aero::AeroTable::load(&path)?;
+        crate::calibration::apply(cfg, &mut table)?;
+        let cal = table.calibration().unwrap();
+        let (lo, hi) = cal.mach_range();
+        // Use the same run as the flight block. Without a flight, select one
+        // study by recency before checking its calibration; never borrow counts
+        // from a different run just because its calibration hash matches.
+        let summary = read_json(dir, "summary.json")?;
+        let summary = match summary {
+            Some(summary) => Some(summary),
+            None => {
+                let newest = ["dispersion_meta.json", "dispersion_summary.json"]
+                    .into_iter()
+                    .filter(|name| dir.join(name).is_file())
+                    .max_by_key(|name| mtime(&dir.join(name)));
+                match newest {
+                    Some(name) => read_json(dir, name)?,
+                    None => None,
+                }
+            }
+        };
+        let count = summary
+            .as_ref()
+            .and_then(|sum| sum.get("aero_calibration"))
+            .filter(|c| c.get("hash").and_then(Value::as_str) == Some(cal.hash_hex().as_str()))
+            .map(|c| c.get("lookups_below").and_then(Value::as_u64).unwrap_or(0) + c.get("lookups_above").and_then(Value::as_u64).unwrap_or(0))
+            .unwrap_or(0);
+        let notice = format!(
+            "校正した空力: {}, {}, {} 行, Mach {}–{}, 範囲外の参照 {} 回。参照への適合であり、妥当性確認 (validation) ではありません。",
+            file.display(),
+            cal.scope(),
+            cal.rows().len(),
+            lo,
+            hi,
+            count
+        );
+        o += &format!("<div class=\"note\">{}</div>", esc(&notice));
+        for (i, &m) in mach.iter().enumerate() {
+            if table.kind() == aero::table::TableKind::Axisymmetric {
+                let c = table.probe(m, 0.0);
+                cd_on[i] = c.ca_on;
+                cd_off[i] = c.ca_off;
+                cna[i] = c.cna;
+                xcp[i] = c.xcp;
+            } else {
+                let zero = table.probe6(m, 0.0, 0.0);
+                let da = 0.5_f64.to_radians();
+                let (p, n) = (table.probe6(m, da, 0.0), table.probe6(m, -da, 0.0));
+                let dz = p.cz - n.cz;
+                cd_on[i] = -zero.cx_on;
+                cd_off[i] = -zero.cx_off;
+                cna[i] = -dz / (2.0 * da);
+                xcp[i] = if dz != 0.0 { table.meta.ref_diameter * (p.cm - n.cm) / dz } else { f64::NAN };
+            }
+        }
+        source = "coefficient table with calibration";
+    }
+    if let Some(a) = a {
+        o += &quality_map(a);
+    }
     if !mach.is_empty() {
         let pts = |v: &[f64]| mach.iter().copied().zip(v.iter().copied()).collect::<Vec<_>>();
         let mut figs = String::new();
@@ -664,6 +763,409 @@ fn aero_section(cfg: &Config, a: Option<&Value>, dir: &Path) -> Result<String> {
         let _ = write!(o, "<div class=\"figs\">{figs}</div><p class=\"sub\">Curves read from {}.</p>", esc(source));
     }
     Ok(o)
+}
+
+// ---------------------------------------------------------------- provenance and quality of the aerodynamics
+
+fn num_list(v: Option<&Value>) -> Vec<f64> {
+    v.and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default()
+}
+
+/// The two numbers of a two-element array.
+fn span_values(v: Option<&Value>) -> Option<[f64; 2]> {
+    let a = num_list(v);
+    (a.len() == 2).then(|| [a[0], a[1]])
+}
+
+/// `lo to hi unit` of a two-element array.
+fn span(v: Option<&Value>, dec: usize, unit: &str) -> Option<String> {
+    let a = num_list(v);
+    (a.len() == 2).then(|| format!("{:.dec$} to {:.dec$}{}", a[0], a[1], if unit.is_empty() { String::new() } else { format!(" {unit}") }))
+}
+
+/// Rows about how the table was made, from the `provenance` and `computed_hull` records of the sidecar.
+fn provenance_rows(a: &Value) -> Vec<(&'static str, String)> {
+    let mut rows = Vec::new();
+    let Some(p) = a.get("provenance").filter(|p| p.is_object()) else {
+        rows.push(("Made by", t("not recorded (an external table, or a table written by a version that did not record it)")));
+        return rows;
+    };
+    let version = get_str(p, "ignisyeet_version").unwrap_or("?");
+    let commit = get_str(p, "ignisyeet_commit").map_or(String::new(), |c| format!(", commit {c}"));
+    rows.push(("Made by", t(format!("{} method, IgnisYeet {version}{commit}", get_str(p, "method").unwrap_or("?")))));
+    if let Some(c) = p.get("cfd").filter(|c| c.is_object()) {
+        let (name, version) = (get_str(c, "solver").unwrap_or("SU2"), get_str(c, "solver_version").unwrap_or(""));
+        let solver = if version.contains(name) { version.to_string() } else { format!("{name} {version}") };
+        rows.push(("CFD solver", t(solver.trim())));
+        let turb = get_str(c, "turbulence_model").map_or(String::new(), |m| format!(", {m}"));
+        rows.push(("CFD flow model", t(format!("{}{turb}, surface {}", get_str(c, "model").unwrap_or("?"), get_str(c, "surface").unwrap_or("?")))));
+        if let Some(scheme) = get_str(c, "scheme") {
+            let limiter = get_str(c, "limiter").map_or(String::new(), |l| format!(", {l} limiter"));
+            // Solved in SI units unless the record says non-dimensional.
+            let units = if c.get("nondimensional").and_then(Value::as_bool) == Some(true) { ", non-dimensional formulation" } else { "" };
+            rows.push(("CFD convective scheme", t(format!("{scheme}{limiter}{units}"))));
+        }
+        if let Some(m) = c.get("mesh") {
+            let mut parts = Vec::new();
+            if let Some(n) = get(m, "cells") {
+                parts.push(format!("{n:.0} cells"));
+            }
+            if let Some(n) = get(m, "nodes") {
+                parts.push(format!("{n:.0} nodes"));
+            }
+            if let Some(w) = get(m, "wall_size") {
+                parts.push(format!("wall_size {w} m"));
+            }
+            if let Some(f) = get(m, "size_factor") {
+                parts.push(format!("size_factor {f}"));
+            }
+            if !parts.is_empty() {
+                rows.push(("CFD mesh", t(parts.join(", "))));
+            }
+            // RANS: one mesh per Mach number.
+            let per_mach: Vec<String> = m
+                .get("per_mach")
+                .and_then(Value::as_array)
+                .map(|v| v.iter().filter_map(|e| Some(format!("Mach {} {:.0} cells", get(e, "mach")?, get(e, "cells")?))).collect())
+                .unwrap_or_default();
+            if !per_mach.is_empty() {
+                rows.push(("CFD meshes by Mach number", t(per_mach.join(", "))));
+            }
+            // The fin-tip edge refinement of each RANS mesh: applied with the edge size, not applied with the reason (a fallback
+            // to the mesh without it, IY-F516, or a shape it does not apply to), or not recorded (no record: the configuration
+            // did not ask for it, or the table was written without the record).
+            let entries = m.get("per_mach").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+            if get_str(c, "model") == Some("rans") || entries.iter().any(|e| e.get("tip_refinement").is_some()) {
+                let tips: Vec<String> = entries
+                    .iter()
+                    .filter_map(|e| {
+                        let what = match e.get("tip_refinement") {
+                            None => "not recorded".to_string(),
+                            Some(r) => {
+                                let reason = get_str(r, "reason").map_or(String::new(), |why| format!(": {why}"));
+                                match get_str(r, "status") {
+                                    Some("applied") => get(r, "size").map_or("applied".to_string(), |s| format!("applied, edge size {:.3} mm", s * 1e3)),
+                                    Some("fallback") => format!("not applied, the mesh is made without it (IY-F516){reason}"),
+                                    Some(s) => format!("not applied ({}){reason}", s.replace('_', " ")),
+                                    None => format!("not recorded{reason}"),
+                                }
+                            }
+                        };
+                        Some(format!("Mach {} {what}", get(e, "mach")?))
+                    })
+                    .collect();
+                if !tips.is_empty() {
+                    rows.push(("CFD fin-tip edge refinement", t(tips.join("; "))));
+                }
+            }
+            // The near-wake box of each mesh, when the configuration asked for it.
+            let wake: Vec<String> = m
+                .get("per_mach")
+                .and_then(Value::as_array)
+                .map(|v| {
+                    v.iter()
+                        .filter_map(|e| {
+                            let w = e.get("wake_refinement")?;
+                            let what = match (get_str(w, "status")?, get(w, "cap")) {
+                                ("applied", Some(cap)) => format!("target size at most {:.3} mm (tetrahedra about 1.27 times the target)", cap * 1e3),
+                                (s, _) => s.replace('_', " "),
+                            };
+                            Some(format!("Mach {} {what}", get(e, "mach")?))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !wake.is_empty() {
+                rows.push(("CFD near-wake refinement", t(wake.join(", "))));
+            }
+        }
+        // RANS: the label of the base drag and the CFD base force of the same table against the model base.
+        if let Some(b) = c.get("base").filter(|b| b.is_object()) {
+            let label = get_str(b, "label").unwrap_or("?");
+            let cell = if get_str(b, "source") == Some("cfd") { format!("<span class=\"bad\">{}</span>", t(label)) } else { t(label) };
+            rows.push(("Base drag", cell));
+            let each: Vec<String> = b
+                .get("per_mach")
+                .and_then(Value::as_array)
+                .map(|v| {
+                    v.iter()
+                        .filter_map(|e| {
+                            let mach = get(e, "mach")?;
+                            let value = match (get(e, "cfd_base"), get(e, "model_base"), get(e, "relative_difference")) {
+                                (Some(c), Some(m), Some(d)) => format!("{c:.4} against the model {m:.4} ({:+.1} %)", 100.0 * d),
+                                (Some(c), _, _) => format!("{c:.4}"),
+                                _ => "n/a".to_string(),
+                            };
+                            let gates: Vec<String> = e
+                                .get("gates")
+                                .and_then(Value::as_array)
+                                .map(|g| g.iter().filter_map(|g| Some(format!("{} {}", get_str(g, "name")?, get_str(g, "verdict")?))).collect())
+                                .unwrap_or_default();
+                            Some(format!("Mach {mach}: {value}; {}", gates.join(", ")))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !each.is_empty() {
+                let head = get_str(b, "crosscheck_label").unwrap_or("CFD base");
+                rows.push(("CFD base cross-check", format!("{}<br>{}", t(head), each.iter().map(t).collect::<Vec<_>>().join("<br>"))));
+            }
+        }
+        if let Some(n) = c.get("cases").filter(|n| n.is_object()) {
+            let count = |k: &str| get(n, k).unwrap_or(0.0) as u64;
+            let mut text = format!(
+                "{} cases: {} converged, {} unfinished, {} stalled, {} limit_cycle, {} diverged, {} unknown",
+                count("total"),
+                count("converged"),
+                count("unfinished"),
+                count("stalled"),
+                count("limit_cycle"),
+                count("diverged"),
+                count("unknown")
+            );
+            if count("failed") > 0 {
+                let _ = write!(text, " ({} without a result)", count("failed"));
+            }
+            let bad = count("unfinished") + count("stalled") + count("limit_cycle") + count("diverged");
+            let cell = if bad > 0 { format!("<span class=\"bad\">{}</span>", t(&text)) } else { t(&text) };
+            rows.push(("CFD cases by convergence", cell));
+        }
+    }
+    if let Some(h) = a.get("computed_hull").filter(|h| h.is_object()) {
+        let mut parts = Vec::new();
+        parts.extend(span(h.get("mach"), 2, "").map(|v| format!("Mach {v}")));
+        parts.extend(span(h.get("alpha_deg"), 1, "deg").map(|v| format!("alpha {v}")));
+        parts.extend(span(h.get("beta_deg"), 1, "deg").map(|v| format!("beta {v}")));
+        if !parts.is_empty() {
+            rows.push(("Range of the CFD cases (computed hull)", t(parts.join(", "))));
+        }
+    }
+    rows
+}
+
+/// Nodes per state of the quality map of the sidecar and, for a CFD table, the Mach and angle map.
+fn quality_map(a: &Value) -> String {
+    let Some(q) = a.get("quality").filter(|q| q.is_object()) else { return String::new() };
+    let states: Vec<(String, Option<String>, bool)> = q
+        .get("states")
+        .and_then(Value::as_array)
+        .map(|v| {
+            v.iter()
+                .map(|s| {
+                    (
+                        get_str(s, "origin").unwrap_or("?").to_string(),
+                        get_str(s, "convergence").map(str::to_string),
+                        s.get("bridged").and_then(Value::as_bool) == Some(true),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let runs: Vec<(usize, u64)> = q
+        .get("runs")
+        .and_then(Value::as_array)
+        .map(|v| v.iter().filter_map(|r| Some((r.get(0)?.as_u64()? as usize, r.get(1)?.as_u64()?))).collect())
+        .unwrap_or_default();
+    let total: u64 = runs.iter().map(|r| r.1).sum();
+    if states.is_empty() || total == 0 {
+        return String::new();
+    }
+    let mut per_state = vec![0u64; states.len()];
+    for &(s, n) in &runs {
+        if let Some(c) = per_state.get_mut(s) {
+            *c += n;
+        }
+    }
+    let mut o = String::from("<h3>Origin of the table nodes</h3><div class=\"scroll\"><table class=\"grid\"><thead><tr><th scope=\"col\">Origin</th><th scope=\"col\">Convergence of the cases behind it</th><th scope=\"col\" class=\"r\">Nodes</th><th scope=\"col\" class=\"r\">Share</th></tr></thead><tbody>");
+    let mut order: Vec<usize> = (0..states.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(per_state[i]));
+    for i in order.into_iter().filter(|&i| per_state[i] > 0) {
+        let (origin, conv, failed) = &states[i];
+        let bad = conv.as_deref().is_some_and(|c| c != "converged");
+        let c = conv.as_deref().unwrap_or("no case (component model)");
+        let c = if *failed { format!("{c}, rests on a failed case") } else { c.to_string() };
+        let c = if bad { format!("<span class=\"bad\">{}</span>", t(c)) } else { t(c) };
+        let _ = write!(
+            o,
+            "<tr><td>{}</td><td>{c}</td><td class=\"r\">{}</td><td class=\"r\">{:.1} %</td></tr>",
+            t(origin),
+            per_state[i],
+            100.0 * per_state[i] as f64 / total as f64
+        );
+    }
+    o.push_str("</tbody></table></div><p class=\"sub\">Computed: a CFD case at the node. Interpolated: between computed nodes. Empirical: above the highest computed angle, where the CFD value is continued with the shape of the Barrowman model. Extrapolated: outside the computed Mach range, where the value of the edge is held. The convergence of a node is the worst of the cases it depends on. A case that failed has no result and the table is bridged across it from the cases around it: the nodes that depend on it carry its status (at least unknown) and are marked as resting on a failed case.</p>");
+    let failed: u64 = runs.iter().filter(|&&(s, _)| states.get(s).is_some_and(|s| s.2)).map(|r| r.1).sum();
+    if failed > 0 {
+        let _ = write!(
+            o,
+            "<p><span class=\"bad\">{failed} of {total} table nodes ({:.1} %) rest on a case that failed.</span></p>",
+            100.0 * failed as f64 / total as f64
+        );
+    }
+    o + &quality_figure(a, &states, &runs)
+}
+
+/// Mach-angle map of the node states (axisymmetric table; a general table at zero sideslip).
+fn quality_figure(a: &Value, states: &[(String, Option<String>, bool)], runs: &[(usize, u64)]) -> String {
+    let (machs, alphas, betas) = (num_list(a.get("machs")), num_list(a.get("alphas_deg")), num_list(a.get("betas_deg")));
+    let (nm, na, nb) = (machs.len(), alphas.len(), betas.len().max(1));
+    let total: u64 = runs.iter().map(|r| r.1).sum();
+    if states.iter().all(|s| s.0 == "model") || nm * na * nb != total as usize || nm == 0 || na == 0 {
+        return String::new();
+    }
+    let kb = betas.iter().position(|b| b.abs() < 1e-9).unwrap_or(0);
+    let class = |s: &(String, Option<String>, bool)| -> usize {
+        match (s.0.as_str(), s.1.as_deref()) {
+            (_, Some(c)) if c != "converged" => 1,
+            ("empirical" | "extrapolated", _) => 3,
+            ("computed", _) => 2,
+            _ => 0,
+        }
+    };
+    // The map reaches twice the highest computed angle (where the empirical continuation has relaxed to the model); the
+    // nodes are shown on a coarse lattice (about 40 x 25 dots) and every computed node is shown.
+    let cap = span_values(a.get("computed_hull").and_then(|h| h.get("alpha_deg"))).map_or(f64::INFINITY, |s| 2.0 * s[1].max(1.0));
+    let shown = alphas.iter().filter(|&&x| x <= cap + 1e-9).count().max(1);
+    let (step_m, step_a) = (nm.div_ceil(40), shown.div_ceil(25));
+    let mut pts: [Vec<(f64, f64)>; 4] = Default::default();
+    let mut idx = 0usize;
+    for &(s, n) in runs {
+        let c = states.get(s).map_or(0, class);
+        for k in idx..idx + n as usize {
+            let (i, j, b) = if betas.is_empty() { (k / na, k % na, 0) } else { (k / (na * nb), (k / nb) % na, k % nb) };
+            if b == kb && alphas[j] <= cap + 1e-9 && (c == 2 || (i % step_m == 0 && j % step_a == 0)) {
+                pts[c].push((machs[i], alphas[j]));
+            }
+        }
+        idx += n as usize;
+    }
+    let names = ["interpolated", "depends on a case that is not converged, unclassified or failed", "computed, converged", "empirical or extrapolated"];
+    let mut ch = Chart::new("Origin of the table nodes", "Mach number [-]", "Angle of attack [deg]");
+    for (c, name) in [(0usize, names[0]), (3, names[3]), (2, names[2]), (1, names[1])] {
+        if !pts[c].is_empty() {
+            ch.series.push(Series::dots(name, c, std::mem::take(&mut pts[c]), if c == 0 { 0.35 } else { 0.9 }));
+        }
+    }
+    svg::figure(
+        &ch,
+        "Nodes of the table grid up to twice the highest computed angle (a general table: at zero sideslip), coloured by where the value comes from and whether the cases behind it converged. Above that angle the values follow the Barrowman model, anchored to the highest computed angle.",
+    )
+}
+
+/// `63.4 kPa` / `820 Pa` of a dynamic pressure in Pa.
+fn q_unit(pa: f64) -> String {
+    if pa >= 1000.0 {
+        format!("{:.1} kPa", pa / 1000.0)
+    } else {
+        format!("{pa:.0} Pa")
+    }
+}
+
+/// The `aero_quality` object of a result file when the table has a quality map.
+fn known_quality(v: Option<&Value>) -> Option<&Value> {
+    v?.get("aero_quality").filter(|q| q.get("known").and_then(Value::as_bool) == Some(true))
+}
+
+fn class_text(q: &Value, key: &str, what: &str) -> Option<String> {
+    let c = q.get(key).filter(|c| c.is_object())?;
+    let n = get(c, "lookups")? as u64;
+    let range = span(c.get("mach"), 2, "").map_or(String::new(), |m| format!(", Mach {m}"));
+    let alpha = get(c, "alpha_deg_max").map_or(String::new(), |a| format!(", |alpha| up to {a:.1} deg"));
+    let dyn_p = get(c, "q_fraction").map_or(String::new(), |f| format!(", dynamic pressure up to {} of the maximum", crate::aero_quality::percent(f)));
+    Some(format!("{n} lookups {what}{range}{alpha}{dyn_p}"))
+}
+
+/// Whether the class counts: its dynamic pressure reached the significance line of the run (see `aero_quality`).
+fn class_significant(q: &Value, key: &str) -> bool {
+    q.get(key).and_then(|c| c.get("significant")).and_then(Value::as_bool) == Some(true)
+}
+
+/// The statement about the aerodynamics a result file used; empty when the table has no quality map.
+fn quality_block(v: &Value, title: &str) -> String {
+    let Some(q) = known_quality(Some(v)) else { return String::new() };
+    let mut rows =
+        vec![("Lookups of the aero table", t(format!("{} (method {})", get(q, "lookups").unwrap_or(0.0) as u64, get_str(q, "method").unwrap_or("?"))))];
+    let origins: Vec<String> = ["model", "computed", "interpolated", "empirical", "extrapolated"]
+        .iter()
+        .filter_map(|k| q.get("by_origin").and_then(|o| get(o, k)).filter(|n| *n > 0.0).map(|n| format!("{} {k}", n as u64)))
+        .collect();
+    if !origins.is_empty() {
+        rows.push(("By origin of the nodes", t(origins.join(", "))));
+    }
+    let status: Vec<String> = ["converged", "unfinished", "stalled", "limit_cycle", "diverged", "unknown"]
+        .iter()
+        .filter_map(|k| q.get("by_status").and_then(|o| get(o, k)).filter(|n| *n > 0.0).map(|n| format!("{} {k}", n as u64)))
+        .collect();
+    if !status.is_empty() {
+        rows.push(("By convergence of the cases", t(status.join(", "))));
+    }
+    if let Some(m) = get(q, "q_max_pa") {
+        rows.push(("Largest dynamic pressure of the lookups", t(q_unit(m))));
+    }
+    // A class below the significance line is listed but not counted: the aerodynamics hardly matter there.
+    let line = get(q, "q_significance").map_or(String::new(), |f| format!(" (below {:.0} % of the maximum dynamic pressure: not counted)", 100.0 * f));
+    for (key, label, what, bad) in [
+        ("unconverged", "Not converged", "used nodes of CFD cases that did not converge", true),
+        ("unverified", "Convergence unknown", "used nodes of CFD cases of unknown convergence", false),
+        ("extrapolated", "Outside the CFD Mach range", "used nodes outside the Mach range of the CFD cases", false),
+        ("empirical", "Above the highest computed angle", "used nodes continued with the Barrowman model", false),
+    ] {
+        let Some(x) = class_text(q, key, what) else { continue };
+        let counted = key == "empirical" || class_significant(q, key);
+        let cell = if !counted {
+            t(format!("{x}{line}"))
+        } else if bad {
+            format!("<span class=\"bad\">{}</span>", t(x))
+        } else {
+            t(x)
+        };
+        rows.push((label, cell));
+    }
+    // The nodes that rest on a failed case and the lookups that used them (those are also in the class of their status).
+    if let Some(b) = q.get("bridged").filter(|b| b.is_object()) {
+        let nodes = get(b, "nodes").unwrap_or(0.0) as u64;
+        let used = get(b, "lookups").unwrap_or(0.0) > 0.0;
+        let text = match class_text(q, "bridged", "used them").filter(|_| used) {
+            Some(x) => format!("{nodes} table nodes; {x}"),
+            None => format!("{nodes} table nodes; no lookup used them"),
+        };
+        let cell = if class_significant(q, "bridged") {
+            format!("<span class=\"bad\">{}</span>", t(text))
+        } else if used {
+            t(format!("{text}{line}"))
+        } else {
+            t(text)
+        };
+        rows.push(("Rest on a failed case", cell));
+    }
+    format!("<h3>{}</h3>{}", t(title), kv(&rows))
+}
+
+/// The notice under the header when a result file was computed with research disturbances (IY-O570; None otherwise).
+fn research_notice(what: &str, v: Option<&Value>) -> Option<String> {
+    let w = v?.get("warnings")?.as_array()?.iter().filter_map(Value::as_str).find(|w| w.starts_with("[IY-O570]"))?;
+    let detail = w.trim_start_matches("[IY-O570] ");
+    Some(format!("<strong>Research mode in the {}.</strong> {} ({}).", t(what), esc(detail), code_link("IY-O570")))
+}
+
+/// The notice under the header when a result file used aerodynamics of doubtful quality (None otherwise).
+fn quality_notice(what: &str, v: Option<&Value>) -> Option<String> {
+    let q = known_quality(v)?;
+    let mut parts = Vec::new();
+    let counted = |key: &str, what: &str| class_significant(q, key).then(|| class_text(q, key, what)).flatten();
+    if let Some(x) = counted("unconverged", "used table nodes that depend on CFD cases that did not converge") {
+        parts.push(format!("{} ({}): the results are not usable, the run exits with status 3", t(x), code_link("IY-O034")));
+    }
+    if let Some(x) = counted("extrapolated", "used table nodes outside the Mach range of the CFD cases") {
+        parts.push(format!("{} ({}): the table holds the values of the nearest computed Mach number there", t(x), code_link("IY-O551")));
+    }
+    if let Some(x) = counted("unverified", "used table nodes of CFD cases of unknown convergence") {
+        parts.push(format!("{} ({})", t(x), code_link("IY-O552")));
+    }
+    if let Some(x) = counted("bridged", "used table nodes that rest on a CFD case that failed") {
+        parts.push(format!("{}: no result, the table is bridged across the failed case", t(x)));
+    }
+    (!parts.is_empty()).then(|| format!("<strong>Aerodynamics of doubtful quality in the {}.</strong> {}.", t(what), parts.join("; ")))
 }
 
 // ---------------------------------------------------------------- flight
@@ -828,6 +1330,7 @@ fn flight_section(s: Option<&Value>, traj: Option<&Traj>, mismatches: &[String])
         kv(&stab),
         kv(&descent)
     );
+    o += &quality_block(s, "Aerodynamics used by the flight");
     if let Some(tr) = traj {
         o += &flight_figures(s, tr, landed);
         let ph = tr.phases();
@@ -915,9 +1418,11 @@ fn dispersion_section(cfg: &Config, meta: Option<&Value>, mc: Option<&Value>, di
     let _ = cfg;
     if let Some(m) = meta {
         o += &wind_grid(m, dir)?;
+        o += &quality_block(m, "Aerodynamics used by the wind-grid runs");
     }
     if let Some(m) = mc {
         o += &monte_carlo(m, dir)?;
+        o += &quality_block(m, "Aerodynamics used by the Monte Carlo runs");
     }
     Ok(o)
 }
@@ -1057,6 +1562,43 @@ fn wind_grid(meta: &Value, dir: &Path) -> Result<String> {
     Ok(o)
 }
 
+/// Where the aerodynamic uncertainty of the Monte Carlo study came from: the two scalar sigmas, or the table of sigmas per Mach
+/// number (its file, its hash and its rows). Nothing for results without the record.
+fn aero_uncertainty_block(sum: &Value) -> String {
+    let Some(a) = sum.get("aero_uncertainty") else { return String::new() };
+    match get_str(a, "mode") {
+        Some("scalar") => format!(
+            "<p>Aerodynamic uncertainty: scalar. The normal-force family is scaled with a relative standard deviation of {} and the axial family with {}, the same at every Mach number; the centre of pressure is not moved.</p>",
+            q(get(a, "cn_scale"), 2, ""),
+            q(get(a, "ca_scale"), 2, "")
+        ),
+        Some("table") => {
+            let rows: Vec<&Value> = a.get("sigma").and_then(Value::as_array).map(|r| r.iter().collect()).unwrap_or_default();
+            let mut o = format!(
+                "<p>Aerodynamic uncertainty: table <code>{}</code> (hash {}, {} Mach numbers). The normal-force family, the axial family and the centre of pressure are scaled and shifted by the standard deviations below, interpolated at the Mach number of each lookup and held beyond the first and last row. Each family is drawn once per sample, the same at every Mach number, so its error is fully correlated across Mach. The scalar <code>cn_scale</code> and <code>ca_scale</code> are not used.</p>",
+                esc(get_str(a, "file").unwrap_or("n/a")),
+                esc(get_str(a, "hash").unwrap_or("n/a")),
+                rows.len()
+            );
+            o.push_str("<div class=\"scroll\"><table class=\"grid\"><thead><tr><th scope=\"col\" class=\"r\">Mach</th><th scope=\"col\" class=\"r\">cn_rel</th><th scope=\"col\" class=\"r\">ca_rel</th><th scope=\"col\" class=\"r\">xcp_abs [m]</th><th scope=\"col\">Source</th></tr></thead><tbody>");
+            for r in rows {
+                let _ = write!(
+                    o,
+                    "<tr><td class=\"r\">{}</td><td class=\"r\">{}</td><td class=\"r\">{}</td><td class=\"r\">{}</td><td>{}</td></tr>",
+                    q(get(r, "mach"), 3, ""),
+                    q(get(r, "cn_rel"), 4, ""),
+                    q(get(r, "ca_rel"), 4, ""),
+                    q(get(r, "xcp_abs"), 5, ""),
+                    esc(get_str(r, "source").unwrap_or(""))
+                );
+            }
+            o.push_str("</tbody></table></div>");
+            o
+        }
+        _ => String::new(),
+    }
+}
+
 fn monte_carlo(sum: &Value, dir: &Path) -> Result<String> {
     let descents: Vec<&Value> = sum.get("descents").and_then(Value::as_array).map(|a| a.iter().collect()).unwrap_or_default();
     let mut o = String::from("<h3>Monte Carlo</h3>");
@@ -1071,6 +1613,7 @@ fn monte_carlo(sum: &Value, dir: &Path) -> Result<String> {
             String::new()
         }
     );
+    o += &aero_uncertainty_block(sum);
     let mut cols = String::new();
     let mut rows: Vec<Vec<String>> = Vec::new();
     let labels = [
@@ -1289,6 +1832,10 @@ mod tests {
         let w = warning_item("[IY-O514] apogee <script>alert(1)</script> & more");
         assert!(w.contains("errors/cli.html#iy-o514") && w.contains("&lt;script&gt;") && !w.contains("<script>"), "{w}");
         assert!(warning_item("plain <b>").contains("plain &lt;b&gt;"));
+        // A code named in the text is a link too (the exit code a companion warning refers to), not a longer word or number.
+        let w = warning_item("[IY-O547] 3 of 9 lookups (exit status 3, IY-O022) and XIY-O022 and IY-O0222");
+        assert!(w.contains("errors/cli.html#iy-o547") && w.contains("errors/cli.html#iy-o022\">IY-O022</a>"), "{w}");
+        assert_eq!(w.matches("<a ").count(), 2, "{w}");
     }
 
     #[test]
@@ -1299,6 +1846,64 @@ mod tests {
     }
 
     use crate::test_tmp::TempDir;
+
+    fn calibration_report_fixture() -> (TempDir, Config, aero::AeroTable) {
+        let dir = TempDir::new("calibration_report");
+        let mut cfg = sample_cfg();
+        cfg.aero.calibration = Some(dir.join("c.csv"));
+        std::fs::write(dir.join("c.csv"), "# scope: reference <A>\nmach,cn_factor,ca_factor,xcp_shift,source\n0,1.1,1.2,0,test\n").unwrap();
+        let table = aero::AeroTable::from_fn(
+            aero::table::TableMeta { length: 1.0, ref_area: 0.01, ref_diameter: 0.1, machs: vec![0.0, 1.0], alphas_deg: vec![0.0, 10.0], ..Default::default() },
+            |_, _| aero::AeroCoeffs { ca_on: 0.4, ca_off: 0.5, cna: 2.0, xcp: 0.6, ..Default::default() },
+        );
+        table.save(&dir.join("aero_table.csv")).unwrap();
+        (dir, cfg, table)
+    }
+
+    #[test]
+    fn calibration_report_box_and_curves_use_the_overlay() {
+        let (dir, mut cfg, table) = calibration_report_fixture();
+        let mut calibrated = table.clone();
+        crate::calibration::apply(&cfg, &mut calibrated).unwrap();
+        calibrated.lookup(2.0, 0.0);
+        let mut sum = serde_json::json!({});
+        crate::calibration::record(&cfg, &calibrated, &mut sum);
+        std::fs::write(dir.join("summary.json"), sum.to_string()).unwrap();
+        let meta = serde_json::to_value(&table.meta).unwrap();
+        let html = aero_section(&cfg, Some(&meta), &dir).unwrap();
+        assert!(html.contains("校正した空力:") && html.contains("reference &lt;A&gt;") && html.contains("範囲外の参照 1 回"));
+        assert!(html.contains("validation"));
+        // Compare the rendered curve against known calibrated values, including
+        // its axis labels, so a raw constant curve cannot pass by autoscaling.
+        let curve = |value| {
+            let mut c = Chart::new("Normal-force slope against Mach number", "Mach number [-]", "CN\u{3b1} [1/rad]");
+            c.series.push(Series::line("CN\u{3b1}", 0, vec![(0.0, value), (1.0, value)]));
+            svg::figure(&c, "Slope of the normal-force coefficient at zero angle of attack.")
+        };
+        assert!(html.contains(&curve(2.2)));
+        assert!(!html.contains(&curve(2.0)));
+        cfg.aero.calibration = None;
+        assert!(!aero_section(&cfg, Some(&meta), &dir).unwrap().contains("校正した空力:"));
+    }
+
+    #[test]
+    fn calibration_report_uses_flight_count_instead_of_older_monte_carlo() {
+        let (dir, cfg, mut table) = calibration_report_fixture();
+        crate::calibration::apply(&cfg, &mut table).unwrap();
+        table.lookup(2.0, 0.0);
+        let mut sum = serde_json::json!({});
+        crate::calibration::record(&cfg, &table, &mut sum);
+        let mc_path = dir.join("dispersion_summary.json");
+        std::fs::write(&mc_path, sum.to_string()).unwrap();
+        std::fs::File::open(&mc_path).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+        table.lookup(2.0, 0.0);
+        crate::calibration::record(&cfg, &table, &mut sum);
+        std::fs::write(dir.join("summary.json"), sum.to_string()).unwrap();
+        assert!(mtime(&mc_path) < mtime(&dir.join("summary.json")));
+        let report = build(&cfg, &ctx(&dir, Path::new("sample.toml"))).unwrap();
+        assert!(report.html.contains("範囲外の参照 2 回"));
+        assert!(!report.html.contains("範囲外の参照 1 回"));
+    }
 
     fn sample_cfg() -> Config {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
@@ -1497,5 +2102,279 @@ mod tests {
         for needle in ["2141\u{a0}m", "1990\u{a0}m", "2 landings", "1\u{3c3} ellipse", "Farthest Monte Carlo landing"] {
             assert!(r.html.contains(needle), "missing {needle:?}");
         }
+    }
+
+    #[test]
+    fn the_monte_carlo_section_names_the_source_of_the_aerodynamic_uncertainty() {
+        let summary = |extra: &str| format!(r#"{{"samples":3,"seed":1,"config_hash":"cccc","warnings":[],"descents":[]{extra}}}"#);
+        let html = |extra: &str| {
+            let d = TempDir::new("report_mc_unc");
+            std::fs::write(d.join("dispersion_summary.json"), summary(extra)).unwrap();
+            build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap().html
+        };
+        // the table: file, hash, rows
+        let h = html(
+            r#","aero_uncertainty":{"mode":"table","file":"/out/aero_uncertainty.csv","hash":"0123456789abcdef","mach_correlation":1.0,"sigma":[{"mach":0.8,"cn_rel":0.06,"ca_rel":0.1,"xcp_abs":0.004,"source":"numerical (cfd-gci L1-L3; Fs cn=3 ca=3 xcp=1.25)"},{"mach":2.0,"cn_rel":0.07,"ca_rel":0.09,"xcp_abs":0.005,"source":"numerical+model"}]}"#,
+        );
+        for needle in [
+            "Aerodynamic uncertainty: table <code>/out/aero_uncertainty.csv</code> (hash 0123456789abcdef, 2 Mach numbers)",
+            "fully correlated across Mach",
+            "<td class=\"r\">0.800</td><td class=\"r\">0.0600</td><td class=\"r\">0.1000</td><td class=\"r\">0.00400</td><td>numerical (cfd-gci L1-L3; Fs cn=3 ca=3 xcp=1.25)</td>",
+            "xcp_abs [m]",
+        ] {
+            assert!(h.contains(needle), "missing {needle:?}");
+        }
+        // the scalar sigmas
+        let h = html(r#","aero_uncertainty":{"mode":"scalar","cn_scale":0.1,"ca_scale":0.15}"#);
+        assert!(
+            h.contains(
+                "Aerodynamic uncertainty: scalar. The normal-force family is scaled with a relative standard deviation of 0.10 and the axial family with 0.15"
+            ),
+            "{h}"
+        );
+        assert!(!h.contains("fully correlated"));
+        // results without the record say nothing about it
+        assert!(!html("").contains("Aerodynamic uncertainty:"));
+    }
+
+    /// A CFD table sidecar (Mach 0, 1, 2 x alpha 0, 5, 10) with provenance, hull and a quality map.
+    fn cfd_sidecar() -> String {
+        r#"{"format_version":5,"kind":"axisymmetric","machs":[0,1,2],"alphas_deg":[0,5,10],"ref_area":0.00785,"ref_diameter":0.1,"length":1.5,"moment_ref":"nose_tip",
+        "source_hash":"0123456789abcdef",
+        "provenance":{"method":"cfd","ignisyeet_version":"0.5.0","ignisyeet_commit":"abc1234","config_hash":"0123456789abcdef",
+          "cfd":{"solver":"SU2","solver_version":"SU2 v8.3.0","model":"euler","turbulence_model":null,"scheme":"hllc","limiter":"venkatakrishnan","surface":"panel_mesh",
+                 "mesh":{"size_factor":0.8,"wall_size":0.002,"cells":1415504,"nodes":302867,"per_mach":[{"mach":1,"mesh_hash":"a1","cells":1265515,"nodes":533985},{"mach":2,"mesh_hash":"b2","cells":1349315,"nodes":562900}]},
+                 "cases":{"total":9,"failed":1,"converged":6,"unfinished":1,"stalled":1,"limit_cycle":0,"diverged":0,"unknown":1}}},
+        "computed_hull":{"mach":[0.5,1.5],"alpha_deg":[0,10]},
+        "quality":{"states":[{"origin":"extrapolated","convergence":"converged"},{"origin":"computed","convergence":"converged"},
+                             {"origin":"interpolated","convergence":"stalled"},{"origin":"empirical","convergence":"converged"}],
+                   "runs":[[0,3],[1,2],[3,1],[2,3]]}}"#
+            .to_string()
+    }
+
+    /// An `aero_quality` object; `q` is the fraction of the maximum dynamic pressure the two classes reached.
+    fn quality_json(unconverged: u64, extrapolated: u64, q: f64) -> String {
+        let sig = q >= 0.05;
+        let bad = if unconverged > 0 {
+            format!(r#"{{"lookups":{unconverged},"mach":[0.9,1.1],"alpha_deg_max":3.5,"q_fraction":{q},"significant":{sig}}}"#)
+        } else {
+            "null".into()
+        };
+        let ext = if extrapolated > 0 {
+            format!(r#"{{"lookups":{extrapolated},"mach":[0.0,0.2],"alpha_deg_max":1.0,"q_fraction":{q},"significant":{sig}}}"#)
+        } else {
+            "null".into()
+        };
+        format!(
+            r#","aero_quality":{{"known":true,"method":"cfd","lookups":1000,"by_origin":{{"model":0,"computed":10,"interpolated":900,"empirical":0,"extrapolated":{extrapolated}}},
+            "by_status":{{"none":0,"converged":{c},"unfinished":0,"stalled":{unconverged},"limit_cycle":0,"diverged":0,"unknown":0}},"q_max_pa":152452.4,"q_significance":0.05,
+            "unconverged":{bad},"extrapolated":{ext},"unverified":null,"empirical":null,
+            "nodes_converged":{nc},"within_mach_range":{wh}}}"#,
+            c = 1000 - unconverged,
+            nc = unconverged == 0 || !sig,
+            wh = extrapolated == 0 || !sig
+        )
+    }
+
+    #[test]
+    fn the_report_shows_the_provenance_hull_and_node_origin_of_a_cfd_table() {
+        let d = TempDir::new("report_prov");
+        write_full(&d);
+        std::fs::write(d.join("aero_table.json"), cfd_sidecar()).unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        for needle in [
+            "Made by",
+            "cfd method, IgnisYeet 0.5.0, commit abc1234",
+            "SU2 v8.3.0",
+            "euler, surface panel_mesh",
+            "CFD convective scheme",
+            "hllc, venkatakrishnan limiter",
+            "1415504 cells, 302867 nodes, wall_size 0.002 m, size_factor 0.8",
+            "9 cases: 6 converged, 1 unfinished, 1 stalled, 0 limit_cycle, 0 diverged, 1 unknown (1 without a result)",
+            "CFD meshes by Mach number",
+            "Mach 1 1265515 cells, Mach 2 1349315 cells",
+            "Range of the CFD cases (computed hull)",
+            "Mach 0.50 to 1.50, alpha 0.0 to 10.0 deg",
+            "Origin of the table nodes",
+            "interpolated",
+            "extrapolated",
+        ] {
+            assert!(r.html.contains(needle), "missing {needle}");
+        }
+        // The map: dots in the classes that exist.
+        assert!(
+            r.html.contains("<figure>")
+                && r.html.contains("computed, converged")
+                && r.html.contains("depends on a case that is not converged, unclassified or failed")
+        );
+        // Without an aero_quality object in the results there is no notice.
+        assert!(!r.html.contains("Aerodynamics of doubtful quality"));
+        // An Euler table has no base record, no near-wake row and no fin-tip row.
+        assert!(!r.html.contains("Base drag") && !r.html.contains("CFD near-wake refinement") && !r.html.contains("CFD fin-tip edge refinement"));
+    }
+
+    #[test]
+    fn the_report_shows_the_label_of_the_base_drag_and_the_cfd_base_cross_check_of_a_rans_table() {
+        let d = TempDir::new("report_base");
+        write_full(&d);
+        let gates = r#"[{"name":"converged","verdict":"pass"},{"name":"wake_refined","verdict":"fail"},{"name":"love_band","verdict":"fail"},
+                        {"name":"grid_sensitivity","verdict":"not_evaluated"},{"name":"closure_sensitivity","verdict":"not_evaluated"}]"#;
+        let base = |source: &str, label: &str| {
+            format!(
+                r#","base":{{"source":"{source}","label":"{label}","crosscheck_label":"CFD base: unqualified cross-check",
+                   "per_mach":[{{"mach":1.293,"model_base":0.2513,"cfd_base":0.6283,"relative_difference":1.5002,"wake_refinement":"not_requested","gates":{gates}}}]}}"#
+            )
+        };
+        let side = |source: &str, label: &str| {
+            cfd_sidecar()
+                .replace(r#""model":"euler","turbulence_model":null"#, r#""model":"rans","turbulence_model":"Spalart-Allmaras (SA-neg, FT2)""#)
+                .replace(
+                    r#"{"mach":1,"mesh_hash":"a1","cells":1265515,"nodes":533985}"#,
+                    r#"{"mach":1,"mesh_hash":"a1","cells":1265515,"nodes":533985,"tip_refinement":{"status":"applied","size":0.00014},"wake_refinement":{"status":"applied","cap":0.001421}}"#,
+                )
+                .replace(
+                    r#"{"mach":2,"mesh_hash":"b2","cells":1349315,"nodes":562900}"#,
+                    r#"{"mach":2,"mesh_hash":"b2","cells":1349315,"nodes":562900,"tip_refinement":{"status":"fallback","reason":"gmsh crashed in all 4 attempts"}}"#,
+                )
+                .replace(r#""unknown":1}}}"#, &format!(r#""unknown":1}}{}}}}}"#, base(source, label)))
+        };
+        std::fs::write(d.join("aero_table.json"), side("model", "model base (default)")).unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        for needle in [
+            "Base drag",
+            "model base (default)",
+            "CFD base cross-check",
+            "CFD base: unqualified cross-check",
+            "Mach 1.293: 0.6283 against the model 0.2513 (+150.0 %); converged pass, wake_refined fail, love_band fail, grid_sensitivity not_evaluated",
+            "CFD near-wake refinement",
+            "Mach 1 target size at most 1.421 mm (tetrahedra about 1.27 times the target)",
+            "CFD fin-tip edge refinement",
+            "Mach 1 applied, edge size 0.140 mm; Mach 2 not applied, the mesh is made without it (IY-F516): gmsh crashed in all 4 attempts",
+        ] {
+            assert!(r.html.contains(needle), "missing {needle}");
+        }
+        // The CFD base as the base drag of the table is marked.
+        std::fs::write(d.join("aero_table.json"), side("cfd", "CFD base: unqualified cross-check")).unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        assert!(r.html.contains("<span class=\"bad\">CFD base: unqualified cross-check</span>"));
+        // A RANS table of a shape the refinement does not apply to, and one without a record (the configuration did not ask for
+        // it, or the sidecar was written before the record existed): "not recorded".
+        let other = |tip: &str| {
+            side("model", "model base (default)")
+                .replace(r#""tip_refinement":{"status":"applied","size":0.00014},"#, tip)
+                .replace(r#","tip_refinement":{"status":"fallback","reason":"gmsh crashed in all 4 attempts"}"#, "")
+        };
+        std::fs::write(d.join("aero_table.json"), other(r#""tip_refinement":{"status":"not_applicable","reason":"the rocket has no fins"},"#)).unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        assert!(r.html.contains("Mach 1 not applied (not applicable): the rocket has no fins; Mach 2 not recorded"), "{}", r.html);
+        std::fs::write(d.join("aero_table.json"), other("")).unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        assert!(r.html.contains("Mach 1 not recorded; Mach 2 not recorded"), "{}", r.html);
+    }
+
+    #[test]
+    fn nodes_that_rest_on_a_failed_case_are_marked_in_the_node_table_the_block_and_the_notice() {
+        let d = TempDir::new("report_failed");
+        write_full(&d);
+        let side = cfd_sidecar()
+            .replace(
+                r#"{"origin":"empirical","convergence":"converged"}]"#,
+                r#"{"origin":"empirical","convergence":"converged"},{"origin":"interpolated","convergence":"diverged","bridged":true}]"#,
+            )
+            .replace(r#""runs":[[0,3],[1,2],[3,1],[2,3]]"#, r#""runs":[[0,3],[1,2],[3,1],[2,3],[4,2]]"#);
+        std::fs::write(d.join("aero_table.json"), side).unwrap();
+        let bridged = r#""unverified":null,"bridged":{"nodes":2,"lookups":30,"mach":[0.9,1.0],"alpha_deg_max":3.5,"q_fraction":0.4,"significant":true}"#;
+        std::fs::write(d.join("summary.json"), summary(&quality_json(120, 0, 0.4).replace(r#""unverified":null"#, bridged))).unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        let h = &r.html;
+        assert!(h.contains("diverged, rests on a failed case"), "the node table names the state");
+        assert!(h.contains("2 of 11 table nodes (18.2 %) rest on a case that failed"), "the share of the table");
+        assert!(h.contains("Rest on a failed case") && h.contains("2 table nodes; 30 lookups used them, Mach 0.90 to 1.00"), "the block");
+        assert!(
+            h.contains("30 lookups used table nodes that rest on a CFD case that failed") && h.contains("the table is bridged across the failed case"),
+            "the notice"
+        );
+        // Without such a node the sidecar and the results are as before.
+        std::fs::write(d.join("aero_table.json"), cfd_sidecar()).unwrap();
+        std::fs::write(d.join("summary.json"), summary(&quality_json(120, 0, 0.4))).unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        assert!(!r.html.contains("rest on a case that failed") && !r.html.contains("Rest on a failed case"));
+    }
+
+    #[test]
+    fn the_report_names_the_non_dimensional_formulation_only_when_it_was_used() {
+        let row = |extra: &str| {
+            let d = TempDir::new("report_nondim");
+            write_full(&d);
+            let side = cfd_sidecar().replace("\"scheme\":\"hllc\"", &format!("{extra}\"scheme\":\"hllc\""));
+            std::fs::write(d.join("aero_table.json"), side).unwrap();
+            build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap().html
+        };
+        // No field and a field that says SI units: the row is the scheme and the limiter.
+        for html in [row(""), row("\"nondimensional\":false,")] {
+            assert!(html.contains("hllc, venkatakrishnan limiter") && !html.contains("non-dimensional"));
+        }
+        assert!(row("\"nondimensional\":true,").contains("hllc, venkatakrishnan limiter, non-dimensional formulation"));
+    }
+
+    #[test]
+    fn an_older_sidecar_is_reported_as_not_recorded() {
+        let d = TempDir::new("report_old_side");
+        write_full(&d);
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        assert!(r.html.contains("Made by") && r.html.contains("not recorded"), "{}", &r.html[..200]);
+        assert!(!r.html.contains("Origin of the table nodes") && !r.html.contains("computed hull"));
+    }
+
+    #[test]
+    fn research_mode_gets_a_notice() {
+        let d = TempDir::new("report_research");
+        write_full(&d);
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        assert!(!r.html.contains("Research mode"), "no notice without research");
+        let w = "[IY-O570] research mode ([research]): 1 force act on the flight; the results are a study of these disturbances, not a prediction of the configured rocket";
+        std::fs::write(d.join("summary.json"), summary("").replace(r#""warnings":["[IY-O514] apogee above the profile"]"#, &format!(r#""warnings":["{w}"]"#)))
+            .unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        let h = &r.html;
+        assert!(h.contains("<strong>Research mode in the flight.</strong> research mode ([research]): 1 force act on the flight"), "no flight notice");
+        assert!(h.contains("href=\"https://www.ddd3h.com/ignisyeet/docs/errors/cli.html#iy-o570\""), "the code links to its documentation");
+        assert!(!h.contains("Research mode in the wind-grid study"));
+    }
+
+    #[test]
+    fn unconverged_and_extrapolated_aerodynamics_get_a_clear_notice() {
+        let d = TempDir::new("report_notice");
+        write_full(&d);
+        std::fs::write(d.join("aero_table.json"), cfd_sidecar()).unwrap();
+        std::fs::write(d.join("summary.json"), summary(&quality_json(120, 40, 0.4))).unwrap();
+        std::fs::write(
+            d.join("dispersion_meta.json"),
+            format!(r#"{{"cases":16,"failed":0,"errored":0,"config_hash":"bbbb","warnings":[]{}}}"#, quality_json(300, 0, 0.4)),
+        )
+        .unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        let h = &r.html;
+        assert!(h.contains("<strong>Aerodynamics of doubtful quality in the flight.</strong>"), "no flight notice");
+        assert!(h.contains("120 lookups used table nodes that depend on CFD cases that did not converge, Mach 0.90 to 1.10, |alpha| up to 3.5 deg"));
+        assert!(h.contains("the results are not usable, the run exits with status 3"));
+        assert!(h.contains("40 lookups used table nodes outside the Mach range of the CFD cases, Mach 0.00 to 0.20"));
+        assert!(h.contains("<strong>Aerodynamics of doubtful quality in the wind-grid study.</strong>") && h.contains("300 lookups used table nodes"));
+        assert!(h.contains("href=\"https://www.ddd3h.com/ignisyeet/docs/errors/cli.html#iy-o034\""), "the code links to its documentation");
+        // The flight and the wind grid list what they used.
+        assert!(h.contains("Aerodynamics used by the flight") && h.contains("Aerodynamics used by the wind-grid runs"));
+        assert!(h.contains("1000 (method cfd)") && h.contains("880 converged, 120 stalled"));
+        // Classes below the significance line are listed with that remark and give no notice.
+        std::fs::write(d.join("summary.json"), summary(&quality_json(120, 40, 0.03))).unwrap();
+        std::fs::write(d.join("dispersion_meta.json"), r#"{"cases":16,"failed":0,"errored":0,"config_hash":"bbbb","warnings":[]}"#).unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        assert!(!r.html.contains("Aerodynamics of doubtful quality"), "no notice below the line");
+        assert!(r.html.contains("below 5 % of the maximum dynamic pressure: not counted") && r.html.contains("dynamic pressure up to 3.0 % of the maximum"));
+        assert!(r.html.contains("Largest dynamic pressure of the lookups") && r.html.contains("152.5 kPa"));
+        // A clean quality object has no notice, only the block.
+        std::fs::write(d.join("summary.json"), summary(&quality_json(0, 0, 0.0))).unwrap();
+        std::fs::write(d.join("dispersion_meta.json"), r#"{"cases":16,"failed":0,"errored":0,"config_hash":"bbbb","warnings":[]}"#).unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        assert!(!r.html.contains("Aerodynamics of doubtful quality") && r.html.contains("Aerodynamics used by the flight"));
     }
 }

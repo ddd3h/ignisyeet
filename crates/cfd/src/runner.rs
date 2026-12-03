@@ -5469,6 +5469,11 @@ exit $?
 
     #[test]
     fn behind_an_mpi_launcher_su2_is_asked_to_finish_and_not_aborted_with_its_files_half_written() {
+        // Without /proc (macOS) the process table comes from `ps`, where the mock SU2, a shell script, is not found under its
+        // name below the launcher; the test needs /proc.
+        if !std::path::Path::new("/proc/self").exists() {
+            return;
+        }
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         // The final write of the mock takes 2 s (each of the restart and the surface file in two halves with a pause of 1 s).
         // `mpirun` kills its child 0.3 s after a SIGTERM it receives: signalled, it leaves the half-written restart behind. The

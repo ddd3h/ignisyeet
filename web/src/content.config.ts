@@ -12,6 +12,9 @@ const research = defineCollection({
     kind: both,
     title: both,
     authors: both,
+    // one entry per author for the citation_author tags, family name first ("Nishihama, Daisuke");
+    // without it the tag is made from authors.en (one person, "Given Family")
+    citationAuthors: z.array(z.string()).optional(),
     date: both,
     publicationDate: z.string(),
     keywords: both,

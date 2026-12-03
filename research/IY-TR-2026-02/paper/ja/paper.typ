@@ -1,20 +1,26 @@
 // IY-TR-2026-02 (Japanese): the body in two columns, the appendices and the references after it in one column on the
-// same page. The figures fig/*.pdf and the table cells of tab_results.typ were made from the launch records of CORE, which
-// are not published; they are kept here as they are. Compile with  typst compile paper.typ  (from this directory).
+// same page, in the layout of the IgnisYeet technical reports (iyreport.typ, with ignisyeet-logo.pdf). The figures
+// fig/*.pdf and the table cells of tab_results.typ were made from the launch records of CORE, which are not published;
+// they are kept here as they are. Compile with  typst compile paper.typ  (from this directory).
 // With --input qa=1 the figures are laid out but not drawn (the text of that PDF is the body only).
-#set document(title: "COREの打上げ記録による飛行シミュレータ IgnisYeet の到達高度の検証", author: "西濱大将")
-#set page(paper: "a4", margin: (top: 19mm, bottom: 18mm, x: 16mm), numbering: "1")
-#set columns(gutter: 6mm)
-#set text(font: ("Nimbus Roman", "IPAexMincho"), size: 9pt, lang: "ja", cjk-latin-spacing: auto)
-#let gothic = ("Nimbus Sans", "Noto Sans CJK JP")   // set in bold wherever it is used
+#import "iyreport.typ": iy-page, iy-front, accent, dark
+#set document(title: "COREの打上げ記録による飛行シミュレータ IgnisYeet の到達高度の検証", author: ("西濱大将", "CORE"))
+#set columns(gutter: 22pt)
+#set text(font: ("STIX Two Text", "IPAexMincho"), size: 10pt, lang: "ja", cjk-latin-spacing: auto)
+#let gothic = ("STIX Two Text", "Noto Sans CJK JP")   // set in bold wherever it is used
 // Every paragraph is indented, except the text that continues a sentence after a display equation (#noindent there).
-#set par(justify: true, first-line-indent: (amount: 1em, all: true), leading: 0.8em, spacing: 0.8em)
+#set par(justify: true, first-line-indent: (amount: 1em, all: true), leading: 0.85em, spacing: 0.85em)
 #let noindent = h(-1em)
 #show heading: set text(font: gothic, weight: "bold")
 #set heading(numbering: "1.1")
-#show heading.where(level: 1): it => block(above: 20pt, below: 9pt, sticky: true, text(size: 10.5pt, it))
-#show heading.where(level: 2): it => block(above: 14pt, below: 8pt, sticky: true, text(size: 9.5pt, it))
-#show math.equation: set text(font: ("New Computer Modern Math", "IPAexMincho"))
+#let web = sys.inputs.at("web", default: "0") == "1"
+// the number of a numbered heading and a gap after it
+#let headnum(it) = if it.numbering != none { counter(heading).display(it.numbering) + h(1em) }
+#show heading.where(level: 1): it => if web { block(above: 20pt, below: 9pt, sticky: true, text(size: 10.5pt, it)) } else {
+  block(above: 18pt, below: 8pt, sticky: true, text(size: 10.6pt, fill: accent, headnum(it) + it.body)) }
+#show heading.where(level: 2): it => if web { block(above: 14pt, below: 8pt, sticky: true, text(size: 9.5pt, it)) } else {
+  block(above: 11pt, below: 5pt, sticky: true, text(size: 10pt, headnum(it) + it.body)) }
+#show math.equation: set text(font: ("STIX Two Math", "IPAexMincho"))
 // MathML has no overline; the HTML export writes it as an accent (the same bar over the symbol)
 #show math.overline: it => if sys.inputs.at("web", default: "0") == "1" { math.accent(it.body, "\u{203E}") } else { it }
 #set math.equation(numbering: "(1)")
@@ -23,12 +29,12 @@
 #show figure: set block(above: 10pt, below: 10pt)
 #set place(clearance: 12pt)
 #set figure.caption(separator: [　])
-#show figure.caption: set text(size: 8pt)
-#show figure.caption: it => if sys.inputs.at("web", default: "0") == "1" { html.elem("figcaption")[#strong[#it.supplement #context it.counter.display(it.numbering)]#it.separator#it.body] } else { align(left)[#text(font: gothic, weight: "bold")[#it.supplement #context it.counter.display(it.numbering)]#it.separator#it.body] }
+#show figure.caption: set text(size: 8.5pt)
+#show figure.caption: it => if sys.inputs.at("web", default: "0") == "1" { html.elem("figcaption")[#strong[#it.supplement #context it.counter.display(it.numbering)]#it.separator#it.body] } else { align(left)[#text(font: gothic, weight: "bold", fill: accent)[#it.supplement #context it.counter.display(it.numbering)]#it.separator#it.body] }
 #show figure.caption: set par(justify: true, first-line-indent: 0pt)
 #show figure.where(kind: table): set figure.caption(position: top)
 // Everything that links somewhere (references to figures, tables and equations, citations, URLs and DOIs) in one blue
-#let linkblue = rgb("#1f4e9c")
+#let linkblue = accent
 // a section number that links to its heading (computed, so it stays right when sections move)
 #let secref(l) = context { let h = query(l).first(); link(l, numbering(h.numbering, ..counter(heading).at(l))) }
 // a reference to a figure, a table or an equation: the name in black, only the number a (blue) link
@@ -51,11 +57,11 @@
 #let citet(k) = [#cite(k, form: "author") #cite(k, form: "year")]
 #show link: set text(fill: linkblue)
 #let qa = sys.inputs.at("qa", default: "0") == "1"
-// With --input web=1 (HTML export for the R&D page) the title block, the address and the two columns are left out;
+// With --input web=1 (HTML export for the R&D page) the masthead, the title block and the two columns are left out;
 // the page writes the title itself, and the abstract becomes a heading and a paragraph.
-#let web = sys.inputs.at("web", default: "0") == "1"
-// a run-in heading (acknowledgements) and the gap between table notes: the HTML export drops h(), so the web gets a space
-#let runin(label) = if web [#strong(label)　] else [#text(font: gothic, weight: "bold")[#label]#h(0.6em)]
+#show: it => if web { it } else { iy-page(kind: "技術報告", date: "2026年12月", report-id: "IY-TR-2026-02",
+  short-title: [COREの打上げ記録による IgnisYeet の検証], notice: [© 2026 西濱 大将 (NISHIHAMA Daisuke)、CORE.], it) }
+// the gap between table notes: the HTML export drops h(), so the web gets none
 #let notegap = if web [] else { h(0.8em) }
 #let twocol(body) = if web { body } else { columns(2, body) }
 #show image: it => if qa { hide(it) } else { it }
@@ -66,44 +72,30 @@
 #show table.cell.where(y: 0): set text(font: gothic, weight: "bold")
 #show table: set par(justify: false, first-line-indent: 0pt)
 #import "tab_results.typ": results_cells
-#let rule = table.hline(stroke: 0.8pt)
-#let mid = table.hline(stroke: 0.45pt)
+#let rule = table.hline(stroke: 0.8pt + dark)
+#let mid = table.hline(stroke: 0.45pt + dark)
 
 #let abstract = [飛行シミュレータ IgnisYeet は、これまで弾道射場試験や他のシミュレータとの比較で確かめてきたが、実際の打上げと比べたことはなかった。本研究では、学生ロケット団体 CORE の過去の打上げのうち、機体の形、推力、実測の高度がそろった 6 機について、IgnisYeet が計算する到達高度を実測と比べた。空力は Barrowman 法、パネル法、Euler CFD、RANS CFD の 4 手法で計算した。その結果、市販の小型ハイブリッドモータ HyperTEK を使った 2 機を除く 4 機では、到達高度の誤差が約 4~% であった。入力パラメータの幅を求められた 5 機では、空力手法による頂点の差は、推力や風などの入力パラメータの誤差による差より小さく、1 回の計算が 1 秒未満から数十秒で終わる Barrowman 法とパネル法でも、CFD と同程度の頂点が得られる。HyperTEK の 2 機は 4 手法とも 31〜34 % 高く出た。そのうち記録の多い CANVAS では、レール離脱の直後に機体が大きく首を振り、斜めに飛んでいた。機体のジャイロと加速度計の記録から、首振りを含む実際の飛行経路を求めると、頂点は実測と合った。また、着地点の記録がある 3 機では、落下分散から推定した着地点が実際の着地点から 0.5 km 以内にあり、着地点も精度よく推定できた。さらに、CORE がこれまで使ってきた飛行シミュレータ FROGS と比べると、精度は同等であった。そのうえ IgnisYeet は、空力係数を機体の形から短時間で計算し、外乱に敏感な機体には警告を出すなど、機体の設計に役立つ機能をもつ。]
 #if web [
   #heading(numbering: none, outlined: false)[要旨] <sec-abstract>
   #abstract
 ] else [
-#block(width: 100%, below: 7mm)[
-  #set align(center)
-  #set par(first-line-indent: 0pt, justify: false)
-  #text(font: gothic, weight: "bold", size: 15.5pt)[COREの打上げ記録による飛行シミュレータ\ IgnisYeet の到達高度の検証]
-  #v(3pt)
-  #text(size: 9.5pt)[Validation of the Flight Simulator IgnisYeet against Launch Records of CORE]
-  #v(5pt)
-  #text(size: 10.5pt)[西濱 大将]
-  #v(7pt)
-  #block(width: 92%)[
-    #set align(left)
-    #set par(justify: true, first-line-indent: 0pt, leading: 0.72em)
-    #set text(size: 8.4pt)
-    #text(font: gothic, weight: "bold")[要旨]#h(0.6em)
-    #abstract
-    #v(3pt)
-    #text(font: gothic, weight: "bold")[キーワード]#h(0.6em) 飛行シミュレーション、空力推算、数値流体力学、学生ロケット、検証
-  ]
-]
+#iy-front(
+  title: [COREの打上げ記録による飛行シミュレータ\ IgnisYeet の到達高度の検証],
+  subtitle: [Validation of the Flight Simulator IgnisYeet against Launch Records of CORE],
+  title-font: gothic,
+  authors: [西濱 大将#text(fill: accent, super[\*])、CORE],
+  contact: ([#text(fill: accent)[\*]~連絡先：#link("mailto:daisukenishihama63@gmail.com")[daisukenishihama63\@gmail.com]], link("https://github.com/ddd3h/ignisyeet")),
+  abstract-label: [要旨],
+  abstract: abstract,
+  keywords-label: [キーワード],
+  keywords: ("飛行シミュレーション", "空力推算", "数値流体力学", "学生ロケット", "検証"),
+  label-font: gothic,
+  label-tracking: (0pt, 0pt),
+)
 ]
 
 #twocol[
-// The corresponding author's address at the foot of the first column (as in ApJ).
-#if not web { place(bottom, float: true, clearance: 1em)[
-  #set par(first-line-indent: 0pt, justify: false, leading: 0.5em)
-  #set text(size: 7.5pt)
-  #line(length: 35%, stroke: 0.4pt)
-  #v(-0.3em)
-  #link("mailto:daisukenishihama63@gmail.com")[daisukenishihama63\@gmail.com]
-] }
 = はじめに
 ロケットの打上げでは、到達高度と安定性を飛行シミュレータで予測し、回収の計画や打上げの安全審査に使う。広く使われている既存シミュレータには OpenRocket #cite(<niskanen>) や RocketPy #cite(<ceotto2021rocketpy>) がある。IgnisYeet は、機体の形から空力を求めて 6 自由度の飛翔 #cite(<etkin>) を計算するシミュレータで、空力の計算に、速い理論式から CFD までの 4 つの手法を持つ。
 
@@ -119,8 +111,11 @@ IgnisYeet の空力は、これまで Basic Finner の弾道射場試験 #cite(<
 == 対象の機体
 2016〜2024 年の CORE の打上げのうち、機体の形、推力の記録、実測の高度がそろった 6 機を用いた。#ref(<tab-rockets>)に各機の打上げ、モータ、推力の記録、実測の到達高度を、#ref(<fig-shapes>)に各機の形を示す。全長は 1.4〜2.5~m、実測の到達高度は約 190〜1290~m である。推力は、3 機が地上燃焼試験の記録、残る 3 機が機上の加速度計から作った飛行中の推力である（付録 #link(<app-a4>)[A.4]）。実測値の誤差は機体によって異なる（#secref(<sec-limits>) 節）。
 
+// the narrow column of the two-column layout: this table in smaller type, so that no cell wraps
+#[
+#show table: set text(size: 7.6pt)
 #figure(
-  table(columns: (auto, auto, auto, auto, auto), align: (left, left, left, left, left), stroke: none, inset: (x: 3pt, y: 2.6pt),
+  table(columns: (auto, auto, auto, auto, auto), align: (left, left, left, left, left), stroke: none, inset: (x: 1.8pt, y: 2.6pt),
     rule,
     table.header([機体], [打上げ], [モータ], [推力の記録], [実測 [m]]),
     mid,
@@ -135,6 +130,7 @@ IgnisYeet の空力は、これまで Basic Finner の弾道射場試験 #cite(<
   caption: [対象の 6 機。推力の記録は、地上燃焼試験の記録か、飛行中の機上の加速度計から作ったもの。実測は、飛行ログの気圧を当日の気温で計算し直した到達高度。],
   placement: top,
 ) <tab-rockets>
+]
 
 #figure(image("fig/g02_shapes.pdf", width: 100%), caption: [対象の 6 機の形（同じ縮尺）。諸元表と図面から作った形状を IgnisYeet が抽出したもの。全長と直径を添えた。], placement: top) <fig-shapes>
 
@@ -144,7 +140,7 @@ IgnisYeet の空力は、これまで Basic Finner の弾道射場試験 #cite(<
 計算の条件は、打上げ前に既知であった条件（質量、射角、主催者の計画の風）を基本とし、これを標準の条件と呼ぶ。機体ごとの標準の条件は付録 #link(<app-b>)[B] に示す。
 
 #figure(
-  table(columns: (17%, 53%, 30%), align: (left, left, left), stroke: none,
+  table(columns: (auto, 1fr, 28%), align: (left, left, left), stroke: none,
     rule,
     table.header([手法], [解法], [計算時間]),
     mid,
@@ -241,8 +237,6 @@ CORE の打上げ記録 6 機で、IgnisYeet が計算する到達高度を実�
 + HyperTEK の 2 機は 31〜34~% 高く出た。CANVAS では、レール離脱の直後に機体が首を振って斜めに飛んでおり、記録から求めた実際の飛行経路の頂点は実測と合った。ずれの主因はこの首振りであった。同じモータの Violet の記録も、これと矛盾しない。
 + CORE の FROGS と推力、質量、射角、風を同じにして計算すると、落下分散の輪は中心の差 31〜37~m で重なった。萵苣とくろっふるでは、実測との一致の差は入力パラメータの誤差の中に収まり、IgnisYeet は FROGS と同等の結果を出す。
 
-#v(4pt)
-#noindent #runin[謝辞]打上げデータならびに燃焼試験データの提供にご協力いただきました CORE には多大なる感謝を表する。
 ]
 
 #[

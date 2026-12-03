@@ -40,7 +40,7 @@ The documentation is in Japanese: <https://www.ddd3h.com/ignisyeet/docs/> (sourc
 - **Landing dispersion**: wind grid and Monte Carlo with error ellipses and percentiles of the landing distance, and a documented procedure for a keep-out distance.
 - **Output**: CSV and JSON files, KML for Google Earth, readable terminal output with progress bars.
 
-Limits and assumptions of the models are listed in the [limitations](https://www.ddd3h.com/ignisyeet/docs/limitations.html) page. The results are model results. Only the supersonic Basic Finner range data have been compared with measurements ([validation](https://www.ddd3h.com/ignisyeet/docs/validation.html)); all other comparisons are cross-checks between methods or between programs (the ascent of the sample rocket is also compared with OpenRocket and RocketPy).
+Limits and assumptions of the models are listed in the [limitations](https://www.ddd3h.com/ignisyeet/docs/limitations.html) page. The results are model results. Two comparisons are with measurements: the aerodynamic coefficients with the supersonic range data of the Basic Finner ([validation](https://www.ddd3h.com/ignisyeet/docs/validation.html)), and the apogees with six launches of the student rocket club CORE ([IY-TR-2026-02](https://www.ddd3h.com/ignisyeet/research/IY-TR-2026-02/)), where the apogee error is about 4 % (median of the absolute error 3.7 %) for the four rockets other than the two with a HyperTEK motor. All other comparisons are cross-checks between methods or between programs (the ascent of the sample rocket is also compared with OpenRocket and RocketPy).
 
 ## What is new in 0.5.0
 

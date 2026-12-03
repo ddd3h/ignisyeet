@@ -2,6 +2,8 @@
 // One R&D report page, used for both languages: <Report r={r} lang="en" /> and lang="ja".
 // The page is the report header (title, PDF, Cite and Share dialogs), the contents column and the paper body
 // (content/research/<id>/paper.html or paper-ja.html, from scripts/make_tr_page.py).
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import Base from "../layouts/Base.astro";
 
 interface Props {
@@ -24,6 +26,13 @@ interface Props {
   lang: "en" | "ja";
 }
 const { r, lang } = Astro.props;
+
+// The link preview (og:title, og:description and the image) is in English on both pages of the report. The image is
+// drawn by scripts/make_tr_ogp.py and committed; the build
+// (run in web/) stops when it is missing.
+if (!existsSync(join(process.cwd(), "public", "research", r.id, "ogp.png"))) {
+  throw new Error(`web/public/research/${r.id}/ogp.png is missing: run web/scripts/make_tr_ogp.py --report ${r.id}`);
+}
 
 // The paper body, written by scripts/make_tr_page.py (.rst ".. raw:: html :file: paper.html").
 const papers = import.meta.glob("../content/research/*/paper*.html", { query: "?raw", import: "default", eager: true });
@@ -158,7 +167,9 @@ const script = `
 })();
 `;
 ---
-<Base title={`${r.id}: ${r.title[lang]} - IgnisYeet`} ogTitle={`${r.id}: ${r.title[lang]}`} description={r.description[lang]} hreflang={hreflang} navCurrent="research">
+<Base title={`${r.id}: ${r.title[lang]} - IgnisYeet`} description={r.description[lang]} hreflang={hreflang} navCurrent="research"
+      ogTitle={`${r.id}: ${r.title.en}`} ogDescription={r.description.en}
+      ogImage={`research/${r.id}/ogp.png`} ogImageAlt={`${r.id}: ${r.title.en}`}>
   {lang === "en" && (
     <Fragment slot="head">
       <meta name="citation_title" content={r.title.en} />

@@ -217,20 +217,28 @@ const docs = base + "docs/";
     <ul class="iy-verify">
       <li>
         <p class="iy-kicker">検証とテスト</p>
-        <p class="iy-big"><b>1117</b> + <b>42</b></p>
-        <p>Rust 1117 本、Python 42 本。式と数値解法は解析解・理論と比較。v0.4.0 の CFD の検証は NASA WIND の手順でも行った（IY-TR-2026-01）</p>
+        <ul class="iy-vitems">
+          <li><span class="iy-vlogo"><img src={base + "landing/logo_rust.svg"} alt="" width="40" height="40" loading="lazy"></span><span class="iy-vname">Rust</span><span class="iy-vnum">1117</span><span class="iy-vnote">テスト</span></li>
+          <li><span class="iy-vlogo"><img src={base + "landing/logo_python.svg"} alt="" width="40" height="40" loading="lazy"></span><span class="iy-vname">Python</span><span class="iy-vnum">42</span><span class="iy-vnote">テスト</span></li>
+        </ul>
         <p class="iy-links"><a href={docs + "verification.html"}>検証</a><a href={docs + "testing.html"}>テスト</a><a href={base + "research/IY-TR-2026-01/ja/"}>IY-TR-2026-01</a></p>
       </li>
       <li>
         <p class="iy-kicker">相互比較</p>
-        <p class="iy-big"><b>OpenRocket</b> / <b>RocketPy</b></p>
-        <p>OpenRocket 24.12、RocketPy 1.13.0 と比較。頂点高度の差（IgnisYeet 基準）：RocketPy（抗力を共通）+0.01 %、OpenRocket（独自の抗力）+6.7 %。実機に近いかは決めない</p>
+        <ul class="iy-vitems">
+          <li><span class="iy-vlogo"><img src={base + "landing/logo_openrocket.webp"} alt="" width="54" height="56" loading="lazy"></span><span class="iy-vname">OpenRocket</span><span class="iy-vnum">+6.7 %</span><span class="iy-vnote">独自の抗力</span></li>
+          <li><span class="iy-vlogo"><img src={base + "landing/logo_rocketpy.webp"} alt="" width="123" height="28" loading="lazy"></span><span class="iy-vname">RocketPy</span><span class="iy-vnum">+0.01 %</span><span class="iy-vnote">抗力を共通</span></li>
+        </ul>
+        <p class="iy-vfoot">頂点高度の差（IgnisYeet 基準）</p>
         <p class="iy-links"><a href={docs + "validation.html"}>相互比較と妥当性確認</a></p>
       </li>
       <li>
         <p class="iy-kicker">妥当性確認</p>
-        <p class="iy-big"><b>Basic Finner</b> / <b>CORE</b></p>
-        <p>空力係数は Basic Finner の超音速の範囲で実測と比較。到達高度は CORE の 6 機の打上げ記録と比較し、HyperTEK の 2 機を除く 4 機で誤差は約 4 %（絶対値の中央値 3.7 %）。HyperTEK の 2 機は 4 手法とも 31〜34 % 高い</p>
+        <ul class="iy-vitems">
+          <li><span class="iy-vlogo"><svg viewBox="0 -16 101 32" width="104" height="33" aria-hidden="true"><path fill="#9aa1ac" d="M0 5H10V15H0zM0-15H10V-5H0z"/><path fill="#2b2f36" d="M0-5H71.6L100-.1V.1L71.6 5H0z"/></svg></span><span class="iy-vname">Basic Finner</span><span class="iy-vnum">Mach 1.1–4.3</span><span class="iy-vnote">空力係数</span></li>
+          <li><span class="iy-vlogo"><img src={base + "community/core.svg"} alt="" width="46" height="40" loading="lazy"></span><span class="iy-vname">CORE</span><span class="iy-vnum">約 4 %</span><span class="iy-vnote">到達高度の誤差（4 機）</span></li>
+        </ul>
+        <p class="iy-vfoot">CORE の HyperTEK の 2 機は 31〜34 % 高い</p>
         <p class="iy-links"><a href={docs + "validation.html#sec-validation"}>妥当性確認</a><a href={base + "research/IY-TR-2026-02/ja/"}>IY-TR-2026-02</a><a href={docs + "limitations.html"}>仮定と適用範囲</a></p>
       </li>
     </ul>

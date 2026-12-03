@@ -1459,15 +1459,16 @@ mod tests {
     }
 
     /// Mesh inputs of the default options (and of a few variants) at the sample rocket: the digest of the serialised
-    /// parameters (what `params.json` holds) and the mesh hash (parameters and scripts). A change of any of them
-    /// invalidates every cached mesh and changes the mesh of an existing configuration; update the values only when
-    /// that is intended.
+    /// parameters with the numbers rounded as the mesh hash reads them, and the mesh hash (parameters and scripts). A
+    /// change of either invalidates every cached mesh and changes the mesh of an existing configuration; update the
+    /// values only when that is intended. The unrounded numbers differ in the last digits between machines (the math
+    /// library, fused multiply-adds), so neither they nor the unrounded hash are pinned.
     #[test]
     fn mesh_inputs_of_the_default_options_are_pinned() {
         let g = sample_geom();
         let atm = AtmosphereModel::default().at(0.0);
         let dir = Path::new("/a");
-        let digest = |p: &MeshParams| hash_parts(&[serde_json::to_string(p).unwrap().as_bytes()]);
+        let digest = |p: &MeshParams| hash_parts(&[crate::case::hash_json(p).as_bytes()]);
         let cad = |o: &CfdOptions| MeshParams::cad(o, &g, &atm, M, dir, 4);
         let stl_opt = CfdOptions { surface: crate::config::SurfaceKind::Stl, ..Default::default() };
         let mut stl = MeshParams::with_base(&stl_opt, &g, dir, 4, STL_CURVATURE_ELEMENTS, STL_MIN_SIZE_DIVISOR);
@@ -1485,19 +1486,18 @@ mod tests {
             ("rans_wall3_yplus2", cad(&CfdOptions { wall_size: 0.003, yplus: 2.0, ..CfdOptions::rans() })),
             ("stl", stl),
         ];
-        // The parameters, the mesh hash, and the unrounded hash: the stamp the versions before the rounding wrote, which a stored
-        // mesh is taken under ([`stored_mesh`]).
+        // The rounded parameters and the mesh hash.
         let want = [
-            ("euler", "7999c85c7f7528e8", "f41058cb5acc9bd9", "4c4ec9c4982b1f17"),
-            ("euler_wall6", "66cd451b6b4f3a14", "d0db2758df1ed655", "df9c4786d90af66b"),
-            ("euler_fin_size", "13a6d4b27fb64a45", "1660f850b1588b08", "3fd985f03ffb7718"),
-            ("rans", "e01a3e1c12a1b62a", "55199f5251719abf", "842414cf857b023d"),
-            ("rans_wall3_yplus2", "eb868958534796c8", "86c8f531b01253e3", "8fb7f1c995565cf7"),
-            ("stl", "d3345145954c995a", "14cc01ded6337eab", "9b4c74d33c9c8f47"),
+            ("euler", "c72f1f9ae0751038", "f41058cb5acc9bd9"),
+            ("euler_wall6", "eae50d2983f64254", "d0db2758df1ed655"),
+            ("euler_fin_size", "93b2db5d063c598d", "1660f850b1588b08"),
+            ("rans", "fa3d786fad34394e", "55199f5251719abf"),
+            ("rans_wall3_yplus2", "43302ceb799559fa", "86c8f531b01253e3"),
+            ("stl", "1ddf29523d27ea1a", "14cc01ded6337eab"),
         ];
         assert_eq!(cases.len(), want.len());
-        for ((name, p), (wn, wd, wh, wu)) in cases.iter().zip(want) {
-            assert_eq!((*name, digest(p).as_str(), mesh_hash(p).as_str(), unrounded_mesh_hash(p).as_str()), (wn, wd, wh, wu), "{name}");
+        for ((name, p), (wn, wd, wh)) in cases.iter().zip(want) {
+            assert_eq!((*name, digest(p).as_str(), mesh_hash(p).as_str()), (wn, wd, wh), "{name}");
         }
     }
 

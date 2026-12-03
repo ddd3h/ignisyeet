@@ -739,6 +739,18 @@ fn earlier_keys(
     keys
 }
 
+/// The parameters `s` stored with a mesh, read as the request `p` the mesh is stamped for: `params.json` holds the parameters
+/// of the run that made the mesh, whose 3D algorithm (the Delaunay retry) and fin-tip edge size (an accepted attempt of the
+/// refinement) are not those of the request, so they are taken from `p`. A stamp of another request is not taken by this: its
+/// hash is none of the earlier hashes of these parameters ([`earlier_keys`]).
+fn as_requested(mut s: StepParams, p: &StepParams) -> StepParams {
+    s.algorithm3d = p.algorithm3d;
+    if let (Some(t), Some(r)) = (s.tip_refine.as_mut(), p.tip_refine.as_ref()) {
+        t.size = r.size;
+    }
+    s
+}
+
 /// Cache key of the prepare mode: the file bytes, the prepare parameters and the script. The numbers enter rounded to
 /// [`crate::case::HASH_DIGITS`] significant digits ([`crate::case::hash_json`]) and the zero entries of the transform as zero
 /// ([`AFFINE_ZERO`]), so that a machine whose floating-point sums differ in the last digit has the same key.
@@ -788,9 +800,9 @@ fn earlier_step_mesh_hashes(p: &StepParams, file_bytes: &[u8]) -> [String; 2] {
 }
 
 /// The hashes that the mesh stamp in `dir` may hold from before for the parameters `p` ([`earlier_keys`]; the parameters stored
-/// with it are `params.json`).
+/// with it are `params.json`, read as those of the request [`as_requested`]).
 fn earlier_mesh_keys(p: &StepParams, file_bytes: &[u8], dir: &Path) -> Vec<String> {
-    let stored = stored_params(&dir.join("params.json"));
+    let stored = stored_params(&dir.join("params.json")).map(|s| as_requested(s, p));
     earlier_keys(p, stored, &step_mesh_hash(p, file_bytes), |q| step_mesh_hash(q, file_bytes), |q| earlier_step_mesh_hashes(q, file_bytes))
 }
 
@@ -1996,6 +2008,37 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
         assert!(!under_key(&prep_stamp, &prep, &earlier_prepare_keys(&ours, b"x", &dir)));
         std::fs::write(dir.join("prepare_params.json"), serde_json::to_string(&theirs).unwrap()).unwrap();
         assert!(under_key(&prep_stamp, &prep, &earlier_prepare_keys(&ours, b"x", &dir)));
+    }
+
+    #[test]
+    fn a_refined_mesh_made_by_an_earlier_version_on_another_machine_is_taken_although_an_attempt_made_it() {
+        // The other machine refined the fin tips with the second attempt (half the edge size, Delaunay) and stored the parameters
+        // of that attempt with the mesh; the stamp holds the hash of the request, with its residue of the transform.
+        let dir = TempDir::new("step_other_machine_tip");
+        let face = tip_edges::TipFace {
+            tag: 5,
+            normal: [0.0, 1.0, 0.0],
+            point: [0.289, 0.045, 0.0],
+            bbox: [0.27, 0.045, -0.0012, 0.3, 0.045, 0.0012],
+            width: 1.26e-3,
+        };
+        let (base, zero) = params_with_residue();
+        let theirs = StepParams { tip_refine: Some(tip_edges::request(vec![face], 0.0015)), mode: "mesh".into(), ..base };
+        let attempt =
+            StepParams { tip_refine: theirs.tip_refine.clone().map(|t| tip_edges::TipRefine { size: 0.00075, ..t }), algorithm3d: 1, ..theirs.clone() };
+        let mut ours = theirs.clone();
+        ours.affine[zero] = -3.06e-18;
+        let hash = step_mesh_hash(&ours, b"x");
+        assert_eq!(step_mesh_hash(&theirs, b"x"), hash);
+        let (stamp, su2) = (dir.join("mesh.json"), dir.join("mesh.su2"));
+        std::fs::write(&su2, "fake").unwrap();
+        std::fs::write(dir.join("params.json"), serde_json::to_string(&attempt).unwrap()).unwrap();
+        mesh::write_stamp(&stamp, &earlier_step_mesh_hashes(&theirs, b"x")[0], &MeshStats::default(), None).unwrap();
+        assert!(stored_mesh(&stamp, &su2, &hash, &earlier_mesh_keys(&ours, b"x", &dir), |_| true).is_some());
+        // A mesh of another request (another edge size) with the same attempt stored is not taken.
+        let other = StepParams { tip_refine: theirs.tip_refine.clone().map(|t| tip_edges::TipRefine { size: 0.002, ..t }), ..theirs.clone() };
+        mesh::write_stamp(&stamp, &earlier_step_mesh_hashes(&other, b"x")[0], &MeshStats::default(), None).unwrap();
+        assert!(stored_mesh(&stamp, &su2, &hash, &earlier_mesh_keys(&ours, b"x", &dir), |_| true).is_none());
     }
 
     #[test]

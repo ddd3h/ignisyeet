@@ -32,7 +32,7 @@ info = {
     "run_date": datetime.date.today().isoformat(),
     "ignisyeet": {
         "version": run(sys.argv[1], "--version").splitlines()[0],
-        "binary": str(Path(sys.argv[1]).resolve()),
+        "binary": Path(sys.argv[1]).name,
         "rust_source_commit": run("git", "log", "-1", "--format=%h", "--", "crates", "Cargo.toml", "Cargo.lock"),
         "repository_commit_at_run": run("git", "rev-parse", "--short", "HEAD"),
     },

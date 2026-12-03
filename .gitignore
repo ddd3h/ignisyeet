@@ -8,6 +8,11 @@
 /runs/
 .venv/
 __pycache__/
+# Caches of the tools, wherever they are created (ruff, pytest, Astro, npm and Vite)
+.ruff_cache/
+.pytest_cache/
+.astro/
+node_modules/
 .claude/
 .serena/
 /dist/

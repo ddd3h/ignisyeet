@@ -1716,14 +1716,16 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
     }
 
     /// Parameters of the default options and of a RANS run at the sample rocket, as the scripts read them: the digest of the
-    /// serialised parameters of both modes and the mesh hash. Update the values only when a change of the CAD mesh of an
-    /// existing configuration is intended.
+    /// serialised parameters of both modes, with the numbers rounded as the hashes read them, and the mesh and prepare
+    /// hashes. Update the values only when a change of the CAD mesh of an existing configuration is intended. The unrounded
+    /// numbers differ in the last digits between machines (the math library, fused multiply-adds), so neither they nor the
+    /// unrounded hashes are pinned.
     #[test]
     fn step_inputs_of_the_default_options_are_pinned() {
         let g = sample_geom();
         let atm = aero::atmosphere::AtmosphereModel::default().at(0.0);
         // The path of the CAD file is made absolute against the working directory, so it is left out of the digest.
-        let digest = |p: &StepParams| hash_parts(&[serde_json::to_string(&StepParams { step_file: String::new(), ..p.clone() }).unwrap().as_bytes()]);
+        let digest = |p: &StepParams| hash_parts(&[crate::case::hash_json(&StepParams { step_file: String::new(), ..p.clone() }).as_bytes()]);
         let euler = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), base_treatment: Some(BaseTreatment::Fairing), ..Default::default() };
         let rans = CfdOptions { surface: SurfaceKind::Step, step_file: "r.step".into(), ..CfdOptions::rans() };
         let mut cases = Vec::new();
@@ -1741,16 +1743,15 @@ print(f(float(sys.argv[2]), float(sys.argv[3])))
             if o.model == FlowModel::Rans {
                 p.bl = Some(step_bl(&o, &g, &atm, 2.0));
             }
-            let hashes = [step_mesh_hash(&p, b"x"), prepare_hash(&p, b"x"), unrounded_step_mesh_hash(&p, b"x"), unrounded_prepare_hash(&p, b"x")];
+            let hashes = [step_mesh_hash(&p, b"x"), prepare_hash(&p, b"x")];
             cases.push((name, prepare, digest(&p), hashes));
         }
-        // The digests of both modes, the mesh and prepare hashes, and their unrounded hashes: the stamps the versions before the
-        // rounding wrote, which a stored mesh or prepared shape of this machine is taken under.
+        // The rounded digests of both modes and the mesh and prepare hashes.
         let want = [
-            ("euler", "3b0b009d2b7a2f41", "8e0d68a28cd2eb01", ["7d27acac84df2ff4", "f9102132afbc6cf7", "313943c8bb94827d", "5de98d47ca2a186d"]),
-            ("euler_wall4", "069108e4f9196478", "95fb9efb3c7038b8", ["042628cbc6ac0b29", "de64de3c4ec47c3c", "066a73f022c6332c", "8d4b49f83a63f506"]),
-            ("rans", "8508ff33c42620cc", "0edb1a853bf3d19d", ["eef494df3ca0f587", "de64de3c4ec47c3c", "b94471738cce08b3", "8d4b49f83a63f506"]),
-            ("rans_wall3", "5d138314e4caaa94", "7decb82a6918131b", ["624f5329d0d782c9", "de64de3c4ec47c3c", "21d3ddf5bf649afd", "8d4b49f83a63f506"]),
+            ("euler", "4e29206b4a903e32", "3d299ffbd163f394", ["7d27acac84df2ff4", "f9102132afbc6cf7"]),
+            ("euler_wall4", "adab4403b06d72e7", "7e8af5ca7b4209ed", ["042628cbc6ac0b29", "de64de3c4ec47c3c"]),
+            ("rans", "07603ae09d1691fc", "d0072fe226a06ca5", ["eef494df3ca0f587", "de64de3c4ec47c3c"]),
+            ("rans_wall3", "48863fad10ce5aa8", "5479a71017ae6bab", ["624f5329d0d782c9", "de64de3c4ec47c3c"]),
         ];
         assert_eq!(cases.len(), want.len());
         for ((n, a, b, h), (wn, wa, wb, wh)) in cases.iter().zip(want) {

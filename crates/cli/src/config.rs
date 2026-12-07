@@ -358,6 +358,11 @@ pub struct AeroCfg {
     pub table_kind: aero::table::TableKind,
     /// Mach step of a general Barrowman table.
     pub general_mach_step: f64,
+    /// Lift the fins carry over onto the body in the component build-up table: "none" (default) or "slender"
+    /// (subsonic, slender-body factors). Acts with method = "barrowman" only. Left out of the serialized
+    /// configuration (and so of the table cache key and the run hashes) when it is "none".
+    #[serde(skip_serializing_if = "aero::FinBodyCarryover::is_none")]
+    pub fin_body_carryover: aero::FinBodyCarryover,
 }
 
 impl Default for AeroCfg {
@@ -378,6 +383,7 @@ impl Default for AeroCfg {
             extrapolation: aero::Extrapolation::Linear,
             table_kind: aero::table::TableKind::Axisymmetric,
             general_mach_step: 0.05,
+            fin_body_carryover: aero::FinBodyCarryover::None,
         }
     }
 }
@@ -1216,6 +1222,24 @@ mod tests {
         for bad in ["memory_gb = -1", "nice = 20", "nice = -1", "bogus = 1"] {
             assert!(parse(&format!("{sample}\n[resources]\n{bad}\n")).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn fin_body_carryover_key() {
+        let sample = include_str!("../../../examples/sample.toml");
+        assert_eq!(parse(sample).unwrap().aero.fin_body_carryover, aero::FinBodyCarryover::None);
+        let with = |v: &str| sample.replace("mach_min = 0.0\n", &format!("mach_min = 0.0\nfin_body_carryover = {v}\n"));
+        assert_eq!(parse(&with("\"none\"")).unwrap().aero.fin_body_carryover, aero::FinBodyCarryover::None);
+        assert_eq!(parse(&with("\"slender\"")).unwrap().aero.fin_body_carryover, aero::FinBodyCarryover::Slender);
+        // The commented line of the sample is the opt-in spelling.
+        assert!(sample.contains("# fin_body_carryover = \"slender\""));
+        for bad in ["\"full\"", "\"Slender\"", "true", "1"] {
+            let e = format!("{:#}", parse(&with(bad)).unwrap_err());
+            assert!(e.contains("fin_body_carryover") || e.contains("unknown variant"), "{bad}: {e}");
+        }
+        // The serialized configuration (the run hashes) has the key only when it is not the default.
+        assert!(serde_json::to_value(&parse(sample).unwrap().aero).unwrap().get("fin_body_carryover").is_none());
+        assert_eq!(serde_json::to_value(&parse(&with("\"slender\"")).unwrap().aero).unwrap()["fin_body_carryover"], "slender");
     }
 
     #[test]

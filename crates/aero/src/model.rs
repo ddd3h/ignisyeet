@@ -34,6 +34,31 @@ pub struct AeroOptions {
     pub extra_cd: f64,
     /// Nozzle exit area removed from the base during powered flight [m^2].
     pub nozzle_exit_area: f64,
+    /// Lift the fins carry over onto the body at subsonic speeds (`aero.fin_body_carryover`). Left out of the
+    /// serialized options, and so of the aero-table cache key, when it is `None` (the default): the key of a
+    /// table built without the option is the same as before the option existed.
+    #[serde(default, skip_serializing_if = "FinBodyCarryover::is_none")]
+    pub fin_body_carryover: FinBodyCarryover,
+}
+
+/// How the lift that the fins carry over onto the body enters the component build-up model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FinBodyCarryover {
+    /// Barrowman's factor `K_fb = 1 + r / (s + r)` on the fins and no lift on the body (the default).
+    #[default]
+    None,
+    /// Subsonic (M <= 0.9): the slender-body factors of NACA Report 1307, `K_W(B)` on the fins
+    /// ([`slender_kwb`]) and `K_B(W)` on the body ([`slender_kbw`]), `K_W(B) + K_B(W) = (1 + tau)^2`. The
+    /// part on the body acts at the lifting-line position ([`AeroModel::carryover_xcp`]). It fades to zero
+    /// through the transonic blend; the supersonic model (M >= 1.5) is unchanged.
+    Slender,
+}
+
+impl FinBodyCarryover {
+    pub fn is_none(&self) -> bool {
+        *self == Self::None
+    }
 }
 
 impl Default for AeroOptions {
@@ -51,6 +76,7 @@ impl Default for AeroOptions {
             fin_te_square: true,
             extra_cd: 0.0,
             nozzle_exit_area: 0.0,
+            fin_body_carryover: FinBodyCarryover::None,
         }
     }
 }
@@ -87,6 +113,36 @@ pub const FIN_ALPHA_LINEAR: f64 = 15.0 * PI / 180.0;
 /// finite at `M = 1`; the user documentation only states the formulas.
 fn beta(m: f64) -> f64 {
     (1.0 - m * m).abs().sqrt().max(1e-3)
+}
+
+/// Interference factor `K_W(B)` of slender-body theory: the lift of the fins in the presence of the body over
+/// the lift of the fins alone (Pitts, Nielsen, Kaattari, NACA Report 1307, 1957, eq. 14). `tau = r / (s + r)`
+/// is the body radius over the semi-span measured from the axis.
+///
+/// `K_W(B) = (2 / pi) [(1 + tau^4) (atan((1/tau - tau) / 2) / 2 + pi / 4) - tau^2 ((1/tau - tau) + 2 atan(tau))] / (1 - tau)^2`
+///
+/// It rises from 1 at `tau = 0` (no body) to 2 at `tau = 1` (a fin of vanishing span on a wall). Near `tau = 1`
+/// the expression is a difference of nearly equal numbers over `(1 - tau)^2`; there its series in `e = 1 - tau`
+/// is used, `2 - (2 - 8 / (3 pi)) e + (1/2 - 4 / (3 pi)) e^2 + 2 e^3 / (15 pi) + e^4 / (15 pi)` (the next term is
+/// below 1e-11 where it applies).
+pub fn slender_kwb(tau: f64) -> f64 {
+    if tau <= 1e-9 {
+        return 1.0;
+    }
+    let e = 1.0 - tau;
+    if e < 1e-2 {
+        let e = e.max(0.0);
+        return 2.0 - (2.0 - 8.0 / (3.0 * PI)) * e + (0.5 - 4.0 / (3.0 * PI)) * e * e + 2.0 / (15.0 * PI) * e.powi(3) + e.powi(4) / (15.0 * PI);
+    }
+    let t = 1.0 / tau - tau;
+    let num = (1.0 + tau.powi(4)) * (0.5 * (0.5 * t).atan() + PI / 4.0) - tau * tau * (t + 2.0 * tau.atan());
+    2.0 / PI * num / (1.0 - tau).powi(2)
+}
+
+/// Interference factor `K_B(W)` of slender-body theory: the lift the fins carry over onto the body over the lift
+/// of the fins alone, `(1 + tau)^2 - K_W(B)` (NACA Report 1307 eq. 21). 0 at `tau = 0`, 2 at `tau = 1`.
+pub fn slender_kbw(tau: f64) -> f64 {
+    (1.0 + tau).powi(2) - slender_kwb(tau)
 }
 
 /// Drag coefficient of a finite flat plate normal to the flow, on its planform area.
@@ -281,30 +337,43 @@ impl AeroModel {
     /// Lift, 1985). For the sample fins (4 fins, aspect ratio of an opposing pair 1.3) this model gives 1.05
     /// per unit area at 30° and M = 0.3. Angles above 90° (reverse flow) are mirrored about 90°; the
     /// function is odd in `a`.
+    ///
+    /// With `fin_body_carryover = Slender` the attached-flow value is the sum of the fin force and of the lift
+    /// carried over onto the body ([`fin_parts_attached`](Self::fin_parts_attached)); the value and the slope of
+    /// that sum at the validity angle enter the transition, and the crossflow value stays as it is.
     pub fn fin_cn(&self, m: f64, a: f64) -> f64 {
+        self.fin_cn_with(self.opt.fin_body_carryover, m, a)
+    }
+
+    /// [`fin_cn`](Self::fin_cn) with the interference model `carry` instead of the configured one.
+    fn fin_cn_with(&self, carry: FinBodyCarryover, m: f64, a: f64) -> f64 {
         let sign = a.signum();
         let a = a.abs().min(PI);
         let a = if a > PI / 2.0 { PI - a } else { a };
         if a <= FIN_ALPHA_LINEAR {
-            return sign * self.fin_cn_attached(m, a);
+            return sign * self.fin_cn_attached(carry, m, a);
         }
         let Some(f) = &self.geom.fins else { return 0.0 };
         if f.span <= 0.0 || f.area() <= 0.0 {
             return 0.0;
         }
         let a1 = FIN_ALPHA_LINEAR;
-        let cn1 = self.fin_cn_attached(m, a1);
+        let cn1 = self.fin_cn_attached(carry, m, a1);
         let h = 1e-5;
-        let d0 = (cn1 - self.fin_cn_attached(m, a1 - h)) / h;
+        let d0 = (cn1 - self.fin_cn_attached(carry, m, a1 - h)) / h;
         let cn90 = Self::fin_count_factor(f.count) * plate_cd(m) * f.area() / self.geom.ref_area;
         sign * crossflow_blend(a - a1, PI / 2.0 - a1, cn1, d0, cn90)
     }
 
     /// Attached-flow fin-set normal force (Barrowman / Busemann, valid at small `a`).
-    fn fin_cn_attached(&self, m: f64, a: f64) -> f64 {
+    fn fin_cn_attached(&self, carry: FinBodyCarryover, m: f64, a: f64) -> f64 {
         let Some(f) = &self.geom.fins else { return 0.0 };
         if f.span <= 0.0 || f.area() <= 0.0 {
             return 0.0;
+        }
+        if carry == FinBodyCarryover::Slender {
+            let (fins, body) = self.fin_parts_attached(f, m, a);
+            return fins + body;
         }
         if m <= TRANSONIC_LO {
             self.fin_cn_sub(f, m, a)
@@ -319,13 +388,76 @@ impl AeroModel {
         }
     }
 
-    fn fin_cn_sub(&self, f: &FinSet, m: f64, a: f64) -> f64 {
+    /// Attached-flow parts of the fin-set normal force with `fin_body_carryover = Slender`: (the fins in the
+    /// presence of the body, the lift carried over onto the body).
+    ///
+    /// Subsonic (M <= 0.9): `K_W(B) k_N C_N1` and `K_B(W) k_N C_N1`, with the slender-body factors
+    /// [`slender_kwb`] and [`slender_kbw`] of `tau = r / (s + r)`, the fin-count factor `k_N` and the
+    /// Barrowman force `C_N1` of the fins alone; their sum is `(1 + tau)^2 k_N C_N1`. Supersonic (M >= 1.5):
+    /// the unchanged supersonic fin force and 0. In between each part has its own C1 Hermite in Mach, as the
+    /// default model has for the sum; the part on the body ends at 0 with zero slope.
+    fn fin_parts_attached(&self, f: &FinSet, m: f64, a: f64) -> (f64, f64) {
+        if m >= TRANSONIC_HI {
+            return (self.fin_cn_sup(f, m, a), 0.0);
+        }
+        let reach = f.span + f.body_radius;
+        let tau = if reach > 0.0 { (f.body_radius / reach).clamp(0.0, 1.0) } else { 0.0 };
+        let (kwb, kbw) = (slender_kwb(tau), slender_kbw(tau));
+        let alone = |m: f64| Self::fin_count_factor(f.count) * self.fin_cna1_sub(f, m) * a;
+        if m <= TRANSONIC_LO {
+            let c = alone(m);
+            return (kwb * c, kbw * c);
+        }
+        let h = 1e-3;
+        let (c0, f1) = (alone(TRANSONIC_LO), self.fin_cn_sup(f, TRANSONIC_HI, a));
+        let d0 = (c0 - alone(TRANSONIC_LO - h)) / h;
+        let d1 = (self.fin_cn_sup(f, TRANSONIC_HI + h, a) - f1) / h;
+        (hermite(m, TRANSONIC_LO, TRANSONIC_HI, kwb * c0, f1, kwb * d0, d1), hermite(m, TRANSONIC_LO, TRANSONIC_HI, kbw * c0, 0.0, kbw * d0, 0.0))
+    }
+
+    /// Subsonic normal-force slope of one fin alone on the reference area (Barrowman's fin formula with the
+    /// compressibility factor `beta`), without the fin-count and interference factors.
+    fn fin_cna1_sub(&self, f: &FinSet, m: f64) -> f64 {
         let s2 = f.span * f.span;
         let x = beta(m) * s2 / (f.area() * f.midchord_sweep().cos());
-        let cna1 = 2.0 * PI * s2 / self.geom.ref_area / (1.0 + (1.0 + x * x).sqrt());
+        2.0 * PI * s2 / self.geom.ref_area / (1.0 + (1.0 + x * x).sqrt())
+    }
+
+    fn fin_cn_sub(&self, f: &FinSet, m: f64, a: f64) -> f64 {
+        let cna1 = self.fin_cna1_sub(f, m);
         self.fin_scale(f) * cna1 * a
     }
 
+    /// Where the lift carried over onto the body acts [m aft of the nose tip] with `fin_body_carryover =
+    /// Slender`: the lifting line on the quarter-chord line of the fins, continued into the body by its image
+    /// (NACA Report 1307, Fig. 15), in the closed form of Barrowman (1967, eq. 3-101),
+    ///
+    /// `x = x_LE,root + c_r / 4 + (y - r) tan(sweep of the quarter-chord line)`,
+    /// `y = [sqrt(s^2 - r^2) acosh(s / r) - s + pi r / 2] / [r acosh(s / r) / sqrt(s^2 - r^2) + s / r - pi / 2]`,
+    ///
+    /// with `r` the body radius at the fins and `s` the semi-span from the axis. The source gives it for
+    /// `beta A >= 4` and reads smaller aspect ratios from a chart that bends it towards the slender-body
+    /// position; the chart is not used, the formula is applied to every fin. It does not depend on Mach.
+    /// Without fins: 0. On a body of zero radius (no lift is carried over): the root quarter chord.
+    pub fn carryover_xcp(&self) -> f64 {
+        let Some(f) = &self.geom.fins else { return 0.0 };
+        let quarter = f.x_le_root + 0.25 * f.root_chord;
+        let (r, s) = (f.body_radius, f.body_radius + f.span);
+        if r <= 0.0 || f.span <= 0.0 {
+            return quarter;
+        }
+        let tan_q = (f.sweep + 0.25 * (f.tip_chord - f.root_chord)) / f.span;
+        let root = (s * s - r * r).sqrt();
+        let ach = (s / r).acosh();
+        let y = (root * ach - s + PI / 2.0 * r) / (r / root * ach + s / r - PI / 2.0);
+        quarter + (y - r) * tan_q
+    }
+
+    // Inlined at every call: the transonic blend calls this with the constant Mach numbers of its upper end, and the
+    // compiler then evaluates the `powi` terms of those calls at compile time. `powi` may differ in the last bit between
+    // that and the run-time evaluation, so a call that is not inlined would move the last digit of the transonic rows
+    // of the default table.
+    #[inline(always)]
     fn fin_cn_sup(&self, f: &FinSet, m: f64, a: f64) -> f64 {
         let g = crate::atmosphere::GAMMA;
         let b = beta(m);
@@ -367,6 +499,10 @@ impl AeroModel {
     /// mean aerodynamic chord. Above 90° (reverse flow, trailing edge leading) the fraction is mirrored to
     /// `1 - frac(180° - a)`, reaching three quarters of the mean aerodynamic chord at 180° in subsonic flow.
     ///
+    /// With `fin_body_carryover = Slender` the position up to the validity angle is that of the sum of the fin
+    /// force at [`fin_xcp`](Self::fin_xcp) and of the lift carried over onto the body at
+    /// [`carryover_xcp`](Self::carryover_xcp), and the move to the centroid starts from there.
+    ///
     /// The reverse-flow branch only fills table rows above 90° (`aero.alpha_max_deg > 90`). The flight
     /// never reads them: the axisymmetric flight model, the six-component lookup and the general-table
     /// expansion fold the total angle to `min(a, 180° - a)`, so tail-first flight uses the nose-first
@@ -381,6 +517,18 @@ impl AeroModel {
         }
         let a = a.abs().min(PI);
         let (a, rev) = if a > PI / 2.0 { (PI - a, true) } else { (a, false) };
+        // With the carry-over the fin force is the sum of two forces at two positions: up to the validity angle it acts
+        // where their moments balance, and the move to the centroid starts from that position at the validity angle.
+        let x0 = if self.opt.fin_body_carryover == FinBodyCarryover::Slender && f.span > 0.0 && f.area() > 0.0 {
+            let (fins, body) = self.fin_parts_attached(f, m, a.clamp(1e-6, FIN_ALPHA_LINEAR));
+            if body != 0.0 && fins + body > 0.0 {
+                (fins * x0 + body * self.carryover_xcp()) / (fins + body)
+            } else {
+                x0
+            }
+        } else {
+            x0
+        };
         let frac0 = (x0 - base) / mac;
         let frac = if a <= FIN_ALPHA_LINEAR { frac0 } else { hermite(a, FIN_ALPHA_LINEAR, PI / 2.0, frac0, 0.5, 0.0, 0.0) };
         base + if rev { 1.0 - frac } else { frac } * mac
@@ -430,7 +578,9 @@ impl AeroModel {
         // Single-fin normal-force slope (reference area A), blended like `fin_cn`.
         // `CN_alpha` values in this file are finite differences over a small angle (1e-4 rad).
         let a = 1e-4;
-        let cna1 = self.fin_cn(m, a) / (a * self.fin_scale(f));
+        // The lift carried over onto the body gives no roll moment: the slope is that of the default interference model,
+        // whatever `fin_body_carryover` says.
+        let cna1 = self.fin_cn_with(FinBodyCarryover::None, m, a) / (a * self.fin_scale(f));
         let cl_delta = n * (y_mac + r) * cna1 / d;
         let slope = cna1 * self.geom.ref_area / f.area();
         let clp = -2.0 * slope * n * i2 / (self.geom.ref_area * d * d);
@@ -449,11 +599,19 @@ impl AeroModel {
         }
     }
 
-    /// Sums Σ CNa_i, Σ CNa_i x_i, Σ CNa_i x_i² used for pitch damping.
+    /// Sums Σ CNa_i, Σ CNa_i x_i, Σ CNa_i x_i² used for pitch damping. With `fin_body_carryover = Slender` the
+    /// lift carried over onto the body is a term of its own, at [`carryover_xcp`](Self::carryover_xcp).
     pub fn damping_sums(&self, m: f64) -> [f64; 3] {
         let h = 1e-4;
-        let cnf = self.fin_cn(m, h) / h;
         let xf = self.fin_xcp(m);
+        if let (FinBodyCarryover::Slender, Some(f)) = (self.opt.fin_body_carryover, &self.geom.fins) {
+            if f.span > 0.0 && f.area() > 0.0 {
+                let (fins, body) = self.fin_parts_attached(f, m, h);
+                let (cnf, cnb, xb) = (fins / h, body / h, self.carryover_xcp());
+                return [self.body_s[0] + cnf + cnb, self.body_s[1] + cnf * xf + cnb * xb, self.body_s[2] + cnf * xf * xf + cnb * xb * xb];
+            }
+        }
+        let cnf = self.fin_cn(m, h) / h;
         [self.body_s[0] + cnf, self.body_s[1] + cnf * xf, self.body_s[2] + cnf * xf * xf]
     }
 
@@ -508,6 +666,12 @@ impl AeroModel {
     /// damping at every Mach number and fin count (the slender-body slope overestimates the lift of
     /// fins of finite aspect ratio). `L0_f = CNa_f int phi dx`, `L1_f = CNa_f int phi x dx`,
     /// `phi = A_f / A_f,max`.
+    ///
+    /// With `fin_body_carryover = Slender` `CNa_f` is the sum of the fin slope and of the lift carried over onto
+    /// the body. At subsonic speeds that sum is `(1 + tau)^2` times the slope of the fins alone, which is the
+    /// ratio of the wing-body increment `pi (s - r^2 / s)^2` to the section of the fins alone `pi (s - r)^2`: the
+    /// distribution `phi` over the fin chord then is the slender-body distribution of the whole increment, fins
+    /// and body together, so the carried-over lift has no separate position here.
     ///
     /// Not included: the downwash lag of an aft surface in the wake of a forward lifting surface
     /// (Etkin, Dynamics of Flight, ch. 5): a single fin set has no surface ahead of it.
@@ -830,7 +994,7 @@ mod tests {
             let mach = 0.05 * i as f64;
             for k in 0..=150 {
                 let a = (0.1 * k as f64).to_radians();
-                assert_eq!(m.fin_cn(mach, a), m.fin_cn_attached(mach, a), "M={mach}, alpha {} deg", 0.1 * k as f64);
+                assert_eq!(m.fin_cn(mach, a), m.fin_cn_attached(m.opt.fin_body_carryover, mach, a), "M={mach}, alpha {} deg", 0.1 * k as f64);
                 assert_eq!(m.fin_xcp_at(mach, a), m.fin_xcp(mach));
             }
             // Slope at zero: the Barrowman / Busemann linear term.
@@ -935,8 +1099,8 @@ mod tests {
         let t_end = PI / 2.0 - FIN_ALPHA_LINEAR;
         for i in 0..=150 {
             let mach = 0.02 * i as f64;
-            let cn1 = m.fin_cn_attached(mach, FIN_ALPHA_LINEAR);
-            let d0 = (cn1 - m.fin_cn_attached(mach, FIN_ALPHA_LINEAR - 1e-5)) / 1e-5;
+            let cn1 = m.fin_cn_attached(m.opt.fin_body_carryover, mach, FIN_ALPHA_LINEAR);
+            let d0 = (cn1 - m.fin_cn_attached(m.opt.fin_body_carryover, mach, FIN_ALPHA_LINEAR - 1e-5)) / 1e-5;
             let cn90 = AeroModel::fin_count_factor(f.count) * plate_cd(mach) * f.area() / m.geom.ref_area;
             let r = d0 * t_end / ((cn90 - cn1) * PI / 2.0);
             assert!(cn90 > cn1 && r > g(BLEND_U_MIN) && r < g(BLEND_U_MAX), "M={mach}: r = {r}");
@@ -1092,7 +1256,7 @@ mod tests {
         let (a1, h) = (FIN_ALPHA_LINEAR, 1e-6);
         let f = m.geom.fins.clone().unwrap();
         let cn90 = |mach: f64| AeroModel::fin_count_factor(f.count) * plate_cd(mach) * f.area() / m.geom.ref_area;
-        let gap = |mach: f64| cn90(mach) - m.fin_cn_attached(mach, a1);
+        let gap = |mach: f64| cn90(mach) - m.fin_cn_attached(m.opt.fin_body_carryover, mach, a1);
         let (mut lo, mut hi) = (0.3, 0.9);
         assert!(gap(lo) * gap(hi) < 0.0, "no crossover in [{lo}, {hi}]: {} {}", gap(lo), gap(hi));
         for _ in 0..200 {
@@ -1216,5 +1380,250 @@ mod tests {
             let cna = m.cna(mach);
             assert!((cna / textbook - 1.0).abs() < 0.01, "M={mach}: CNa {cna} vs {textbook}");
         }
+    }
+
+    fn carry_model() -> AeroModel {
+        let g = extract(&SampleRocket::default().mesh(), &ExtractOptions::default()).unwrap();
+        AeroModel::new(g, AeroOptions { fin_body_carryover: FinBodyCarryover::Slender, ..Default::default() })
+    }
+
+    /// The closed form of `K_W(B)` (Report 1307 eq. 14) is the span loading of slender-body theory on the fins,
+    /// `2 alpha sqrt((s + r^2/s)^2 - (y + r^2/y)^2)` between the body and the tip, over that of the fins alone
+    /// joined at their roots, `pi (s - r)^2 alpha`. Integrated here by the midpoint rule.
+    #[test]
+    fn slender_kwb_is_the_integrated_span_loading_on_the_fins() {
+        for tau in [0.05, 0.1, 1.0 / 3.0, 0.5, 0.8, 0.95, 0.995] {
+            let (r, s) = (tau, 1.0);
+            let c = s + r * r / s;
+            let n = 20_000;
+            let sum: f64 = (0..n)
+                .map(|i| {
+                    // y = r + (s - r) sin(theta) removes the square-root end at the tip.
+                    let th = (i as f64 + 0.5) / n as f64 * PI / 2.0;
+                    let y = r + (s - r) * th.sin();
+                    2.0 * (c * c - (y + r * r / y).powi(2)).max(0.0).sqrt() * (s - r) * th.cos() * PI / 2.0 / n as f64
+                })
+                .sum();
+            let expect = 2.0 * sum / (PI * (s - r).powi(2));
+            assert!((slender_kwb(tau) - expect).abs() < 1e-7, "tau = {tau}: {} vs {expect}", slender_kwb(tau));
+            // The sum of the two factors is the slender-body lift of the fin section of the whole combination.
+            assert!((slender_kwb(tau) + slender_kbw(tau) - (1.0 + tau).powi(2)).abs() < 1e-14);
+        }
+        // No body: the fins alone and nothing on the body. Vanishing span: twice the fins alone on each.
+        assert_eq!((slender_kwb(0.0), slender_kbw(0.0)), (1.0, 0.0));
+        assert_eq!((slender_kwb(1.0), slender_kbw(1.0)), (2.0, 2.0));
+        // Continuous where the series near tau = 1 takes over, and at the guard near tau = 0.
+        assert!((slender_kwb(0.99 - 1e-9) - slender_kwb(0.99 + 1e-9)).abs() < 1e-8, "{} {}", slender_kwb(0.99 - 1e-9), slender_kwb(0.99 + 1e-9));
+        assert!((slender_kwb(2e-9) - 1.0).abs() < 1e-8 && (slender_kwb(1.0 - 1e-9) - 2.0).abs() < 1e-8);
+        // Values of the sample rocket (tau = 1/3): Barrowman's factor is 1 + tau = 1.333.
+        assert!((slender_kwb(1.0 / 3.0) - 1.2844).abs() < 5e-5 && (slender_kbw(1.0 / 3.0) - 0.4934).abs() < 5e-5);
+    }
+
+    #[test]
+    fn carry_over_slope_and_position_are_the_hand_formula() {
+        let (off, rk) = model();
+        let on = carry_model();
+        let f = on.geom.fins.clone().unwrap();
+        let tau = f.body_radius / (f.span + f.body_radius);
+        assert!((tau - 1.0 / 3.0).abs() < 1e-3, "tau {tau}");
+        // Lifting-line position (Barrowman 1967 eq. 3-101) from the nominal dimensions: r = 0.05, s = 0.15 m.
+        let (r, s) = (rk.radius, rk.radius + rk.span);
+        let root = (s * s - r * r).sqrt();
+        let ach = (s / r + ((s / r).powi(2) - 1.0).sqrt()).ln();
+        let y = (root * ach - s + PI * r / 2.0) / (r * ach / root + s / r - PI / 2.0);
+        let tan_q = (rk.sweep + rk.tip_chord / 4.0 - rk.root_chord / 4.0) / rk.span;
+        let x_bw = (rk.length - rk.root_chord) + rk.root_chord / 4.0 + (y - r) * tan_q;
+        assert!((y / r - 1.7325).abs() < 1e-3, "spanwise position {} radii", y / r);
+        assert!((on.carryover_xcp() - x_bw).abs() < 1e-3, "{} vs {x_bw}", on.carryover_xcp());
+        let xb = on.carryover_xcp();
+        // The position lies on the fin root chord and does not depend on the option or on Mach.
+        assert!(xb > f.x_le_root && xb < f.x_le_root + f.root_chord && off.carryover_xcp() == xb);
+        for mach in [0.0, 0.3, 0.8, 0.9] {
+            // Fins alone (four fins, two effective): the default slope without Barrowman's factor.
+            let alone = off.fin_cn(mach, 1e-4) / 1e-4 / (1.0 + tau);
+            let (kw, kb) = (slender_kwb(tau), slender_kbw(tau));
+            // `cna` is a finite difference over 1e-4 rad and holds the body crossflow term of that angle, with and without the option.
+            let expect = off.body_cna() + (1.0 + tau).powi(2) * alone;
+            let added = on.cna(mach) - off.cna(mach);
+            assert!((added - ((1.0 + tau).powi(2) - (1.0 + tau)) * alone).abs() < 1e-9, "M={mach}: CNa grows by {added}");
+            assert!((on.fin_cn(mach, 1e-4) / off.fin_cn(mach, 1e-4) - (1.0 + tau)).abs() < 1e-12, "M={mach}: the fin part grows by 1 + tau");
+            // Centre of pressure: the body, the fins at their own centre of pressure and the carried-over lift at x_bw.
+            let xf = on.fin_xcp(mach);
+            let x0 = (off.body_cna() * off.body_xcp() + kw * alone * xf + kb * alone * xb) / (off.body_cna() + (kw + kb) * alone);
+            assert!((on.xcp0(mach) - x0).abs() < 1e-12, "M={mach}: xcp0 {} vs {x0}", on.xcp0(mach));
+            assert!(on.xcp0(mach) > off.xcp0(mach), "M={mach}: the centre of pressure moves aft");
+            // The table takes xcp0 at alpha = 0 and `normal` from the first angle on: the two agree as alpha -> 0.
+            let (cn, x) = on.normal(mach, 1e-6);
+            assert!((cn / 1e-6 / expect - 1.0).abs() < 1e-5 && (x - x0).abs() < 1e-5, "M={mach}: normal -> ({}, {x})", cn / 1e-6);
+            // Damping sums: each force at its own position.
+            let d = on.damping_sums(mach);
+            let b2 = off.damping_sums(mach)[2] - off.fin_cn(mach, 1e-4) / 1e-4 * xf * xf;
+            assert!((d[0] - expect).abs() < 1e-9 * expect && (d[1] - d[0] * x0).abs() < 1e-9);
+            assert!((d[2] - (b2 + kw * alone * xf * xf + kb * alone * xb * xb)).abs() < 1e-9, "M={mach}: second moment {}", d[2]);
+            // Apparent mass of the fins: scaled with the whole slope, fins and body (see `fin_lag_sums`).
+            assert!((on.fin_lag_sums(mach).0 / off.fin_lag_sums(mach).0 - (1.0 + tau)).abs() < 1e-12);
+        }
+        // Sample rocket at Mach 0.3: 11.7 without and 14.9 with the carried-over lift; the centre of pressure 0.045 m aft.
+        assert!((off.cna(0.3) - 11.7).abs() < 0.15 && (on.cna(0.3) - 14.9).abs() < 0.15, "{} {}", off.cna(0.3), on.cna(0.3));
+        assert!((on.xcp0(0.3) - off.xcp0(0.3) - 0.045).abs() < 0.003, "{}", on.xcp0(0.3) - off.xcp0(0.3));
+    }
+
+    #[test]
+    fn carry_over_fades_through_the_transonic_blend_and_leaves_the_supersonic_model() {
+        let (off, _) = model();
+        let on = carry_model();
+        // At and above Mach 1.5 every quantity is the default one, to the last bit.
+        for mach in [1.5, 1.50001, 1.7, 2.0, 3.0, 5.0] {
+            for deg in [0.5f64, 2.0, 8.0, 15.0, 15.5, 30.0, 60.0, 90.0, 135.0] {
+                let a = deg.to_radians();
+                assert_eq!(on.normal(mach, a), off.normal(mach, a), "M={mach}, alpha {deg} deg");
+                assert_eq!((on.fin_cn(mach, a), on.fin_xcp_at(mach, a)), (off.fin_cn(mach, a), off.fin_xcp_at(mach, a)));
+            }
+            assert_eq!(
+                (on.cna(mach), on.xcp0(mach), on.damping_sums(mach), on.lag_sums(mach)),
+                (off.cna(mach), off.xcp0(mach), off.damping_sums(mach), off.lag_sums(mach))
+            );
+        }
+        // Continuous in Mach, value and slope at both ends of the blend included; between the ends the carried-over part
+        // falls monotonically from its subsonic value to zero.
+        let f = on.geom.fins.clone().unwrap();
+        let part = |mach: f64| on.fin_parts_attached(&f, mach, 1e-4).1 / 1e-4;
+        let h = 1e-6;
+        for edge in [TRANSONIC_LO, TRANSONIC_HI] {
+            let quantities: [&dyn Fn(f64) -> f64; 5] =
+                [&|m| on.cna(m), &|m| on.xcp0(m), &|m| on.normal(m, 0.2).0, &|m| on.normal(m, 0.2).1, &|m| on.fin_lag_sums(m).0];
+            for q in quantities {
+                let (l, c, r) = (q(edge - h), q(edge), q(edge + h));
+                assert!((l - c).abs() < 1e-5 && (r - c).abs() < 1e-5, "jump at M={edge}: {l} {c} {r}");
+            }
+            let (dl, dr) = ((on.cna(edge) - on.cna(edge - 1e-4)) / 1e-4, (on.cna(edge + 1e-4) - on.cna(edge)) / 1e-4);
+            assert!((dl - dr).abs() < 2e-2 * dl.abs().max(1.0), "slope of CNa at M={edge}: {dl} -> {dr}");
+        }
+        assert!(part(0.9) > 3.0 && part(1.5) == 0.0);
+        let mut prev = part(0.9);
+        let mut mach = 0.9f64;
+        while mach < 1.5 {
+            mach += 0.002;
+            let p = part(mach.min(1.5));
+            // The subsonic slope still rises with Mach just above 0.9, so the part peaks shortly after it before it falls.
+            assert!(p >= 0.0 && (p <= prev + 1e-12 || mach < 1.0), "M={mach}: {prev} -> {p}");
+            assert!((p - prev).abs() < 0.02 * part(0.9), "M={mach}: step {prev} -> {p}");
+            prev = p;
+        }
+        let mut prev = (on.cna(0.0), on.xcp0(0.0));
+        let mut mach = 0.0;
+        while mach < 3.0 {
+            mach += 0.002;
+            let now = (on.cna(mach), on.xcp0(mach));
+            assert!((now.0 - prev.0).abs() < 0.01 * prev.0 && (now.1 - prev.1).abs() < 1e-3, "M={mach}: {prev:?} -> {now:?}");
+            prev = now;
+        }
+    }
+
+    #[test]
+    fn carry_over_is_continuous_at_the_validity_angle_and_ends_at_the_crossflow_value() {
+        let (off, _) = model();
+        let on = carry_model();
+        let (a1, h) = (FIN_ALPHA_LINEAR, 1e-6);
+        for i in 0..=60 {
+            let mach = 0.05 * i as f64;
+            // Fin force (fins and carried-over lift together): value and slope match at the validity angle.
+            let (l, c, r) = (on.fin_cn(mach, a1 - h), on.fin_cn(mach, a1), on.fin_cn(mach, a1 + h));
+            let (dl, dr) = ((c - l) / h, (r - c) / h);
+            assert!((r - l).abs() < 1e-4 * c && (dl - dr).abs() < 1e-3 * dl, "M={mach}: fin force {l} {c} {r}, slope {dl} -> {dr}");
+            // Its position, and the total normal force and centre of pressure the table stores.
+            assert!((on.fin_xcp_at(mach, a1 - h) - on.fin_xcp_at(mach, a1 + h)).abs() < 1e-6, "M={mach}: fin force position");
+            let ((cl, xl), (cr, xr)) = (on.normal(mach, a1 - h), on.normal(mach, a1 + h));
+            assert!((cl - cr).abs() < 1e-4 * cl && (xl - xr).abs() < 1e-6, "M={mach}: total ({cl}, {xl}) -> ({cr}, {xr})");
+            // Up to the validity angle the position is that of the two forces together.
+            let f = on.geom.fins.clone().unwrap();
+            for deg in [1.0f64, 7.0, 15.0] {
+                let a = deg.to_radians();
+                let (fins, body) = on.fin_parts_attached(&f, mach, a);
+                let x = (fins * on.fin_xcp(mach) + body * on.carryover_xcp()) / (fins + body);
+                assert!((fins + body - on.fin_cn(mach, a)).abs() < 1e-14 && (on.fin_xcp_at(mach, a) - x).abs() < 1e-12, "M={mach}, {deg} deg");
+            }
+            // 90 deg: the plate value at the planform centroid, as without the option (no interference factor there).
+            assert!((on.fin_cn(mach, PI / 2.0) - off.fin_cn(mach, PI / 2.0)).abs() < 1e-9, "M={mach}: crossflow value");
+            assert!((on.fin_xcp_at(mach, PI / 2.0) - off.fin_xcp_at(mach, PI / 2.0)).abs() < 1e-12, "M={mach}: centroid");
+            let d90 = (on.fin_cn(mach, PI / 2.0) - on.fin_cn(mach, PI / 2.0 - h)) / h;
+            assert!(d90.abs() < 1e-3, "M={mach}: slope at 90 deg {d90}");
+        }
+        // No jump over the whole angle range (1 deg table step), odd in the angle, mirrored above 90 deg.
+        for mach in [0.0, 0.3, 0.8, 0.9, 1.1, 1.3] {
+            let mut prev = on.normal(mach, 0.5f64.to_radians());
+            for k in 1..=180 {
+                let now = on.normal(mach, (0.5 + 0.5 * k as f64).to_radians());
+                assert!((now.0 - prev.0).abs() < 0.3 && (now.1 - prev.1).abs() < 0.02, "M={mach}, alpha {} deg: {prev:?} -> {now:?}", 0.5 + 0.5 * k as f64);
+                prev = now;
+            }
+            assert_eq!(on.fin_cn(mach, -0.3), -on.fin_cn(mach, 0.3));
+            assert!((on.fin_cn(mach, PI - 0.3) - on.fin_cn(mach, 0.3)).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn roll_terms_do_not_change_with_the_carry_over() {
+        let (off, _) = model();
+        let on = carry_model();
+        for i in 0..=150 {
+            let mach = 0.02 * i as f64;
+            assert_eq!(on.roll_terms(mach), off.roll_terms(mach), "M={mach}");
+        }
+    }
+
+    #[test]
+    fn the_default_is_no_carry_over_and_is_left_out_of_the_serialized_options() {
+        assert_eq!(AeroOptions::default().fin_body_carryover, FinBodyCarryover::None);
+        // The cache key hashes the serialized options: a default table keeps the key it had before the option existed.
+        let v = serde_json::to_value(AeroOptions::default()).unwrap();
+        assert!(v.get("fin_body_carryover").is_none(), "{v}");
+        let with = serde_json::to_value(AeroOptions { fin_body_carryover: FinBodyCarryover::Slender, ..Default::default() }).unwrap();
+        assert_eq!(with["fin_body_carryover"], "slender");
+        // Options written without the field (older files) read as "none"; both spellings read back.
+        let old: AeroOptions = serde_json::from_value(v).unwrap();
+        assert_eq!(old.fin_body_carryover, FinBodyCarryover::None);
+        assert_eq!(serde_json::from_value::<AeroOptions>(with).unwrap().fin_body_carryover, FinBodyCarryover::Slender);
+        assert_eq!(serde_json::from_value::<FinBodyCarryover>(serde_json::json!("none")).unwrap(), FinBodyCarryover::None);
+        // "none" spelled out is the default model.
+        let (m, _) = model();
+        let spelled = AeroModel::new(m.geom.clone(), AeroOptions { fin_body_carryover: FinBodyCarryover::None, ..Default::default() });
+        for mach in [0.0, 0.3, 0.9, 1.2, 2.0] {
+            for deg in [0.001f64, 3.0, 15.0, 40.0, 90.0] {
+                assert_eq!(spelled.normal(mach, deg.to_radians()), m.normal(mach, deg.to_radians()));
+            }
+            assert_eq!(
+                (spelled.damping_sums(mach), spelled.lag_sums(mach), spelled.roll_terms(mach)),
+                (m.damping_sums(mach), m.lag_sums(mach), m.roll_terms(mach))
+            );
+        }
+    }
+
+    #[test]
+    fn carry_over_without_a_body_at_the_fins_or_without_fins_changes_nothing() {
+        let (m, _) = model();
+        let slender = AeroOptions { fin_body_carryover: FinBodyCarryover::Slender, ..Default::default() };
+        // Fins on a body of zero radius: K_W(B) = 1 and K_B(W) = 0, the fins alone, which Barrowman's factor 1 gives as well.
+        let mut g = m.geom.clone();
+        g.fins.as_mut().unwrap().body_radius = 0.0;
+        let (off, on) = (AeroModel::new(g.clone(), AeroOptions::default()), AeroModel::new(g, slender.clone()));
+        for mach in [0.0, 0.5, 0.9, 1.2] {
+            for deg in [0.01f64, 5.0, 15.0, 30.0, 90.0] {
+                let (a, b) = (on.normal(mach, deg.to_radians()), off.normal(mach, deg.to_radians()));
+                assert!((a.0 - b.0).abs() < 1e-12 && (a.1 - b.1).abs() < 1e-12, "M={mach}, {deg} deg: {a:?} vs {b:?}");
+            }
+            assert!(on.damping_sums(mach).iter().zip(off.damping_sums(mach)).all(|(a, b)| (a - b).abs() < 1e-9));
+        }
+        // A finless body: finite and equal to the default.
+        let mut g = m.geom.clone();
+        g.fins = None;
+        let (off, on) = (AeroModel::new(g.clone(), AeroOptions::default()), AeroModel::new(g, slender));
+        for mach in [0.3, 1.2] {
+            assert_eq!(
+                (on.normal(mach, 0.1), on.damping_sums(mach), on.lag_sums(mach), on.roll_terms(mach)),
+                (off.normal(mach, 0.1), off.damping_sums(mach), off.lag_sums(mach), off.roll_terms(mach))
+            );
+        }
+        assert_eq!(on.carryover_xcp(), 0.0);
     }
 }

@@ -550,6 +550,11 @@ CAD モデルから検出したフィンの寸法を上書きする。書いた�
        ``aero.general_mach_step``
           数値、``0.05``
      - ``table_kind = "general"`` で ``method = "barrowman"`` のときの、一般表の Mach 数の刻み。正（:ref:`sec-aero-table-format`）。
+   * - .. _cfg-aero-fin_body_carryover:
+
+       ``aero.fin_body_carryover``
+          文字列、``"none"``
+     - 部品積み上げ法で、フィンの揚力のうち胴体が受ける分を加えるかどうか。``"none"`` は加えない（既定の係数表のまま）。``"slender"`` は、亜音速（:math:`M\le0.9`）で細長体理論の干渉係数を使い、胴体が受ける分を揚力線の位置に加える。遷音速の補間を通って、:math:`M\ge1.5` では既定と同じになる。``method = "barrowman"`` のときだけ効き、``"panel"``、``"cfd"``、``"table"`` では無視する。圧力中心が後ろへ動き、静安定余裕の安全側の偏りがなくなる（:ref:`sec-fin-carryover`）。
 
 .. raw:: latex
 

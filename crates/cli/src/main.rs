@@ -1234,7 +1234,20 @@ fn aero_options(cfg: &Config) -> Result<AeroOptions> {
         fin_te_square: cfg.rocket.fin_te == "square",
         extra_cd: cfg.rocket.extra_cd,
         nozzle_exit_area: std::f64::consts::PI * (cfg.motor.nozzle_exit_diameter / 2.0).powi(2),
+        fin_body_carryover: fin_body_carryover(cfg),
     })
+}
+
+/// The fin-to-body carry-over in effect: `aero.fin_body_carryover` with the component build-up method, "none" with
+/// the others. The panel method and CFD solve the interference themselves, and the parts they take from the component
+/// build-up model (the large-angle continuation, the damping distribution, the roll and lag terms, which an external
+/// table takes as well) stay those of the default model, so the key does not change their tables.
+fn fin_body_carryover(cfg: &Config) -> aero::FinBodyCarryover {
+    if cfg.aero.method == config::AeroMethod::Barrowman {
+        cfg.aero.fin_body_carryover
+    } else {
+        aero::FinBodyCarryover::None
+    }
 }
 
 /// Version of the aerodynamic model and of the table layout. Bump it whenever a change of the code
@@ -1248,6 +1261,10 @@ fn aero_inputs(cfg: &Config) -> Result<serde_json::Value> {
     if let Some(o) = v.as_object_mut() {
         o.remove("table");
         o.remove("calibration");
+        // Without effect on the tables of the other methods (see `fin_body_carryover`): their cache keys do not move with it.
+        if cfg.aero.method != config::AeroMethod::Barrowman {
+            o.remove("fin_body_carryover");
+        }
         if cfg.aero.method != config::AeroMethod::Panel {
             o.remove("panel");
         }
@@ -1643,6 +1660,7 @@ fn aero_table_inner(cfg: &Config, force: bool, sub: Sub) -> Result<AeroTable> {
     pb.finish_and_clear();
     let mut table = table;
     aero_quality::stamp(&mut table, "barrowman");
+    aero_quality::stamp_fin_body_carryover(&mut table, fin_body_carryover(cfg));
     table.save(&path)?;
     remove_stale_cfd_drag(cfg);
 
@@ -3793,6 +3811,79 @@ mod tests {
         assert_ne!(base, plain);
         // The aero settings of the Barrowman method still matter.
         assert_ne!(base, source_hash(&load_sample(&text.replace("mach_step = 0.02", "mach_step = 0.04"))).unwrap());
+    }
+
+    /// `examples/sample.toml` with `aero.fin_body_carryover = value` and `aero.method = method`.
+    fn carryover_sample(method: &str, value: Option<&str>) -> Config {
+        let mut text = include_str!("../../../examples/sample.toml").replace("method = \"barrowman\" ", &format!("method = \"{method}\" "));
+        if let Some(v) = value {
+            text = text.replace("mach_min = 0.0\n", &format!("mach_min = 0.0\nfin_body_carryover = \"{v}\"\n"));
+            assert!(text.contains("\nfin_body_carryover = "));
+        }
+        if method == "cfd" {
+            text.push_str("\n[aero.cfd]\nmodel = \"euler\"\nmachs = [0.5, 2.0]\nalphas_deg = [0, 4]\n");
+        }
+        load_sample(&text)
+    }
+
+    #[test]
+    fn fin_body_carryover_changes_the_cache_key_of_a_component_build_up_table_only() {
+        let base = carryover_sample("barrowman", None);
+        let (none, slender) = (carryover_sample("barrowman", Some("none")), carryover_sample("barrowman", Some("slender")));
+        assert_eq!(slender.aero.fin_body_carryover, aero::FinBodyCarryover::Slender);
+        // Unset and "none" are the same table and the same run; "slender" is another table and another run.
+        assert_eq!(source_hash(&base).unwrap(), source_hash(&none).unwrap());
+        assert_eq!(run_hash(&base, RunKind::Flight), run_hash(&none, RunKind::Flight));
+        assert_ne!(source_hash(&base).unwrap(), source_hash(&slender).unwrap());
+        assert_ne!(run_hash(&base, RunKind::Flight), run_hash(&slender, RunKind::Flight));
+        assert_eq!(aero_options(&base).unwrap().fin_body_carryover, aero::FinBodyCarryover::None);
+        assert_eq!(aero_options(&slender).unwrap().fin_body_carryover, aero::FinBodyCarryover::Slender);
+        // The panel method and CFD solve the interference themselves: the key reaches neither their component model (the
+        // large-angle continuation, the damping, roll and lag terms) nor their cache key.
+        for method in ["panel", "cfd"] {
+            let (off, on) = (carryover_sample(method, None), carryover_sample(method, Some("slender")));
+            assert_eq!(on.aero.fin_body_carryover, aero::FinBodyCarryover::Slender);
+            assert_eq!(aero_options(&on).unwrap().fin_body_carryover, aero::FinBodyCarryover::None, "{method}");
+            assert_eq!(source_hash(&off).unwrap(), source_hash(&on).unwrap(), "{method}");
+        }
+    }
+
+    /// The Python prototype of the option (the component build-up model re-implemented from the extracted geometry of
+    /// `examples/sample.toml`, with the slender-body factors and the lifting-line position added) gave these values. The
+    /// prototype reproduces the default table to 1e-14, so the agreement here is that of two implementations of the
+    /// same formulas.
+    #[test]
+    fn fin_body_carryover_reproduces_the_prototype_values_of_the_sample_rocket() {
+        let cfg = carryover_sample("barrowman", Some("slender"));
+        let model = AeroModel::new(geometry(&cfg).unwrap(), aero_options(&cfg).unwrap());
+        let default = AeroModel::new(geometry(&cfg).unwrap(), AeroOptions::default());
+        // (Mach, CN / alpha and xcp [m] at alpha = 1e-4 rad, CN and xcp at 4 deg, CN and xcp at 10 deg).
+        let prototype = [
+            (0.3, (14.9219658954, 1.2075371421), (1.1366452755, 1.1735818481), (3.1886977340, 1.1338871522)),
+            (0.8, (15.6510074352, 1.2171242055), (1.1875419765, 1.1838581023), (3.3159394865, 1.1446109699)),
+        ];
+        for (mach, small, four, ten) in prototype {
+            let (cn, x) = model.normal(mach, 1e-4);
+            assert!((cn / 1e-4 - small.0).abs() < 1e-7 && (x - small.1).abs() < 1e-8, "M={mach}: {} at {x}", cn / 1e-4);
+            for (deg, expect) in [(4.0f64, four), (10.0, ten)] {
+                let (cn, x) = model.normal(mach, deg.to_radians());
+                assert!((cn - expect.0).abs() < 1e-8 && (x - expect.1).abs() < 1e-8, "M={mach}, {deg} deg: {cn} at {x}");
+            }
+        }
+        // The default model of the same geometry: 11.69 at 1.1629 m (Mach 0.3) and 12.24 at 1.1748 m (Mach 0.8).
+        for (mach, cna, xcp) in [(0.3, 11.6922, 1.1629), (0.8, 12.2390, 1.1748)] {
+            let (cn, x) = default.normal(mach, 1e-4);
+            assert!((cn / 1e-4 - cna).abs() < 1e-3 && (x - xcp).abs() < 1e-4, "M={mach}: default {} at {x}", cn / 1e-4);
+        }
+        // The table carries the option in its provenance; a default table has no such record.
+        let mut table = AeroTable::build(&model, "h".into(), cfg.aero.extrapolation);
+        aero_quality::stamp(&mut table, "barrowman");
+        let plain = serde_json::to_value(table.meta.provenance.as_ref().unwrap()).unwrap();
+        assert!(plain.get("fin_body_carryover").is_none(), "{plain}");
+        aero_quality::stamp_fin_body_carryover(&mut table, aero::FinBodyCarryover::None);
+        assert_eq!(serde_json::to_value(table.meta.provenance.as_ref().unwrap()).unwrap(), plain);
+        aero_quality::stamp_fin_body_carryover(&mut table, aero::FinBodyCarryover::Slender);
+        assert_eq!(serde_json::to_value(table.meta.provenance.as_ref().unwrap()).unwrap()["fin_body_carryover"], "slender");
     }
 
     #[test]

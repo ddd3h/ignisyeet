@@ -1072,6 +1072,7 @@ Mach 数の刻みは、作り方で異なる。部品積み上げ法は ``aero.g
    * - ``provenance``
      - 任意
      - 表の出所。手法 ``method``、``ignisyeet_version``、``ignisyeet_commit``、表の識別子 ``config_hash``\ （``source_hash`` と同じ値）、CFD の表では ``cfd`` を持つ。
+       部品積み上げ法の表を ``aero.fin_body_carryover = "slender"`` で作ったときは ``fin_body_carryover`` にその値を持つ（既定の ``"none"`` では書かない）。
        ``cfd`` は、解法 ``solver`` とそのバージョン ``solver_version``、流れのモデル ``model``、乱流モデル ``turbulence_model``、対流フラックス ``scheme``、2 次精度の制限関数 ``limiter``\ （``scheme`` が ``"jst"`` のときは制限関数がないので書かない）、無次元の定式化で解いたかどうか ``nondimensional``\ （無次元は ``true``、SI 単位は ``false``）、壁面 ``surface``、
        メッシュ ``mesh``\ （``size_factor`` ``wall_size`` ``cells`` ``nodes``。RANS は Mach 数ごとにメッシュが違うので、``cells`` と ``nodes`` は最大の Mach 数のもので、全 Mach 数のメッシュを ``per_mach`` に ``mach``、``mesh_hash``、``cells``、``nodes`` の並びで持ち、設定が求めたときは翼端の縁の細分化 ``tip_refinement`` と近い後流の箱 ``wake_refinement``\ （``status``、``reason``、``cap``、``h_ref``）も持つ）、ケース数 ``cases``\ （全数 ``total``、結果のないケース ``failed``、収束の状態ごとの件数）を持つ。
        RANS の表は、底面抗力の出どころとラベル、CFD の底面の力の相互比較 ``base`` も持つ（``cfd_report.json`` の ``base_crosscheck`` と同じ内容。:ref:`sec-cfd-base-check`）。

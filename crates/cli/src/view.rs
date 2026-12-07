@@ -211,6 +211,9 @@ pub fn config_panel(cfg: &Config, config_path: &std::path::Path, sub: Sub, motor
                 if a.table_kind == aero::table::TableKind::General {
                     p.row("table", format!("{}{s}α ±180, β ±90 deg{s}Mach step {}", style("general").bold(), val(a.general_mach_step, "")));
                 }
+                if a.method == AeroMethod::Barrowman && !a.fin_body_carryover.is_none() {
+                    p.row("carry-over", format!("fin lift onto the body: {} {}", style(name(&a.fin_body_carryover)).bold(), dim("(subsonic)")));
+                }
             }
         }
         if a.method == AeroMethod::Cfd {
@@ -748,6 +751,22 @@ mod tests {
         assert!(text.contains("n/a (needs at least 2 landed samples)"), "{text}");
         assert!(!text.contains("NaN") && !text.contains("nan"), "{text}");
         assert!(text.contains("P99.9") && text.contains(P999_NA_SHORT), "{text}");
+    }
+
+    #[test]
+    fn config_panel_shows_the_fin_to_body_carry_over_only_when_it_acts() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let sample = include_str!("../../../examples/sample.toml");
+        let panel = |text: &str| {
+            let cfg = Config::from_value(toml::from_str(text).unwrap(), Some(&dir)).unwrap();
+            console::strip_ansi_codes(&ui().render_panel(&config_panel(&cfg, &dir.join("sample.toml"), Sub::Aero, None)).join("\n")).to_string()
+        };
+        let with = sample.replace("mach_min = 0.0\n", "mach_min = 0.0\nfin_body_carryover = \"slender\"\n");
+        assert!(!panel(sample).contains("carry-over"));
+        let plain = panel(&with);
+        assert!(plain.lines().any(|l| l.contains("carry-over") && l.contains("fin lift onto the body: slender")), "{plain}");
+        // Without effect on a panel table: not shown.
+        assert!(!panel(&with.replace("method = \"barrowman\"", "method = \"panel\"")).contains("carry-over"));
     }
 
     #[test]

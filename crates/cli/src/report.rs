@@ -793,6 +793,9 @@ fn provenance_rows(a: &Value) -> Vec<(&'static str, String)> {
     let version = get_str(p, "ignisyeet_version").unwrap_or("?");
     let commit = get_str(p, "ignisyeet_commit").map_or(String::new(), |c| format!(", commit {c}"));
     rows.push(("Made by", t(format!("{} method, IgnisYeet {version}{commit}", get_str(p, "method").unwrap_or("?")))));
+    if let Some(c) = get_str(p, "fin_body_carryover") {
+        rows.push(("Fin-to-body carry-over", t(format!("{c} (aero.fin_body_carryover)"))));
+    }
     if let Some(c) = p.get("cfd").filter(|c| c.is_object()) {
         let (name, version) = (get_str(c, "solver").unwrap_or("SU2"), get_str(c, "solver_version").unwrap_or(""));
         let solver = if version.contains(name) { version.to_string() } else { format!("{name} {version}") };
@@ -2211,6 +2214,12 @@ mod tests {
         assert!(!r.html.contains("Aerodynamics of doubtful quality"));
         // An Euler table has no base record, no near-wake row and no fin-tip row.
         assert!(!r.html.contains("Base drag") && !r.html.contains("CFD near-wake refinement") && !r.html.contains("CFD fin-tip edge refinement"));
+        // The fin-to-body carry-over has a row only when the provenance records it (a component build-up table built with it).
+        assert!(!r.html.contains("Fin-to-body carry-over"));
+        std::fs::write(d.join("aero_table.json"), cfd_sidecar().replacen("\"config_hash\":", "\"fin_body_carryover\":\"slender\",\"config_hash\":", 1))
+            .unwrap();
+        let r = build(&sample_cfg(), &ctx(&d, Path::new("sample.toml"))).unwrap();
+        assert!(r.html.contains("Fin-to-body carry-over") && r.html.contains("slender (aero.fin_body_carryover)"));
     }
 
     #[test]

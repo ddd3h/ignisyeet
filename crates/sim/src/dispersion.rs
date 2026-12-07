@@ -829,7 +829,16 @@ mod tests {
             mass: MassProperties::axisymmetric(10.0, 0.5, 0.01, 1.0),
             motor,
             motor_aft_x: 1.0,
-            launch: Launch { latitude: 35.0, longitude: 139.0, altitude: 0.0, rail_length: 3.0, elevation_deg: 90.0, azimuth_deg: 0.0, roll_deg: 0.0 },
+            launch: Launch {
+                latitude: 35.0,
+                longitude: 139.0,
+                altitude: 0.0,
+                rail_length: 3.0,
+                elevation_deg: 90.0,
+                azimuth_deg: 0.0,
+                roll_deg: 0.0,
+                rail_buttons: None,
+            },
             recovery: Recovery { enabled: true, cd_s: 1.0, delay: 1.0, main_cd_s: None, main_altitude: None },
             wind: Wind::from_config(&WindConfig { model: WindModel::Constant, speed: 5.0, direction_deg: 270.0, ..Default::default() }).unwrap(),
             atmosphere: AtmosphereModel::default(),
@@ -1159,7 +1168,16 @@ mod tests {
     #[test]
     fn old_seeds_reproduce_the_old_draws_and_new_sigmas_do_not_move_them() {
         let base = MonteCarloConfig { samples: 4, seed: 11, ..Default::default() };
-        let launch = Launch { latitude: 35.0, longitude: 139.0, altitude: 0.0, rail_length: 3.0, elevation_deg: 85.0, azimuth_deg: 270.0, roll_deg: 0.0 };
+        let launch = Launch {
+            latitude: 35.0,
+            longitude: 139.0,
+            altitude: 0.0,
+            rail_length: 3.0,
+            elevation_deg: 85.0,
+            azimuth_deg: 270.0,
+            roll_deg: 0.0,
+            rail_buttons: None,
+        };
         let all = MonteCarloConfig {
             thrust_misalignment_deg: 0.3,
             thrust_offset: 0.002,
@@ -1285,6 +1303,7 @@ mod tests {
             main_deploy_q: None,
             wind_scale: None,
             roll_resonance: None,
+            tip_off: None,
         }
     }
 
@@ -1408,7 +1427,7 @@ azimuth_deg = 0.0"#;
     }
 
     fn site(el: f64, az: f64, roll: f64) -> Launch {
-        Launch { latitude: 35.0, longitude: 139.0, altitude: 0.0, rail_length: 3.0, elevation_deg: el, azimuth_deg: az, roll_deg: roll }
+        Launch { latitude: 35.0, longitude: 139.0, altitude: 0.0, rail_length: 3.0, elevation_deg: el, azimuth_deg: az, roll_deg: roll, rail_buttons: None }
     }
 
     /// Rail elevation and azimuth after `tilt_launch`.
@@ -1813,7 +1832,16 @@ azimuth_deg = 0.0"#;
     /// normals of a sample keep their order and values, and a scalar run flies the same samples (to 1e-10 relative).
     #[test]
     fn scalar_mode_keeps_the_draws_and_landings_before_the_table_mode() {
-        let launch = Launch { latitude: 35.0, longitude: 139.0, altitude: 0.0, rail_length: 3.0, elevation_deg: 85.0, azimuth_deg: 270.0, roll_deg: 0.0 };
+        let launch = Launch {
+            latitude: 35.0,
+            longitude: 139.0,
+            altitude: 0.0,
+            rail_length: 3.0,
+            elevation_deg: 85.0,
+            azimuth_deg: 270.0,
+            roll_deg: 0.0,
+            rail_buttons: None,
+        };
         let cfg = MonteCarloConfig {
             samples: 3,
             seed: 21,
@@ -1937,7 +1965,7 @@ azimuth_deg = 0.0"#;
     // ----- aero_uncertainty = "table" ------------------------------------------------------------------------------
 
     fn rail_launch() -> Launch {
-        Launch { latitude: 35.0, longitude: 139.0, altitude: 0.0, rail_length: 3.0, elevation_deg: 85.0, azimuth_deg: 270.0, roll_deg: 0.0 }
+        Launch { latitude: 35.0, longitude: 139.0, altitude: 0.0, rail_length: 3.0, elevation_deg: 85.0, azimuth_deg: 270.0, roll_deg: 0.0, rail_buttons: None }
     }
 
     fn unc_table(rows: &[(f64, f64, f64, f64)]) -> aero::uncertainty::AeroUncertainty {

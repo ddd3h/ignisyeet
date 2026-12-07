@@ -605,6 +605,7 @@ fn summary_from_json(v: &serde_json::Value) -> Result<Summary, String> {
         main_deploy_q: v.get("main_deploy_q").and_then(|x| x.as_f64()),
         wind_scale: v.get("wind_scale").and_then(|x| x.as_f64()),
         roll_resonance: v.get("roll_resonance").and_then(|x| serde_json::from_value(x.clone()).ok()),
+        tip_off: v.get("tip_off").and_then(|x| serde_json::from_value(x.clone()).ok()),
     };
     if !(s.landing_lat.is_finite() && s.landing_lon.is_finite()) {
         return Err("no landing position".into());
@@ -655,6 +656,7 @@ fn summary_from_row(t: &Csv, r: &[String]) -> Result<Summary, String> {
         main_deploy_q: None,
         wind_scale: None,
         roll_resonance: None,
+        tip_off: None,
     })
 }
 
@@ -810,7 +812,16 @@ mod tests {
     }
 
     fn site() -> Launch {
-        Launch { latitude: 34.7347, longitude: 139.4204, altitude: 20.0, rail_length: 5.0, elevation_deg: 85.0, azimuth_deg: 270.0, roll_deg: 0.0 }
+        Launch {
+            latitude: 34.7347,
+            longitude: 139.4204,
+            altitude: 20.0,
+            rail_length: 5.0,
+            elevation_deg: 85.0,
+            azimuth_deg: 270.0,
+            roll_deg: 0.0,
+            rail_buttons: None,
+        }
     }
 
     fn sample(t: f64, phase: Phase, thrust: f64, alt: f64) -> Sample {
@@ -889,6 +900,7 @@ mod tests {
             main_deploy_q: None,
             wind_scale: None,
             roll_resonance: None,
+            tip_off: None,
         }
     }
 

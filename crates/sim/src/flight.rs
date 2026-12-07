@@ -123,6 +123,12 @@ pub struct Launch {
     /// Roll of the body about the rail axis \[deg\]; 0 puts +y_b horizontal.
     #[serde(default)]
     pub roll_deg: f64,
+    /// Stations of the forward and the aft rail button (launch lug) \[m aft of the nose tip\]. With them the rocket
+    /// leaves the rail in two stages (tip-off): it is guided until the forward button leaves the rail end, then turns
+    /// about the aft button until that one has travelled `rail_length`. None: the rocket is guided, with a fixed
+    /// attitude, until it has travelled `rail_length`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rail_buttons: Option<[f64; 2]>,
 }
 
 impl Launch {
@@ -519,6 +525,10 @@ pub struct Summary {
     /// was present; None when it did not happen (or there is no trim forcing). See [`RollResonance`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roll_resonance: Option<RollResonance>,
+    /// Tip-off (`launch.rail_buttons`): how the rocket left the rail in two stages. None without rail buttons and
+    /// when the flight ended before the rail exit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip_off: Option<TipOff>,
 }
 
 /// Crossing of the roll rate `|p|` and the resonance roll rate `p_r = omega_n / sqrt(1 - Ixx / I)`,
@@ -540,6 +550,22 @@ pub struct RollResonance {
     pub frequency: f64,
     /// Number of crossings during the ascent.
     pub crossings: u32,
+}
+
+/// Tip-off of a flight with `launch.rail_buttons`: from the instant the forward button leaves the rail the rocket turns
+/// about the aft button, which the rail still holds, until the aft button leaves too (the rail exit of the summary).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TipOff {
+    /// Time the forward rail button left the rail \[s\].
+    pub forward_exit_time: f64,
+    /// Speed at that instant \[m/s\].
+    pub forward_exit_speed: f64,
+    /// Pitch and yaw angular rate at the rail exit \[deg/s\] (the magnitude of the rate across the body axis).
+    pub rate_deg_s: f64,
+    /// Angle between the body axis and the rail at the rail exit \[deg\].
+    pub angle_deg: f64,
+    /// Largest reaction of the rail on the aft button during the turn \[N\].
+    pub max_reaction: f64,
 }
 
 impl Summary {
@@ -585,6 +611,7 @@ impl Summary {
             main_deploy_q: None,
             wind_scale: None,
             roll_resonance: None,
+            tip_off: None,
         }
     }
 
@@ -689,6 +716,8 @@ struct Aux {
     beta: f64,
     cl: f64,
     cy: f64,
+    /// Tip-off: reaction of the rail on the aft button \[N\] (0 outside that stage).
+    reaction: f64,
 }
 
 /// Per-run constants of the dynamics: integration frame and rail direction in that frame.
@@ -706,6 +735,9 @@ struct Ctx {
     gravity_off: bool,
     /// State of the research disturbances in the run.
     research: ResearchState,
+    /// Tip-off (`launch.rail_buttons`): the station of the aft rail button \[m aft of the nose tip\] while the rocket
+    /// turns about it at the rail end; None before and after that stage and without rail buttons.
+    pivot: std::cell::Cell<Option<f64>>,
 }
 
 /// Per-run state of the research disturbances: the start of the current step (it fixes which loads act in the step and
@@ -940,7 +972,22 @@ impl<'a> Simulation<'a> {
         let g = if cx.gravity_off { Vec3::ZERO } else { fr.gravity(s.pos, &loc, &self.earth) + fr.apparent_accel(s.pos, s.vel) };
         let zero = State::ZERO_DERIV;
         let s_ref = self.table.meta.ref_area;
-        let mut aux = Aux { thrust, mass, x_cg, x_cp: 0.0, airspeed: 0.0, mach: 0.0, alpha: 0.0, qdyn: 0.0, cn: 0.0, ca: 0.0, beta: 0.0, cl: 0.0, cy: 0.0 };
+        let mut aux = Aux {
+            thrust,
+            mass,
+            x_cg,
+            x_cp: 0.0,
+            airspeed: 0.0,
+            mach: 0.0,
+            alpha: 0.0,
+            qdyn: 0.0,
+            cn: 0.0,
+            ca: 0.0,
+            beta: 0.0,
+            cl: 0.0,
+            cy: 0.0,
+            reaction: 0.0,
+        };
 
         match phase {
             Phase::Rail => {
@@ -1131,7 +1178,7 @@ impl<'a> Simulation<'a> {
                     let c_rot = Vec3::new(0.0, -s.w.z * ub.x, s.w.y * ub.x);
                     f_body += c_rot * (-0.5 * atm.density * s_ref * l0 * fade);
                 }
-                if let Some(r) = self.research {
+                if let Some(r) = self.research.filter(|_| cx.pivot.get().is_none()) {
                     for l in &r.loads {
                         if let Some((f, m)) = self.research_load(l, cx, t, thrust, x_cg, ms.cg_lat, &rot) {
                             f_body += f;
@@ -1139,54 +1186,80 @@ impl<'a> Simulation<'a> {
                         }
                     }
                 }
-                let acc = rot.mul_vec(f_body) / mass + g;
-                if let Some((l0, l1, fade)) = lag.filter(|l| l.2 > 0.0) {
-                    // Lag (alpha-dot) and convective rotation moments of the apparent mass, known here
-                    // without an algebraic loop: no lag force is added, so `acc` does not depend on it.
-                    // du_b/dt = R^T (dv/dt - dW/dt) - w_t x u_b, with dW/dt = (dW/dh) dh/dt the change of
-                    // the wind along the trajectory (shear) and w_t = (0, q, r): the crossflow is
-                    // differentiated in axes that do not roll with the body, since the apparent mass of a
-                    // body of revolution does not change when it rolls (with p = 0 this is the body-axis
-                    // derivative). In slender-body theory (see `AeroModel::lag_sums`) the section force
-                    // -rho D/Dt[A w_c] has, besides the static and local-incidence parts of the table, the
-                    // acceleration term A du_perp/dt and the convective rotation term V A q, whose
-                    // lateral vector is -w_t x u_b (lateral part (0, -r V, q V)). Both act as a force
-                    // -(rho S / 2) L0 (...) at L1 / L0 aft of the nose, so the moment is
-                    // dM = -(rho S / 2)(x_cg L0 - L1)(e_x x a_perp), a = du_b/dt - w_t x u_b
-                    // = R^T (dv/dt - dW/dt) - 2 w_t x u_b. The force of the rotation term is applied
-                    // above; that of the lag term, -(rho S / 2) L0 du_perp/dt, is not (the acceleration
-                    // would depend on it: an algebraic loop). The reaction of the air the body carries does not depend on whether the
-                    // nose or the tail leads (as the static normal force and the damping), so it is not
-                    // reversed in tail-first flow.
-                    //
-                    // dW/dh is a central difference over +-1 cm; at a knot of a wind profile it is the
-                    // mean of the two slopes (the profile is only piecewise smooth).
-                    const DH: f64 = 0.01;
-                    let h = loc.height;
-                    let dwdh = (self.wind.at(h + DH) - self.wind.at(h - DH)) / (2.0 * DH);
-                    let w_dot = loc.to_frame(dwdh) * s.vel.dot(loc.up);
-                    let u_dot = rot.transpose_mul_vec(acc - w_dot) - Vec3::new(0.0, s.w.y, s.w.z).cross(ub) * 2.0;
-                    let k = -0.5 * atm.density * s_ref * (x_cg * l0 - l1) * fade;
-                    m_body += Vec3::new(0.0, -u_dot.z, u_dot.y) * k;
-                }
-                // `s.w` is the angular velocity relative to the frame; the Euler equations need the
-                // inertial one, w + R^T Omega (Omega = 0 in the flat frame). In body components
-                // dw_rel/dt = dw_inertial/dt + w_rel x (R^T Omega).
-                let om_b = rot.transpose_mul_vec(fr.omega());
-                let wi = s.w + om_b;
-                let dwi = if ms.diagonal {
-                    let (ixx, iyy) = (ms.inertia.0[0][0], ms.inertia.0[1][1]);
-                    let iw = Vec3::new(ixx * wi.x, iyy * wi.y, iyy * wi.z);
-                    let gyro = wi.cross(iw);
-                    Vec3::new((m_body.x - gyro.x) / ixx, (m_body.y - gyro.y) / iyy, (m_body.z - gyro.z) / iyy)
-                } else {
-                    // Full tensor: dw = I^-1 (M - w x I w).
-                    let gyro = wi.cross(ms.inertia.mul_vec(wi));
-                    // `check_inertia` rejects tensors that cannot be inverted; should one still
-                    // fail, the NaN stops the run as a divergence instead of a wrong answer.
-                    ms.inv.map_or(Vec3::new(f64::NAN, f64::NAN, f64::NAN), |inv| inv.mul_vec(m_body - gyro))
+                // Translational and angular acceleration under the body force `f_body` and the moment `m_body` about the CG.
+                let accel = |f_body: Vec3, m_body: Vec3| {
+                    let acc = rot.mul_vec(f_body) / mass + g;
+                    let mut m_body = m_body;
+                    if let Some((l0, l1, fade)) = lag.filter(|l| l.2 > 0.0) {
+                        // Lag (alpha-dot) and convective rotation moments of the apparent mass, known here
+                        // without an algebraic loop: no lag force is added, so `acc` does not depend on it.
+                        // du_b/dt = R^T (dv/dt - dW/dt) - w_t x u_b, with dW/dt = (dW/dh) dh/dt the change of
+                        // the wind along the trajectory (shear) and w_t = (0, q, r): the crossflow is
+                        // differentiated in axes that do not roll with the body, since the apparent mass of a
+                        // body of revolution does not change when it rolls (with p = 0 this is the body-axis
+                        // derivative). In slender-body theory (see `AeroModel::lag_sums`) the section force
+                        // -rho D/Dt[A w_c] has, besides the static and local-incidence parts of the table, the
+                        // acceleration term A du_perp/dt and the convective rotation term V A q, whose
+                        // lateral vector is -w_t x u_b (lateral part (0, -r V, q V)). Both act as a force
+                        // -(rho S / 2) L0 (...) at L1 / L0 aft of the nose, so the moment is
+                        // dM = -(rho S / 2)(x_cg L0 - L1)(e_x x a_perp), a = du_b/dt - w_t x u_b
+                        // = R^T (dv/dt - dW/dt) - 2 w_t x u_b. The force of the rotation term is applied
+                        // above; that of the lag term, -(rho S / 2) L0 du_perp/dt, is not (the acceleration
+                        // would depend on it: an algebraic loop). The reaction of the air the body carries does not depend on whether the
+                        // nose or the tail leads (as the static normal force and the damping), so it is not
+                        // reversed in tail-first flow.
+                        //
+                        // dW/dh is a central difference over +-1 cm; at a knot of a wind profile it is the
+                        // mean of the two slopes (the profile is only piecewise smooth).
+                        const DH: f64 = 0.01;
+                        let h = loc.height;
+                        let dwdh = (self.wind.at(h + DH) - self.wind.at(h - DH)) / (2.0 * DH);
+                        let w_dot = loc.to_frame(dwdh) * s.vel.dot(loc.up);
+                        let u_dot = rot.transpose_mul_vec(acc - w_dot) - Vec3::new(0.0, s.w.y, s.w.z).cross(ub) * 2.0;
+                        let k = -0.5 * atm.density * s_ref * (x_cg * l0 - l1) * fade;
+                        m_body += Vec3::new(0.0, -u_dot.z, u_dot.y) * k;
+                    }
+                    // `s.w` is the angular velocity relative to the frame; the Euler equations need the
+                    // inertial one, w + R^T Omega (Omega = 0 in the flat frame). In body components
+                    // dw_rel/dt = dw_inertial/dt + w_rel x (R^T Omega).
+                    let om_b = rot.transpose_mul_vec(fr.omega());
+                    let wi = s.w + om_b;
+                    let dwi = if ms.diagonal {
+                        let (ixx, iyy) = (ms.inertia.0[0][0], ms.inertia.0[1][1]);
+                        let iw = Vec3::new(ixx * wi.x, iyy * wi.y, iyy * wi.z);
+                        let gyro = wi.cross(iw);
+                        Vec3::new((m_body.x - gyro.x) / ixx, (m_body.y - gyro.y) / iyy, (m_body.z - gyro.z) / iyy)
+                    } else {
+                        // Full tensor: dw = I^-1 (M - w x I w).
+                        let gyro = wi.cross(ms.inertia.mul_vec(wi));
+                        // `check_inertia` rejects tensors that cannot be inverted; should one still
+                        // fail, the NaN stops the run as a divergence instead of a wrong answer.
+                        ms.inv.map_or(Vec3::new(f64::NAN, f64::NAN, f64::NAN), |inv| inv.mul_vec(m_body - gyro))
+                    };
+                    (acc, dwi + s.w.cross(om_b))
                 };
-                let mut dw = dwi + s.w.cross(om_b);
+                let (mut acc, mut dw) = accel(f_body, m_body);
+                if let Some(x_button) = cx.pivot.get() {
+                    // Tip-off: the rail still holds the aft button, so the acceleration of that point of the body has no
+                    // component across the rail. The rail's reaction N on the button (across the rail, no friction) follows
+                    // from that condition. The accelerations are affine in the applied force (the lag moment included), so two
+                    // unit reactions give the 2 x 2 system for the two components of N.
+                    let r = Vec3::new(x_cg - x_button, -ms.cg_lat[0], -ms.cg_lat[1]);
+                    let [e1, e2] = across(cx.rail);
+                    let point = |(a, d): (Vec3, Vec3)| a + rot.mul_vec(d.cross(r) + s.w.cross(s.w.cross(r)));
+                    let with = |n: Vec3| {
+                        let fb = rot.transpose_mul_vec(n);
+                        accel(f_body + fb, m_body + r.cross(fb))
+                    };
+                    let a0 = point((acc, dw));
+                    let (c1, c2) = (point(with(e1)) - a0, point(with(e2)) - a0);
+                    let (m11, m12, m21, m22) = (c1.dot(e1), c2.dot(e1), c1.dot(e2), c2.dot(e2));
+                    let det = m11 * m22 - m12 * m21;
+                    let (b1, b2) = (-a0.dot(e1), -a0.dot(e2));
+                    let n = e1 * ((b1 * m22 - b2 * m12) / det) + e2 * ((m11 * b2 - m21 * b1) / det);
+                    (acc, dw) = with(n);
+                    aux.reaction = n.norm();
+                }
                 if let Some(rt) = self.research.and_then(|r| r.roll.as_ref()) {
                     let rs = &cx.research;
                     if let Some(p) = rt.target(t, rs.step_t.get(), rt.window.bounds(rs.rail_exit.get(), self.motor.burn_time())) {
@@ -1209,6 +1282,14 @@ impl<'a> Simulation<'a> {
                 (State { pos: s.vel, vel: drag + g, ..zero }, aux)
             }
         }
+    }
+
+    /// Position along the rail, from the launch point, of the point of the body axis at the station `x_button`
+    /// \[m\] (the aft rail button of the tip-off) in the state `s` at time `t`.
+    fn button_travel(&self, cx: &Ctx, t: f64, s: &State, x_button: f64) -> f64 {
+        let ms = self.mass_at(t);
+        let r = Vec3::new(ms.x_cg - x_button, -ms.cg_lat[0], -ms.cg_lat[1]);
+        (s.pos - cx.frame.origin() + s.q.to_mat().mul_vec(r)).dot(cx.rail)
     }
 
     /// Force and moment about the CG (body axes) of the research load `l` at time `t` of the current step, with the
@@ -1369,9 +1450,23 @@ impl<'a> Simulation<'a> {
             segment: Default::default(),
             gravity_off: false,
             research: Default::default(),
+            pivot: Default::default(),
         };
         let mut s = State { pos: frame.origin(), vel: Vec3::ZERO, q: self.initial_attitude(&frame), w: Vec3::ZERO };
         cx.cd_s.set(self.recovery.cd_s);
+        // Tip-off: the rocket is guided over `guided` (to the exit of the forward button) and then turns about the aft
+        // button over `spacing`. Without rail buttons `guided` is the rail length (no arithmetic on it).
+        let buttons = self.launch.rail_buttons;
+        if let Some([fwd, aft]) = buttons {
+            if !(fwd.is_finite() && aft.is_finite() && fwd >= 0.0 && aft > fwd && aft - fwd < self.launch.rail_length) {
+                bail!("[IY-S082] launch.rail_buttons must be [forward, aft] stations with 0 <= forward < aft and aft - forward < launch.rail_length, found [{fwd}, {aft}]");
+            }
+        }
+        let spacing = buttons.map_or(0.0, |[fwd, aft]| aft - fwd);
+        let guided = if buttons.is_some() { self.launch.rail_length - spacing } else { self.launch.rail_length };
+        // The tip-off in progress, and the travel of the aft button along the rail at its start.
+        let mut tip: Option<TipOff> = None;
+        let mut button0 = 0.0;
         let main = if self.recovery.enabled { self.recovery.main() } else { None };
         let mut main_pending = false;
         let mut phase = Phase::Rail;
@@ -1418,6 +1513,7 @@ impl<'a> Simulation<'a> {
             main_deploy_q: None,
             wind_scale: (self.wind.model == crate::env::WindModel::Profile).then_some(self.wind.profile_scale),
             roll_resonance: None,
+            tip_off: None,
         };
         // Roll-resonance check: trim forcing fixed in the body, and (t, Mach, |p| - omega_n, |p|) of the previous ascent step.
         // Trim forcing fixed in the body: a lateral CG offset, a misaligned thrust line or a general table
@@ -1443,6 +1539,24 @@ impl<'a> Simulation<'a> {
         // Tallies of the research loads, then of the roll tracking.
         let mut tallies = vec![Tally::default(); self.research.map_or(0, |r| r.loads.len() + usize::from(r.roll.is_some()))];
 
+        // The rail exit at `(t, s)`: the summary, the research windows and the static margin of the exit state.
+        macro_rules! leave_rail {
+            () => {{
+                sum.rail_exit_time = t;
+                sum.rail_exit_speed = s.vel.norm();
+                if let Some(r) = self.research {
+                    cx.research.rail_exit.set(t);
+                    *cx.research.knots.borrow_mut() = r.knots(t, burn);
+                }
+                let (_, aux) = self.deriv(&cx, t, &s, phase);
+                sum.stability_at_rail_exit = margins.add(&self.margins(&aux), t, aux.mach);
+                if aux.airspeed > 10.0 {
+                    sum.min_stability_cal = sum.min_stability_cal.min(sum.stability_at_rail_exit);
+                }
+                rail_exit_tracked_at = Some(t);
+            }};
+        }
+
         loop {
             // Which research loads act, and on which table segment, is fixed by the step start; on a knot of their windows
             // and tables that may change, which invalidates the carried derivative.
@@ -1464,7 +1578,8 @@ impl<'a> Simulation<'a> {
             // Ballistic descent broadside to the flow: the step counts with the angle at its start.
             let broadside = descent == Descent::Ballistic && phase == Phase::Free && past_apogee && BROADSIDE_ALPHA.contains(&aux.alpha);
             if want_samples && t + 1e-9 >= next_out {
-                let smp = self.sample(&cx, t, &s, phase, &aux);
+                // The stage of the tip-off counts as on the rail in the samples: the aft button is still on it.
+                let smp = self.sample(&cx, t, &s, if cx.pivot.get().is_some() { Phase::Rail } else { phase }, &aux);
                 if let Some(o) = observer.as_mut() {
                     o(&smp);
                 }
@@ -1478,7 +1593,7 @@ impl<'a> Simulation<'a> {
             sum.max_mach = sum.max_mach.max(aux.mach);
             sum.max_dyn_pressure = sum.max_dyn_pressure.max(aux.qdyn);
             // The rail-exit state was tracked when the rail was left (the first free-flight step starts there).
-            if phase == Phase::Free && !past_apogee && aux.airspeed > 10.0 && rail_exit_tracked_at != Some(t) {
+            if phase == Phase::Free && cx.pivot.get().is_none() && !past_apogee && aux.airspeed > 10.0 && rail_exit_tracked_at != Some(t) {
                 let m = margins.add(&self.margins(&aux), t, aux.mach);
                 sum.min_stability_cal = sum.min_stability_cal.min(m);
                 if trim {
@@ -1500,7 +1615,10 @@ impl<'a> Simulation<'a> {
             if t >= max_time - 1e-9 {
                 break;
             }
-            if phase == Phase::Rail && t > burn && s.vel.dot(cx.rail) <= 0.0 {
+            if let Some(tp) = tip.as_mut().filter(|_| cx.pivot.get().is_some()) {
+                tp.max_reaction = tp.max_reaction.max(aux.reaction);
+            }
+            if (phase == Phase::Rail || cx.pivot.get().is_some()) && t > burn && s.vel.dot(cx.rail) <= 0.0 {
                 bail!("[IY-S080] rocket never left the launch rail (thrust too low?)");
             }
 
@@ -1514,7 +1632,7 @@ impl<'a> Simulation<'a> {
                 limit = limit.min(deploy_at);
             }
             // The free-flight steps also end on the knots of the research windows and tables.
-            let research_step = phase == Phase::Free && self.research.is_some();
+            let research_step = phase == Phase::Free && cx.pivot.get().is_none() && self.research.is_some();
             if research_step {
                 if let Some(tk) = Research::next_knot(&cx.research.knots.borrow(), t) {
                     limit = limit.min(tk);
@@ -1537,7 +1655,15 @@ impl<'a> Simulation<'a> {
                 if phase == Phase::Rail {
                     // Aim the step at the rail end (constant-acceleration estimate) so the exit
                     // time and speed are resolved to ~1e-6 s instead of the step size.
-                    let remaining = self.launch.rail_length - (s.pos - frame.origin()).dot(cx.rail);
+                    let remaining = guided - (s.pos - frame.origin()).dot(cx.rail);
+                    let (v, a) = (s.vel.dot(cx.rail), k1.vel.dot(cx.rail));
+                    if a > 0.0 && remaining > 0.0 {
+                        hmax = hmax.min((-v + (v * v + 2.0 * a * remaining).sqrt()) / a + 1e-6);
+                    }
+                }
+                if let Some(aft) = cx.pivot.get() {
+                    // The same aim at the end of the tip-off, where the aft button leaves the rail.
+                    let remaining = spacing - (self.button_travel(&cx, t0, &s, aft) - button0);
                     let (v, a) = (s.vel.dot(cx.rail), k1.vel.dot(cx.rail));
                     if a > 0.0 && remaining > 0.0 {
                         hmax = hmax.min((-v + (v * v + 2.0 * a * remaining).sqrt()) / a + 1e-6);
@@ -1583,7 +1709,7 @@ impl<'a> Simulation<'a> {
             loc = frame.local(s.pos);
 
             if phase == Phase::Rail {
-                let along = |p: Vec3| (p - frame.origin()).dot(cx.rail) - self.launch.rail_length;
+                let along = |p: Vec3| (p - frame.origin()).dot(cx.rail) - guided;
                 let (v0, v1) = (prev.vel.dot(cx.rail), s.vel.dot(cx.rail));
                 if v1 < 0.0 {
                     // The rocket is held where it stops (eq. rail: a = 0 for v <= 0 and a < 0), but a
@@ -1591,7 +1717,7 @@ impl<'a> Simulation<'a> {
                     // the zero of the step's linear velocity (the Hermite position there), at rest,
                     // never behind its position at the start of the step nor the rail base.
                     let fz = if v0 > 0.0 { v0 / (v0 - v1) } else { 0.0 };
-                    let travelled = |p: Vec3| along(p) + self.launch.rail_length;
+                    let travelled = |p: Vec3| along(p) + guided;
                     let stop = travelled(hermite_pos(&prev, &s, h, fz)).max(travelled(prev.pos)).max(0.0);
                     s = State { pos: frame.origin() + cx.rail * stop, vel: Vec3::ZERO, ..s };
                     loc = frame.local(s.pos);
@@ -1608,18 +1734,38 @@ impl<'a> Simulation<'a> {
                     t = t0 + fe * h;
                     loc = frame.local(s.pos);
                     phase = Phase::Free;
-                    sum.rail_exit_time = t;
-                    sum.rail_exit_speed = s.vel.norm();
-                    if let Some(r) = self.research {
-                        cx.research.rail_exit.set(t);
-                        *cx.research.knots.borrow_mut() = r.knots(t, burn);
+                    if let Some([_, aft]) = buttons {
+                        // The forward button leaves the rail: the rocket turns about the aft button from here on.
+                        cx.pivot.set(Some(aft));
+                        button0 = self.button_travel(&cx, t, &s, aft);
+                        tip = Some(TipOff { forward_exit_time: t, forward_exit_speed: s.vel.norm(), rate_deg_s: 0.0, angle_deg: 0.0, max_reaction: 0.0 });
+                    } else {
+                        leave_rail!();
                     }
-                    let (_, aux) = self.deriv(&cx, t, &s, phase);
-                    sum.stability_at_rail_exit = margins.add(&self.margins(&aux), t, aux.mach);
-                    if aux.airspeed > 10.0 {
-                        sum.min_stability_cal = sum.min_stability_cal.min(sum.stability_at_rail_exit);
+                } else {
+                    fsal = next_fsal;
+                }
+                continue;
+            }
+            if let Some(aft) = cx.pivot.get() {
+                // Tip-off: the rail exit is the instant the aft button has travelled the button spacing since the forward
+                // button left, found on the step's interpolant as the exit of the guided stage is.
+                let past = |f: f64| self.button_travel(&cx, t0 + f * h, &event_state(&prev, &s, h, f), aft) - button0 - spacing;
+                if past(1.0) >= 0.0 {
+                    let fe = bisect(past, -spacing);
+                    s = event_state(&prev, &s, h, fe);
+                    t = t0 + fe * h;
+                    loc = frame.local(s.pos);
+                    // The reaction at the exit itself, the last instant the rail holds the button.
+                    let reaction = self.deriv(&cx, t, &s, phase).1.reaction;
+                    cx.pivot.set(None);
+                    if let Some(tp) = tip.as_mut() {
+                        tp.max_reaction = tp.max_reaction.max(reaction);
+                        tp.rate_deg_s = s.w.y.hypot(s.w.z).to_degrees();
+                        tp.angle_deg = s.q.to_mat().col(0).dot(cx.rail).clamp(-1.0, 1.0).acos().to_degrees();
                     }
-                    rail_exit_tracked_at = Some(t);
+                    sum.tip_off = tip;
+                    leave_rail!();
                 } else {
                     fsal = next_fsal;
                 }
@@ -1869,6 +2015,22 @@ fn lag_fade(a: f64) -> f64 {
 const MAX_SPEED: f64 = 8000.0;
 const MAX_ALTITUDE: f64 = 1.0e6;
 
+/// Two unit vectors across the rail direction `d` (a unit vector), orthogonal to it and to each other.
+fn across(d: Vec3) -> [Vec3; 2] {
+    // The axis least aligned with the rail gives the better conditioned cross product.
+    let (ax, ay, az) = (d.x.abs(), d.y.abs(), d.z.abs());
+    let a = if ax <= ay && ax <= az {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else if ay <= az {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    };
+    let e1 = d.cross(a);
+    let e1 = e1 / e1.norm();
+    [e1, d.cross(e1)]
+}
+
 /// Cubic Hermite position at fraction `f` of the step `a -> b` of length `h` (positions and velocities at the ends).
 fn hermite_pos(a: &State, b: &State, h: f64, f: f64) -> Vec3 {
     let (f2, f3) = (f * f, f * f * f);
@@ -1945,7 +2107,7 @@ mod tests {
     use geom::{extract, ExtractOptions};
 
     fn launch(elev: f64) -> Launch {
-        Launch { latitude: 35.0, longitude: 139.0, altitude: 0.0, rail_length: 3.0, elevation_deg: elev, azimuth_deg: 0.0, roll_deg: 0.0 }
+        Launch { latitude: 35.0, longitude: 139.0, altitude: 0.0, rail_length: 3.0, elevation_deg: elev, azimuth_deg: 0.0, roll_deg: 0.0, rail_buttons: None }
     }
 
     fn wind(speed: f64) -> Wind {
@@ -2021,6 +2183,7 @@ mod tests {
             segment: std::cell::Cell::new(sim.motor.segment_after(10.0)),
             gravity_off: false,
             research: Default::default(),
+            pivot: Default::default(),
         };
         let q = sim.initial_attitude(&frame);
         let x_b = q.to_mat().col(0);
@@ -2760,6 +2923,7 @@ mod tests {
             segment: std::cell::Cell::new(sim.motor.segment_after(100.0)),
             gravity_off: false,
             research: Default::default(),
+            pivot: Default::default(),
         };
         let stepper = Stepper::new(i, at);
         let t0 = 100.0; // after burnout: no thrust, no propellant
@@ -2830,6 +2994,7 @@ mod tests {
             segment: std::cell::Cell::new(aligned.motor.segment_after(1.0)),
             gravity_off: false,
             research: Default::default(),
+            pivot: Default::default(),
         };
         let s = State { pos: cx.frame.origin(), vel: Vec3::ZERO, q: Quat::IDENTITY, w: Vec3::ZERO };
         let (a, _) = aligned.deriv(&cx, 1.0, &s, Phase::Free);
@@ -2879,6 +3044,7 @@ mod tests {
             segment: std::cell::Cell::new(sim.motor.segment_after(1.0)),
             gravity_off: false,
             research: Default::default(),
+            pivot: Default::default(),
         };
         let s = State { pos: cx.frame.origin(), vel: Vec3::ZERO, q: Quat::IDENTITY, w: Vec3::ZERO };
         let (b, _) = sim.deriv(&cx, 1.0, &s, Phase::Free);
@@ -3473,6 +3639,7 @@ mod tests {
             beta: 0.0,
             cl: 0.0,
             cy: 0.0,
+            reaction: 0.0,
         };
         let nominal = sim.margins(&aux);
         assert!((nominal.pitch - (0.6 - 0.4) / 0.1).abs() < 1e-9, "{nominal:?}");
@@ -3509,6 +3676,7 @@ mod tests {
             segment: std::cell::Cell::new(sim.motor.segment_after(10.0)),
             gravity_off: true,
             research: Default::default(),
+            pivot: Default::default(),
         };
         let q = sim.initial_attitude(&frame);
         let axes = q.to_mat();

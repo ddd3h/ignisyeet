@@ -3520,6 +3520,7 @@ mod tests {
             main_deploy_q: None,
             wind_scale: None,
             roll_resonance: None,
+            tip_off: None,
         }
     }
 

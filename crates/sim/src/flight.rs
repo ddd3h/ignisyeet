@@ -139,6 +139,16 @@ impl Launch {
         Vec3::new(ce * sa, ce * ca, se)
     }
 
+    /// Refuses rail buttons that are not two stations in order whose spacing fits the rail.
+    pub fn check_rail_buttons(&self) -> Result<()> {
+        if let Some([fwd, aft]) = self.rail_buttons {
+            if !(fwd.is_finite() && aft.is_finite() && fwd >= 0.0 && aft > fwd && aft - fwd < self.rail_length) {
+                bail!("[IY-S082] launch.rail_buttons must be [forward, aft] stations with 0 <= forward < aft and aft - forward < launch.rail_length, found [{fwd}, {aft}]");
+            }
+        }
+        Ok(())
+    }
+
     /// Body axes (x_b, y_b, z_b) on the rail in launch-site ENU.
     pub fn body_axes_enu(&self) -> [Vec3; 3] {
         self.body_axes(|v| v)
@@ -1457,11 +1467,7 @@ impl<'a> Simulation<'a> {
         // Tip-off: the rocket is guided over `guided` (to the exit of the forward button) and then turns about the aft
         // button over `spacing`. Without rail buttons `guided` is the rail length (no arithmetic on it).
         let buttons = self.launch.rail_buttons;
-        if let Some([fwd, aft]) = buttons {
-            if !(fwd.is_finite() && aft.is_finite() && fwd >= 0.0 && aft > fwd && aft - fwd < self.launch.rail_length) {
-                bail!("[IY-S082] launch.rail_buttons must be [forward, aft] stations with 0 <= forward < aft and aft - forward < launch.rail_length, found [{fwd}, {aft}]");
-            }
-        }
+        self.launch.check_rail_buttons()?;
         let spacing = buttons.map_or(0.0, |[fwd, aft]| aft - fwd);
         let guided = if buttons.is_some() { self.launch.rail_length - spacing } else { self.launch.rail_length };
         // The tip-off in progress, and the travel of the aft button along the rail at its start.

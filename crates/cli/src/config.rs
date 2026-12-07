@@ -668,6 +668,7 @@ impl Config {
         }
         finite("launch.azimuth_deg", l.azimuth_deg)?;
         finite("launch.roll_deg", l.roll_deg)?;
+        l.check_rail_buttons()?;
         non_negative("recovery.cd_s", self.recovery.cd_s)?;
         if self.recovery.enabled {
             positive("recovery.cd_s (recovery.enabled = true)", self.recovery.cd_s)?;

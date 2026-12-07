@@ -718,6 +718,10 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - ``roll_resonance``
      - ロール角速度がピッチの固有振動数を横切ったときだけ書く（トリムの強制がある飛翔で、頂点より前の自由飛行。:ref:`sec-roll-resonance`）。
        最初の交差の時刻 ``t`` [s]、Mach 数 ``mach``、そのときのロール角速度（＝固有振動数）\ ``frequency`` [rad/s]、上昇中の交差の回数 ``crossings`` を持つ。警告も出す（:ref:`IY-O510`）
+   * - ``unstable_angle``
+     - 上昇中に、係数表が静的に不安定になる迎角で飛んだときだけ書く。小迎角の静安定余裕が正でも、飛んだ迎角での圧力中心が重心より前にあると、空気力のモーメントは迎角を広げる。
+       最初の時刻 ``t`` [s]、そのときの迎角 ``alpha_deg`` [deg] と Mach 数 ``mach``、モータが燃えていたか ``powered``、そうした迎角で飛んだ時間 ``duration`` [s]、飛んだ迎角での静安定余裕の最小値 ``min_margin_cal`` [cal] とその迎角 ``min_margin_alpha_deg`` [deg] を持つ。
+       静安定余裕と同じステップ（頂点より前の自由飛行で、対気速度が 10 m/s を超えるもの。ランチャ離脱の状態を含む）で数える。警告も出す（:ref:`IY-O572`、:ref:`sec-lim-large-angle-ascent`）
    * - ``tip_off``
      - ``launch.rail_buttons`` を与えた飛翔だけに書く。前のレールボタンがレールを離れた時刻 ``forward_exit_time`` [s] とそのときの速さ ``forward_exit_speed`` [m/s]、ランチャ離脱時のピッチとヨーの角速度 ``rate_deg_s`` [deg/s]、機軸とレールのなす角 ``angle_deg`` [deg]、レールが後ろのボタンに及ぼした反力の最大値 ``max_reaction`` [N] を持つ（:ref:`sec-tip-off`）
    * - ``drogue_deploy_speed`` / ``drogue_deploy_q``
@@ -911,6 +915,8 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
      - 降下モードごとの、静的な安定を判定できないケースの数と、公称の飛翔が判定できないときの理由（判定できたときは ``null``）
    * - ``broadside_runs``
      - 横向きに落ちた（``broadside_time`` が 10 s を超えた）ケースの数。弾道落下だけを数え、``{"ballistic": 1}`` の形
+   * - ``unstable_angle_runs``
+     - 上昇中に、係数表が静的に不安定になる迎角で飛んだ（``summary.json`` の ``unstable_angle`` がある）ケースの数。降下モードごとに ``{"ballistic": 3}`` の形で、1 件もなければこの項目を書かない（:ref:`IY-O573`）
    * - ``wind_model``
      - 公称の風のモデル
    * - ``wind_speed`` / ``wind_direction_deg``
@@ -965,7 +971,7 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
      - 公称の飛翔の最小の静安定余裕 [cal] とその判定。``dispersion_meta.json`` と同じで、公称の飛翔が失敗したときは ``null``
    * - ``unstable`` / ``unstable_min_static_margin_cal``
      - 降下モードごとの、静的に不安定なサンプルの数と最小の静安定余裕。``dispersion_meta.json`` と同じで、失敗したサンプルは余裕を持たないので数に入らない
-   * - ``stability_unknown_runs`` / ``stability_unknown`` / ``broadside_runs``
+   * - ``stability_unknown_runs`` / ``stability_unknown`` / ``broadside_runs`` / ``unstable_angle_runs``
      - ``dispersion_meta.json`` と同じ
    * - ``wind_model`` / ``wind_speed`` / ``wind_direction_deg`` / ``wind_scale`` / ``wind_at_ref_height``
      - 公称の風。``dispersion_meta.json`` と同じで、モンテカルロの風速と風向の揺らぎはこの公称の風の周りに引く

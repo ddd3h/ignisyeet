@@ -539,6 +539,10 @@ pub struct Summary {
     /// when the flight ended before the rail exit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tip_off: Option<TipOff>,
+    /// The ascent passed angles of attack at which the table is statically unstable (the centre of pressure at the flown
+    /// angle ahead of the CG), see [`UnstableAngle`]. None when it did not happen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unstable_angle: Option<UnstableAngle>,
 }
 
 /// Crossing of the roll rate `|p|` and the resonance roll rate `p_r = omega_n / sqrt(1 - Ixx / I)`,
@@ -560,6 +564,26 @@ pub struct RollResonance {
     pub frequency: f64,
     /// Number of crossings during the ascent.
     pub crossings: u32,
+}
+
+/// Ascent at angles of attack where the table is statically unstable: the small-angle static margin of the summary is
+/// positive, but at the flown angle the centre of pressure lies ahead of the CG, so the static moment drives the angle
+/// further. From there on the flight is decided by the large-angle coefficients. Counted over the free flight before
+/// apogee at airspeeds above 10 m/s (the steps of `min_stability_cal`, the rail-exit state included), each step with the
+/// state at its start.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct UnstableAngle {
+    /// First instant \[s\], with the angle of attack \[deg\] and the Mach number there.
+    pub t: f64,
+    pub alpha_deg: f64,
+    pub mach: f64,
+    /// Whether the motor was burning at that instant.
+    pub powered: bool,
+    /// Time flown at such angles \[s\].
+    pub duration: f64,
+    /// Smallest static margin at the flown angle \[cal\] (negative) and the angle of attack there \[deg\].
+    pub min_margin_cal: f64,
+    pub min_margin_alpha_deg: f64,
 }
 
 /// Tip-off of a flight with `launch.rail_buttons`: from the instant the forward button leaves the rail the rocket turns
@@ -622,6 +646,7 @@ impl Summary {
             wind_scale: None,
             roll_resonance: None,
             tip_off: None,
+            unstable_angle: None,
         }
     }
 
@@ -1520,6 +1545,7 @@ impl<'a> Simulation<'a> {
             wind_scale: (self.wind.model == crate::env::WindModel::Profile).then_some(self.wind.profile_scale),
             roll_resonance: None,
             tip_off: None,
+            unstable_angle: None,
         };
         // Roll-resonance check: trim forcing fixed in the body, and (t, Mach, |p| - omega_n, |p|) of the previous ascent step.
         // Trim forcing fixed in the body: a lateral CG offset, a misaligned thrust line or a general table
@@ -1583,6 +1609,24 @@ impl<'a> Simulation<'a> {
             let (k1, aux) = fsal.take().unwrap_or_else(|| f(t, &s));
             // Ballistic descent broadside to the flow: the step counts with the angle at its start.
             let broadside = descent == Descent::Ballistic && phase == Phase::Free && past_apogee && BROADSIDE_ALPHA.contains(&aux.alpha);
+            // Ascent at an angle of attack where the table is statically unstable (the same steps as the static margins).
+            let flown_margin = (aux.x_cp - aux.x_cg) / self.table.meta.ref_diameter;
+            let unstable_angle = phase == Phase::Free && cx.pivot.get().is_none() && !past_apogee && aux.airspeed > 10.0 && flown_margin < 0.0;
+            if unstable_angle {
+                let alpha_deg = aux.alpha.to_degrees();
+                let u = sum.unstable_angle.get_or_insert(UnstableAngle {
+                    t,
+                    alpha_deg,
+                    mach: aux.mach,
+                    powered: aux.thrust > 0.0,
+                    duration: 0.0,
+                    min_margin_cal: flown_margin,
+                    min_margin_alpha_deg: alpha_deg,
+                });
+                if flown_margin < u.min_margin_cal {
+                    (u.min_margin_cal, u.min_margin_alpha_deg) = (flown_margin, alpha_deg);
+                }
+            }
             if want_samples && t + 1e-9 >= next_out {
                 // The stage of the tip-off counts as on the rail in the samples: the aft button is still on it.
                 let smp = self.sample(&cx, t, &s, if cx.pivot.get().is_some() { Phase::Rail } else { phase }, &aux);
@@ -1698,6 +1742,9 @@ impl<'a> Simulation<'a> {
             let h = t - t0;
             if broadside {
                 sum.broadside_time += h;
+            }
+            if let Some(u) = sum.unstable_angle.as_mut().filter(|_| unstable_angle) {
+                u.duration += h;
             }
             if !finite_state(&s) {
                 bail!("[IY-S081] integration diverged at t = {t:.4} s; reduce sim.dt or tighten rtol/atol, or check the aero table and mass properties");

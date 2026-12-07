@@ -606,6 +606,7 @@ fn summary_from_json(v: &serde_json::Value) -> Result<Summary, String> {
         wind_scale: v.get("wind_scale").and_then(|x| x.as_f64()),
         roll_resonance: v.get("roll_resonance").and_then(|x| serde_json::from_value(x.clone()).ok()),
         tip_off: v.get("tip_off").and_then(|x| serde_json::from_value(x.clone()).ok()),
+        unstable_angle: v.get("unstable_angle").and_then(|x| serde_json::from_value(x.clone()).ok()),
     };
     if !(s.landing_lat.is_finite() && s.landing_lon.is_finite()) {
         return Err("no landing position".into());
@@ -657,6 +658,7 @@ fn summary_from_row(t: &Csv, r: &[String]) -> Result<Summary, String> {
         wind_scale: None,
         roll_resonance: None,
         tip_off: None,
+        unstable_angle: None,
     })
 }
 
@@ -901,6 +903,7 @@ mod tests {
             wind_scale: None,
             roll_resonance: None,
             tip_off: None,
+            unstable_angle: None,
         }
     }
 

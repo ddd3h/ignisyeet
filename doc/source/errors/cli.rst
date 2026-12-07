@@ -2350,3 +2350,50 @@ IY-O571
 
 関連
     :ref:`sec-thrust-line-check`、:ref:`IY-O569`、:ref:`IY-O515`、:ref:`cfg-dispersion-monte_carlo-thrust_misalignment_deg`
+
+.. _IY-O572:
+
+IY-O572
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O572]: the ascent passed angles of attack where the coefficient table is statically unstable: first at t = <t> s (<alpha> deg, Mach <mach>[, motor burning]), <duration> s in all, static margin at the flown angle down to <margin> cal at <alpha> deg; the small-angle static margin does not describe this flight, which depends on the large-angle coefficients (not validated)
+
+意味
+    上昇中に、飛んだ迎角での圧力中心が重心より前にあった。小迎角の静安定余裕は正でも、その迎角では空気力のモーメントが迎角を広げる。
+
+主な原因
+    ランチャ離脱速度が小さく、横風による迎角が大きい。大迎角では胴体の横流れの力が増え、圧力中心が前へ動く。
+
+対処
+    この飛翔の頂点と着地点は、検証していない大迎角の係数で決まるので、予測として使わない。風の弱い条件で計算するか、離脱速度を上げる（レールを長くする、推力重量比を上げる）。
+    係数表の圧力中心が重心に一致する迎角を ``aero_table.csv`` で確かめ、打上げ条件の風による迎角（:ref:`IY-O516`）がそれより十分小さいことを見る。終了ステータスは変えない。
+
+関連
+    :ref:`sec-lim-large-angle-ascent`、:ref:`IY-O516`、:ref:`IY-O515`
+
+.. _IY-O573:
+
+IY-O573
+-------
+
+重大度: ワーニング
+
+メッセージ::
+
+    warning[IY-O573]: <value> of <value> <what> (<descent>) passed angles of attack on the ascent where the coefficient table is statically unstable: these flights depend on the large-angle coefficients, which are not validated
+
+意味
+    落下分散のケースまたはサンプルのうち、上昇中に係数表が静的に不安定になる迎角で飛んだものがある（:ref:`IY-O572` と同じ判定）。
+
+主な原因
+    風の強いケースや、離脱直後の乱れが大きいサンプルで、迎角が大きくなった。
+
+対処
+    これらの飛翔は統計に残る。その着地点は検証していない大迎角の係数で決まるので、数が多いときは、着地点の広がりを保安域にそのまま使わない。数は ``unstable_angle_runs`` にある。終了ステータスは変えない。
+
+関連
+    :ref:`sec-lim-large-angle-ascent`、:ref:`IY-O572`

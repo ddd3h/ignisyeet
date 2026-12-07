@@ -1304,6 +1304,7 @@ mod tests {
             wind_scale: None,
             roll_resonance: None,
             tip_off: None,
+            unstable_angle: None,
         }
     }
 

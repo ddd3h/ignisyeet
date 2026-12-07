@@ -131,3 +131,60 @@ fn rail_buttons_that_do_not_fit_the_rail_are_refused() {
         assert!(e.contains("[IY-S082]"), "{buttons:?}: {e}");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Ascent at angles of attack where the table is statically unstable (`Summary::unstable_angle`).
+
+/// Table whose centre of pressure is aft of the CG (0.5 m) below 10 deg and ahead of it above 20 deg.
+fn table_unstable_at_large_angles() -> AeroTable {
+    let meta = TableMeta {
+        ref_area: S,
+        ref_diameter: D,
+        length: 2.0,
+        machs: vec![0.0, 5.0],
+        alphas_deg: vec![0.0, 10.0, 20.0, 90.0],
+        extrapolation: Extrapolation::Clamp,
+        ..Default::default()
+    };
+    AeroTable::from_fn(meta, |_, a| AeroCoeffs {
+        cn: 10.0 * a.to_radians(),
+        cna: 10.0,
+        xcp: if a <= 10.0 { 1.0 } else { 0.2 },
+        damp: [10.0, 10.0, 11.0],
+        ..Default::default()
+    })
+}
+
+fn crosswind_flight(wind: f64) -> Summary {
+    let table = table_unstable_at_large_angles();
+    let motor = constant_thrust(400.0);
+    let b = Body { mass: 10.0, x_cg: 0.5, ..inert_body() };
+    let mut sim = base_sim(
+        &table,
+        &motor,
+        &b,
+        Wind::from_config(&WindConfig { speed: wind, direction_deg: 90.0, ..Default::default() }).unwrap(),
+        AtmosphereModel::default(),
+    );
+    sim.launch.elevation_deg = 85.0;
+    sim.settings = Settings { max_time: 3.0, ..Default::default() };
+    sim.run(Descent::Ballistic, false).unwrap().summary
+}
+
+#[test]
+fn an_ascent_at_angles_where_the_table_is_unstable_is_recorded() {
+    // Rail exit at about 13 m/s: a 12 m/s crosswind puts the rocket above 40 deg, where the centre of pressure of this
+    // table is ahead of the CG, although the small-angle margin is positive.
+    let s = crosswind_flight(12.0);
+    let u = s.unstable_angle.expect("the flight starts at an unstable angle of attack");
+    assert!(s.stability_at_rail_exit > 0.0, "{}", s.stability_at_rail_exit);
+    assert!((u.t - s.rail_exit_time).abs() < 1e-12, "{} {}", u.t, s.rail_exit_time);
+    assert!(u.alpha_deg > 20.0 && u.powered && u.duration > 0.0, "{u:?}");
+    assert!((u.min_margin_cal - (0.2 - 0.5) / D).abs() < 1e-9, "{u:?}");
+    assert!(u.min_margin_alpha_deg > 20.0);
+}
+
+#[test]
+fn a_flight_at_small_angles_has_no_unstable_angle_record() {
+    assert!(crosswind_flight(0.5).unstable_angle.is_none());
+}

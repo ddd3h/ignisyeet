@@ -121,6 +121,7 @@ Mach 2、くさび角 10° の斜め衝撃波の角度が 39.3°、圧力係数�
 飛翔の計算は、真空中の鉛直飛翔の頂点高度を、推力と質量から手計算した式と比べる（``crates/sim/src/flight.rs``\ 、``vacuum_vertical_flight_matches_analytic``）。
 自転する地球の飛翔では、Coriolis 力による西向きのずれを一次近似の積分と比べる（``ecef_coriolis_drifts_west``）。
 空力の非定常項は、自由振動の固有振動数と対数減衰率を線形理論と、スピンする機体の速いモードと遅いモードの周波数と減衰を Murphy の理論と比べる（``crates/sim/src/flight_dyn_tests.rs``）。
+レール終端での回転（チップオフ）は、空気力のない機体が後ろのレールボタンを支点に回るときの角速度、角度、反力の閉じた解（:eq:`eq-tip-off-gravity`）と、射角とボタンの位置を変えた 3 通りで相対差 :math:`10^{-4}` 以内で比べる（``crates/sim/src/flight_tipoff_tests.rs``\ 、``the_tip_off_rate_is_that_of_a_body_turning_about_the_aft_button_under_gravity``）。
 
 別のモデルや実装との一致を見るテストも多い。たとえば、パネル法と部品積み上げ法（``sample_rocket_vs_barrowman``、``supersonic_comparison_with_barrowman``）、``rk45`` と細かい刻みの ``rk4``\ （``rk45_matches_rk4``）、
 軸対称の係数表と、それを一般の係数表に展開した表の飛翔（``general_table_flight_matches_axisymmetric_table``）がある。

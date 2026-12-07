@@ -74,11 +74,11 @@
    \ddot\theta = \frac{l\,(m g\cos E + T\theta)}{I + m l^2},\qquad l = x_a - x_{\mathrm{cg}}
 
 に従う（:math:`E` は射角、:math:`I` は重心まわりの横の慣性モーメント）。回転が進むと推力がレールから外れて回転を強めるので、角速度は時間の 1 次より速く増える。
-:math:`\theta(0)=\dot\theta(0)=0` の解は :math:`\dot\theta=(\omega_0/k)\sinh kt`\ （:math:`\omega_0=mgl\cos E/(I+ml^2)`、:math:`k^2=Tl/(I+ml^2)`）で、テストはこの解と離脱時の角速度を比べる（:ref:`sec-test-list`）。
+:math:`\theta(0)=\dot\theta(0)=0` の解は :math:`\dot\theta=(\omega_0/k)\sinh kt`\ （:math:`\omega_0=mgl\cos E/(I+ml^2)`、:math:`k^2=Tl/(I+ml^2)`）で、テストはこの解と離脱時の角速度を比べる（:ref:`sec-testing-analytic`）。
 鉛直のレールで風がなければ、反力は 0 で、チップオフは起こらない。
 
 ``summary.json`` の ``tip_off`` に、前のボタンが離れた時刻 ``forward_exit_time`` [s] とそのときの速さ ``forward_exit_speed`` [m/s]、離脱時のピッチとヨーの角速度 ``rate_deg_s`` [deg/s]、機軸とレールのなす角 ``angle_deg`` [deg]、反力の最大値 ``max_reaction`` [N] を書く。
-離脱速度が小さい機体ほど、この角速度が頂点と着地点を動かす。離脱速度 16 m/s、射角 70° の機体（ボタンの間隔 1 m）では、約 9 deg/s の角速度で頂点が 12〜16 % 下がった。離脱速度 46 m/s のサンプル機体（射角 85°）では 1 deg/s 程度で、頂点は 0.1 % も変わらない。
+離脱速度が小さい機体ほど、この角速度が頂点と着地点を動かす。離脱速度 16 m/s、射角 70° の機体（ボタンの間隔 1 m）では、約 9 deg/s の角速度で頂点が 12〜16 % 下がった。離脱速度 46 m/s のサンプル機体（射角 85°、ボタンの間隔 1 m）では 1〜2 deg/s で、頂点の変化は 0.1 % に満たない。
 ボタンは機軸上にあるとし（胴体の表面までの半径は無視する）、ボタンとレールのがた、摩擦、レールのたわみは扱わない。ロールは拘束しない。
 
 自由飛行

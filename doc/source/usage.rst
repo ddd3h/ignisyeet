@@ -718,6 +718,8 @@ IgnisYeet は、コマンド ``ignisyeet`` にサブコマンドと設定ファ�
    * - ``roll_resonance``
      - ロール角速度がピッチの固有振動数を横切ったときだけ書く（トリムの強制がある飛翔で、頂点より前の自由飛行。:ref:`sec-roll-resonance`）。
        最初の交差の時刻 ``t`` [s]、Mach 数 ``mach``、そのときのロール角速度（＝固有振動数）\ ``frequency`` [rad/s]、上昇中の交差の回数 ``crossings`` を持つ。警告も出す（:ref:`IY-O510`）
+   * - ``tip_off``
+     - ``launch.rail_buttons`` を与えた飛翔だけに書く。前のレールボタンがレールを離れた時刻 ``forward_exit_time`` [s] とそのときの速さ ``forward_exit_speed`` [m/s]、ランチャ離脱時のピッチとヨーの角速度 ``rate_deg_s`` [deg/s]、機軸とレールのなす角 ``angle_deg`` [deg]、レールが後ろのボタンに及ぼした反力の最大値 ``max_reaction`` [N] を持つ（:ref:`sec-tip-off`）
    * - ``drogue_deploy_speed`` / ``drogue_deploy_q``
      - パラシュート（二段開傘ではドローグ）が開いたときの対気速度 [m/s]\ （風に対する速さ）と動圧 [Pa]。``drogue_deploy_time`` と同じく、開傘しなかった飛翔では書かない。
        対気速度が 50 m/s を超えるか動圧が 2 kPa を超えると警告する（:ref:`IY-O518`）

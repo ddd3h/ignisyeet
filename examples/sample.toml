@@ -58,6 +58,9 @@ rail_length = 5.0
 elevation_deg = 85.0
 azimuth_deg = 270.0        # clockwise from north
 # roll_deg = 0.0           # body roll about the rail axis [deg]; 0 = +y_b horizontal
+# rail_buttons = [0.75, 1.40]  # stations of the forward and aft rail buttons [m aft of the nose tip]: the rocket then
+#                              # turns about the aft button while only that one is on the rail (tip-off); rail_length is
+#                              # the travel until the aft button leaves
 
 [recovery]
 enabled = true

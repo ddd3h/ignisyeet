@@ -1228,6 +1228,29 @@ IY-S081
 関連
     :ref:`page-theory-dynamics`
 
+.. _IY-S082:
+
+IY-S082
+-------
+
+重大度: エラー
+
+メッセージ::
+
+    error[IY-S082]: launch.rail_buttons must be [forward, aft] stations with 0 <= forward < aft and aft - forward < launch.rail_length, found [<forward>, <aft>]
+
+意味
+    レールボタンの位置が使えない値である。
+
+主な原因
+    前と後ろの順が逆である、同じ値である、負または有限でない値がある、ボタンの間隔が ``launch.rail_length`` 以上である。
+
+対処
+    ``launch.rail_buttons`` に、機首先端からの距離 [m] を前、後ろの順に書く。間隔は ``launch.rail_length`` より小さくする。
+
+関連
+    :ref:`sec-tip-off`
+
 .. _IY-S090:
 
 IY-S090

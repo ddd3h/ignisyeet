@@ -43,6 +43,14 @@ pub fn stamp(table: &mut AeroTable, method: &str) {
     }
 }
 
+/// Records the fin-to-body carry-over of a component build-up table in its provenance; "none" (the default) leaves
+/// the record as it was, so the sidecar of a default table has no such field.
+pub fn stamp_fin_body_carryover(table: &mut AeroTable, carry: aero::FinBodyCarryover) {
+    if let (false, Some(p)) = (carry.is_none(), table.meta.provenance.as_mut()) {
+        p.fin_body_carryover = serde_json::to_value(carry).ok().and_then(|v| v.as_str().map(str::to_string));
+    }
+}
+
 /// The provenance of a table as recorded in its sidecar (None: not recorded).
 pub fn recorded(table: &AeroTable) -> Option<&Provenance> {
     table.meta.provenance.as_ref()

@@ -142,7 +142,16 @@ fn base_sim<'a>(table: &'a AeroTable, motor: &'a Motor, b: &Body, wind: Wind, at
         mass: MassProperties::axisymmetric(b.mass, b.x_cg, b.ixx, b.iyy),
         motor,
         motor_aft_x: 2.0,
-        launch: Launch { latitude: 35.0, longitude: 139.0, altitude: 0.0, rail_length: 3.0, elevation_deg: 45.0, azimuth_deg: 0.0, roll_deg: 0.0 },
+        launch: Launch {
+            latitude: 35.0,
+            longitude: 139.0,
+            altitude: 0.0,
+            rail_length: 3.0,
+            elevation_deg: 45.0,
+            azimuth_deg: 0.0,
+            roll_deg: 0.0,
+            rail_buttons: None,
+        },
         recovery: Recovery { enabled: false, cd_s: 0.0, delay: 0.0, main_cd_s: None, main_altitude: None },
         wind,
         atmosphere,
@@ -169,6 +178,7 @@ fn ctx(sim: &Simulation, gravity_off: bool) -> Ctx {
         segment: std::cell::Cell::new(sim.motor.segment_after(100.0)),
         gravity_off,
         research: Default::default(),
+        pivot: Default::default(),
     }
 }
 
@@ -431,7 +441,16 @@ fn sample_sim<'a>(table: &'a AeroTable, motor: &'a Motor, wind: f64) -> Simulati
         mass: MassProperties::axisymmetric(8.0, 0.85, 0.02, 1.5),
         motor,
         motor_aft_x: 1.5,
-        launch: Launch { latitude: 35.0, longitude: 139.0, altitude: 0.0, rail_length: 3.0, elevation_deg: 85.0, azimuth_deg: 0.0, roll_deg: 0.0 },
+        launch: Launch {
+            latitude: 35.0,
+            longitude: 139.0,
+            altitude: 0.0,
+            rail_length: 3.0,
+            elevation_deg: 85.0,
+            azimuth_deg: 0.0,
+            roll_deg: 0.0,
+            rail_buttons: None,
+        },
         recovery: Recovery { enabled: true, cd_s: 3.5, delay: 1.0, main_cd_s: None, main_altitude: None },
         wind: Wind::from_config(&WindConfig { speed: wind, direction_deg: 270.0, ..Default::default() }).unwrap(),
         atmosphere: AtmosphereModel::default(),
@@ -673,3 +692,9 @@ fn damping_sums_clamped_to_zero_give_no_strip_force() {
 
 #[path = "flight_research_tests.rs"]
 mod research_tests;
+
+// ---------------------------------------------------------------------------------------------
+// Tip-off at the rail end (`launch.rail_buttons`).
+
+#[path = "flight_tipoff_tests.rs"]
+mod tipoff_tests;

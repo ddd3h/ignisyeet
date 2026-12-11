@@ -730,6 +730,18 @@ fn flight_warnings_at(cfg: &Config, s: &Summary, wind_speed: Option<f64>) -> Vec
             s.broadside_time
         ));
     }
+    if let Some(u) = &s.unstable_angle {
+        w.push(format!(
+            "[IY-O572] the ascent passed angles of attack where the coefficient table is statically unstable: first at t = {:.2} s ({:.0} deg, Mach {:.2}{}), {:.2} s in all, static margin at the flown angle down to {:.2} cal at {:.0} deg; the small-angle static margin does not describe this flight, which depends on the large-angle coefficients (not validated)",
+            u.t,
+            u.alpha_deg,
+            u.mach,
+            if u.powered { ", motor burning" } else { "" },
+            u.duration,
+            u.min_margin_cal,
+            u.min_margin_alpha_deg
+        ));
+    }
     if let Some(r) = &s.roll_resonance {
         w.push(format!(
             "[IY-O510] roll resonance: the roll rate crosses the resonance rate of the pitch oscillation ({:.1} rad/s) at t = {:.2} s, Mach {:.2}{}; the lateral CG offset, thrust misalignment or asymmetric aero moment can amplify the angle of attack there",
@@ -1222,7 +1234,20 @@ fn aero_options(cfg: &Config) -> Result<AeroOptions> {
         fin_te_square: cfg.rocket.fin_te == "square",
         extra_cd: cfg.rocket.extra_cd,
         nozzle_exit_area: std::f64::consts::PI * (cfg.motor.nozzle_exit_diameter / 2.0).powi(2),
+        fin_body_carryover: fin_body_carryover(cfg),
     })
+}
+
+/// The fin-to-body carry-over in effect: `aero.fin_body_carryover` with the component build-up method, "none" with
+/// the others. The panel method and CFD solve the interference themselves, and the parts they take from the component
+/// build-up model (the large-angle continuation, the damping distribution, the roll and lag terms, which an external
+/// table takes as well) stay those of the default model, so the key does not change their tables.
+fn fin_body_carryover(cfg: &Config) -> aero::FinBodyCarryover {
+    if cfg.aero.method == config::AeroMethod::Barrowman {
+        cfg.aero.fin_body_carryover
+    } else {
+        aero::FinBodyCarryover::None
+    }
 }
 
 /// Version of the aerodynamic model and of the table layout. Bump it whenever a change of the code
@@ -1236,6 +1261,10 @@ fn aero_inputs(cfg: &Config) -> Result<serde_json::Value> {
     if let Some(o) = v.as_object_mut() {
         o.remove("table");
         o.remove("calibration");
+        // Without effect on the tables of the other methods (see `fin_body_carryover`): their cache keys do not move with it.
+        if cfg.aero.method != config::AeroMethod::Barrowman {
+            o.remove("fin_body_carryover");
+        }
         if cfg.aero.method != config::AeroMethod::Panel {
             o.remove("panel");
         }
@@ -1631,6 +1660,7 @@ fn aero_table_inner(cfg: &Config, force: bool, sub: Sub) -> Result<AeroTable> {
     pb.finish_and_clear();
     let mut table = table;
     aero_quality::stamp(&mut table, "barrowman");
+    aero_quality::stamp_fin_body_carryover(&mut table, fin_body_carryover(cfg));
     table.save(&path)?;
     remove_stale_cfd_drag(cfg);
 
@@ -2664,6 +2694,8 @@ struct Instability {
     worst: f64,
     /// Ballistic runs that fell broadside, see [`Summary::fell_broadside`].
     broadside: usize,
+    /// Runs whose ascent passed angles of attack where the table is statically unstable, see [`sim::flight::UnstableAngle`].
+    unstable_angle: usize,
 }
 
 /// Counts, per descent mode (in order of appearance), the runs with a negative static margin (the smaller of the
@@ -2673,7 +2705,7 @@ fn instability<'a>(runs: impl IntoIterator<Item = (Descent, Option<&'a Summary>)
     let mut v: Vec<Instability> = Vec::new();
     for (mode, s) in runs {
         let i = v.iter().position(|x| x.mode == mode).unwrap_or_else(|| {
-            v.push(Instability { mode, total: 0, unstable: 0, unknown: 0, first_unknown: None, worst: f64::NAN, broadside: 0 });
+            v.push(Instability { mode, total: 0, unstable: 0, unknown: 0, first_unknown: None, worst: f64::NAN, broadside: 0, unstable_angle: 0 });
             v.len() - 1
         });
         let x = &mut v[i];
@@ -2681,6 +2713,9 @@ fn instability<'a>(runs: impl IntoIterator<Item = (Descent, Option<&'a Summary>)
         let Some(s) = s else { continue };
         if mode == Descent::Ballistic && s.fell_broadside() {
             x.broadside += 1;
+        }
+        if s.unstable_angle.is_some() {
+            x.unstable_angle += 1;
         }
         let m = s.static_margin_min();
         if m.is_finite() {
@@ -2711,7 +2746,11 @@ fn instability_json(v: &[Instability]) -> serde_json::Value {
     let mut unknown = serde_json::Map::new();
     let mut worst = serde_json::Map::new();
     let mut broadside = serde_json::Map::new();
+    let mut unstable_angle = serde_json::Map::new();
     for x in v {
+        if x.unstable_angle > 0 {
+            unstable_angle.insert(descent_name(x.mode).into(), x.unstable_angle.into());
+        }
         if x.mode == Descent::Ballistic {
             broadside.insert(descent_name(x.mode).into(), x.broadside.into());
         }
@@ -2719,7 +2758,13 @@ fn instability_json(v: &[Instability]) -> serde_json::Value {
         unknown.insert(descent_name(x.mode).into(), x.unknown.into());
         worst.insert(descent_name(x.mode).into(), x.worst.is_finite().then_some(x.worst).map_or(serde_json::Value::Null, Into::into));
     }
-    serde_json::json!({ "unstable": unstable, "stability_unknown_runs": unknown, "unstable_min_static_margin_cal": worst, "broadside_runs": broadside })
+    let mut json =
+        serde_json::json!({ "unstable": unstable, "stability_unknown_runs": unknown, "unstable_min_static_margin_cal": worst, "broadside_runs": broadside });
+    // Written only when there are such runs, so the files of a study without them do not change.
+    if !unstable_angle.is_empty() {
+        json["unstable_angle_runs"] = unstable_angle.into();
+    }
+    json
 }
 
 /// One clause per descent mode with runs whose static stability could not be evaluated.
@@ -2756,6 +2801,14 @@ fn instability_warnings(v: &[Instability], what: &str) -> Vec<String> {
                 x.broadside,
                 x.total,
                 sim::flight::BROADSIDE_LIMIT
+            )
+        }))
+        .chain(v.iter().filter(|x| x.unstable_angle > 0).map(|x| {
+            format!(
+                "[IY-O573] {} of {} {what} ({}) passed angles of attack on the ascent where the coefficient table is statically unstable: these flights depend on the large-angle coefficients, which are not validated",
+                x.unstable_angle,
+                x.total,
+                descent_name(x.mode)
             )
         }))
         .collect()
@@ -3520,6 +3573,8 @@ mod tests {
             main_deploy_q: None,
             wind_scale: None,
             roll_resonance: None,
+            tip_off: None,
+            unstable_angle: None,
         }
     }
 
@@ -3756,6 +3811,79 @@ mod tests {
         assert_ne!(base, plain);
         // The aero settings of the Barrowman method still matter.
         assert_ne!(base, source_hash(&load_sample(&text.replace("mach_step = 0.02", "mach_step = 0.04"))).unwrap());
+    }
+
+    /// `examples/sample.toml` with `aero.fin_body_carryover = value` and `aero.method = method`.
+    fn carryover_sample(method: &str, value: Option<&str>) -> Config {
+        let mut text = include_str!("../../../examples/sample.toml").replace("method = \"barrowman\" ", &format!("method = \"{method}\" "));
+        if let Some(v) = value {
+            text = text.replace("mach_min = 0.0\n", &format!("mach_min = 0.0\nfin_body_carryover = \"{v}\"\n"));
+            assert!(text.contains("\nfin_body_carryover = "));
+        }
+        if method == "cfd" {
+            text.push_str("\n[aero.cfd]\nmodel = \"euler\"\nmachs = [0.5, 2.0]\nalphas_deg = [0, 4]\n");
+        }
+        load_sample(&text)
+    }
+
+    #[test]
+    fn fin_body_carryover_changes_the_cache_key_of_a_component_build_up_table_only() {
+        let base = carryover_sample("barrowman", None);
+        let (none, slender) = (carryover_sample("barrowman", Some("none")), carryover_sample("barrowman", Some("slender")));
+        assert_eq!(slender.aero.fin_body_carryover, aero::FinBodyCarryover::Slender);
+        // Unset and "none" are the same table and the same run; "slender" is another table and another run.
+        assert_eq!(source_hash(&base).unwrap(), source_hash(&none).unwrap());
+        assert_eq!(run_hash(&base, RunKind::Flight), run_hash(&none, RunKind::Flight));
+        assert_ne!(source_hash(&base).unwrap(), source_hash(&slender).unwrap());
+        assert_ne!(run_hash(&base, RunKind::Flight), run_hash(&slender, RunKind::Flight));
+        assert_eq!(aero_options(&base).unwrap().fin_body_carryover, aero::FinBodyCarryover::None);
+        assert_eq!(aero_options(&slender).unwrap().fin_body_carryover, aero::FinBodyCarryover::Slender);
+        // The panel method and CFD solve the interference themselves: the key reaches neither their component model (the
+        // large-angle continuation, the damping, roll and lag terms) nor their cache key.
+        for method in ["panel", "cfd"] {
+            let (off, on) = (carryover_sample(method, None), carryover_sample(method, Some("slender")));
+            assert_eq!(on.aero.fin_body_carryover, aero::FinBodyCarryover::Slender);
+            assert_eq!(aero_options(&on).unwrap().fin_body_carryover, aero::FinBodyCarryover::None, "{method}");
+            assert_eq!(source_hash(&off).unwrap(), source_hash(&on).unwrap(), "{method}");
+        }
+    }
+
+    /// The Python prototype of the option (the component build-up model re-implemented from the extracted geometry of
+    /// `examples/sample.toml`, with the slender-body factors and the lifting-line position added) gave these values. The
+    /// prototype reproduces the default table to 1e-14, so the agreement here is that of two implementations of the
+    /// same formulas.
+    #[test]
+    fn fin_body_carryover_reproduces_the_prototype_values_of_the_sample_rocket() {
+        let cfg = carryover_sample("barrowman", Some("slender"));
+        let model = AeroModel::new(geometry(&cfg).unwrap(), aero_options(&cfg).unwrap());
+        let default = AeroModel::new(geometry(&cfg).unwrap(), AeroOptions::default());
+        // (Mach, CN / alpha and xcp [m] at alpha = 1e-4 rad, CN and xcp at 4 deg, CN and xcp at 10 deg).
+        let prototype = [
+            (0.3, (14.9219658954, 1.2075371421), (1.1366452755, 1.1735818481), (3.1886977340, 1.1338871522)),
+            (0.8, (15.6510074352, 1.2171242055), (1.1875419765, 1.1838581023), (3.3159394865, 1.1446109699)),
+        ];
+        for (mach, small, four, ten) in prototype {
+            let (cn, x) = model.normal(mach, 1e-4);
+            assert!((cn / 1e-4 - small.0).abs() < 1e-7 && (x - small.1).abs() < 1e-8, "M={mach}: {} at {x}", cn / 1e-4);
+            for (deg, expect) in [(4.0f64, four), (10.0, ten)] {
+                let (cn, x) = model.normal(mach, deg.to_radians());
+                assert!((cn - expect.0).abs() < 1e-8 && (x - expect.1).abs() < 1e-8, "M={mach}, {deg} deg: {cn} at {x}");
+            }
+        }
+        // The default model of the same geometry: 11.69 at 1.1629 m (Mach 0.3) and 12.24 at 1.1748 m (Mach 0.8).
+        for (mach, cna, xcp) in [(0.3, 11.6922, 1.1629), (0.8, 12.2390, 1.1748)] {
+            let (cn, x) = default.normal(mach, 1e-4);
+            assert!((cn / 1e-4 - cna).abs() < 1e-3 && (x - xcp).abs() < 1e-4, "M={mach}: default {} at {x}", cn / 1e-4);
+        }
+        // The table carries the option in its provenance; a default table has no such record.
+        let mut table = AeroTable::build(&model, "h".into(), cfg.aero.extrapolation);
+        aero_quality::stamp(&mut table, "barrowman");
+        let plain = serde_json::to_value(table.meta.provenance.as_ref().unwrap()).unwrap();
+        assert!(plain.get("fin_body_carryover").is_none(), "{plain}");
+        aero_quality::stamp_fin_body_carryover(&mut table, aero::FinBodyCarryover::None);
+        assert_eq!(serde_json::to_value(table.meta.provenance.as_ref().unwrap()).unwrap(), plain);
+        aero_quality::stamp_fin_body_carryover(&mut table, aero::FinBodyCarryover::Slender);
+        assert_eq!(serde_json::to_value(table.meta.provenance.as_ref().unwrap()).unwrap()["fin_body_carryover"], "slender");
     }
 
     #[test]
@@ -4229,6 +4357,40 @@ mod tests {
         assert_eq!(
             deploy_warning("drogue", fast.drogue_deploy_speed, fast.drogue_deploy_q, "recovery.delay").unwrap(),
             "[IY-O518] the drogue opens at 50.3 m/s (q = 1.5 kPa): a canopy is unlikely to survive; the landing point assumes it does - check recovery.delay"
+        );
+    }
+
+    #[test]
+    fn an_ascent_at_unstable_angles_is_warned_and_counted() {
+        let cfg = load_sample(include_str!("../../../examples/sample.toml"));
+        let ok = sim::Summary { min_stability_cal: 2.0, stability_at_rail_exit: 2.0, apogee: 500.0, rail_exit_speed: 30.0, ..sample_summary() };
+        assert!(!flight_warnings(&cfg, &ok).join("\n").contains("IY-O572"));
+        let u = sim::flight::UnstableAngle {
+            t: 0.61,
+            alpha_deg: 34.46,
+            mach: 0.06,
+            powered: true,
+            duration: 4.28,
+            min_margin_cal: -1.18,
+            min_margin_alpha_deg: 69.93,
+        };
+        let bad = sim::Summary { unstable_angle: Some(u), ..ok.clone() };
+        let w = flight_warnings(&cfg, &bad);
+        assert!(
+            w.iter().any(|m| m
+                == "[IY-O572] the ascent passed angles of attack where the coefficient table is statically unstable: first at t = 0.61 s (34 deg, Mach 0.06, motor burning), 4.28 s in all, static margin at the flown angle down to -1.18 cal at 70 deg; the small-angle static margin does not describe this flight, which depends on the large-angle coefficients (not validated)"),
+            "{w:?}"
+        );
+        // Dispersion: counted per descent mode, written to the JSON only when there are such runs.
+        let none = instability([(Descent::Ballistic, Some(&ok)), (Descent::Parachute, Some(&ok))]);
+        assert!(instability_json(&none).get("unstable_angle_runs").is_none());
+        assert!(!instability_warnings(&none, "samples").join("\n").contains("IY-O573"));
+        let some = instability([(Descent::Ballistic, Some(&bad)), (Descent::Ballistic, Some(&ok)), (Descent::Parachute, Some(&ok))]);
+        assert_eq!(instability_json(&some)["unstable_angle_runs"], serde_json::json!({ "ballistic": 1 }));
+        let w = instability_warnings(&some, "samples").join("\n");
+        assert!(
+            w.contains("[IY-O573] 1 of 2 samples (ballistic) passed angles of attack on the ascent where the coefficient table is statically unstable"),
+            "{w}"
         );
     }
 

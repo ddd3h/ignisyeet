@@ -10,5 +10,5 @@ pub mod table;
 mod test_tmp;
 pub mod uncertainty;
 
-pub use model::{AeroModel, AeroOptions};
+pub use model::{AeroModel, AeroOptions, FinBodyCarryover};
 pub use table::{AeroCoeffs, AeroTable, Extrapolation};

@@ -587,6 +587,9 @@ pub struct Provenance {
     pub ignisyeet_commit: Option<String>,
     /// The cache key of the table (the same value as `source_hash`).
     pub config_hash: String,
+    /// Only for a `barrowman` table built with `aero.fin_body_carryover` other than "none": the value of the key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fin_body_carryover: Option<String>,
     /// Only for `cfd`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cfd: Option<CfdProvenance>,
